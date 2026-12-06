@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "sha256": "4e213e1b767d85c13fbf46a3101ae9511619e5777badcd7de9837f82c849d7b1",
+  "parts": [
+    {
+      "file": "bop-roster-001.part",
+      "size": 20971520,
+      "sha256": "0c2f8d4b75bb3ee36f4a9cbd5b89c1720a0febc79a4c0e59fbb73b637feb0652"
+    },
+    {
+      "file": "bop-roster-002.part",
+      "size": 20971520,
+      "sha256": "f693dbd123a88df37ff4e2a153f7c68d18a48f7734ca35e0d30b59952ef3394c"
+    },
+    {
+      "file": "bop-roster-003.part",
+      "size": 20971520,
+      "sha256": "9b64c879ee119c95bad24446c2a7246ee16bdabf5886c7b4e55788912d3967f8"
+    },
+    {
+      "file": "bop-roster-004.part",
+      "size": 20971520,
+      "sha256": "b016993ead65df15af1c03a68c18c04d28bb7a98c0fc3035a81d0db032a0e554"
+    },
+    {
+      "file": "bop-roster-005.part",
+      "size": 20971520,
+      "sha256": "980717e869818f3a0e4ea0c0238f231a36a1760e808d6183f91b03ae19551e6b"
+    },
+    {
+      "file": "bop-roster-006.part",
+      "size": 20971520,
+      "sha256": "95b8bc5ce9a26e5625b720010b6940eedb6ac6b205bdf1e45c3143dd610bbf56"
+    },
+    {
+      "file": "bop-roster-007.part",
+      "size": 20971520,
+      "sha256": "483ae1b3dc00fe59107ae6c7f721f9c46366ad78c1f6a31c0f28e75d3f2d9a44"
+    },
+    {
+      "file": "bop-roster-008.part",
+      "size": 20971520,
+      "sha256": "3663b9b737f7e21a8d52bb1dc9cc75c6370b7827cd1451d6fee11095abd147ca"
+    },
+    {
+      "file": "bop-roster-009.part",
+      "size": 20971520,
+      "sha256": "01b1cb9869bf630eec8ef66c1ecd08566583186f4c1dd265ca57a709511b1c85"
+    },
+    {
+      "file": "bop-roster-010.part",
+      "size": 20971520,
+      "sha256": "82dad35c09b644ff54971001f02b7658c4d1abedb0de31a31759ad3938b44742"
+    },
+    {
+      "file": "bop-roster-011.part",
+      "size": 12305618,
+      "sha256": "4f454706270c61362c80c7200aceea3a9a249998b1605f7d41f93ad1960198b1"
+    }
+  ],
+  "roster": {
+    "luffy": "luffy/luffy.def",
+    "zoro": "zoro/zoro.def",
+    "zoro_d": "zoro_d/zoro_d.def"
+  }
+}
