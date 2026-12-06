@@ -1,14 +1,19 @@
 # Battle of Power
 
-Browser-based crossover fighting-game prototype with a fixed-step combat engine, tactical CPU, training mode, transformations, and super/ultra cut-ins.
+A browser-based crossover fighting game, built for touch, keyboard and gamepad. The initial roster features Luffy and Zoro, with battle, training and CPU exhibition modes.
 
 ## Run
-Extract the release ZIP and upload its **contents** to the root of a GitHub Pages repository. No build step or API key. Use landscape on phones. The sprite mode attempts to load animation images online; if unavailable, diagnostic markers make the mechanics testable. See `assets-guide.md` for local artwork and optional animated GLB models. The release does not include copyrighted models, sprite sheets, stage images or music.
 
-## Controls
-Touch controls are visible in battle. On keyboard: WASD/arrows move, J light, K heavy, U guard, O dash, L technique, T cycle technique, I super, P ultra, C charge, F form, Esc pause. Guard + light throws; down + guard blocks low attacks. A confirmed light can cancel to heavy, then technique, then super. Training pause menu offers CPU, guard, hitboxes and infinite power.
+Upload the contents of this directory to a GitHub Pages repository. Open the published URL. No build step or server-side code is required. Landscape orientation is recommended.
 
-## Structure
-`index.html` / `style.css`: interface; `catalog.js`: fighters, forms and moves; `engine.js`: simulation and AI; `renderer.js`: sprite animation and camera; `models.mjs`: optional Three.js GLB animation renderer; `app.js`: input and navigation.
+## Combat
 
-Unofficial fan prototype. One Piece characters belong to their respective rights holders. The engine does not grant rights to third-party art. Obtain permission before distributing those assets.
+Version 0.4 includes a multi-beat super/ultra timeline, cinematic camera choreography, hit pauses, escalating impact effects, defensive burst, guard-stun handling and less aggressive CPU timing. The existing anime sprite sheets remain the default.
+
+## Character packs
+
+The M.U.G.E.N adapter reads AIR animations and supported SFF sprite archives. Import files through Settings → Import → character pack, or install them under `assets/<character>/mugen/`. See [MUGEN.md](MUGEN.md) for details. This is not the native M.U.G.E.N engine; arbitrary CNS/CMD scripts are not executed.
+
+## Artwork
+
+Unofficial fan prototype. One Piece characters belong to their respective rights holders. Existing external images and sprites are referenced from their source URLs in `catalog.js`. No third-party M.U.G.E.N character archives or GLB models are bundled. Obtain permission before publishing third-party assets.
