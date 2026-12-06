@@ -35,8 +35,8 @@ jobs:
       - name: Assemble website
         run: |
           mkdir -p _site/native
-          cp index.html style.css engine.js catalog.js renderer.js app.js models.mjs mugen.js choreography.js native-launch.js native-setup.html README.md MUGEN.md NATIVE-MUGEN.md assets-guide.md mugen-map.example.json _site/
-          if [ -d assets ]; then cp -a assets _site/; fi
+          cp index.html _site/index.html
+          if [ -f README.md ]; then cp README.md _site/; fi
           cp -a _fiiight/web/. _site/native/
           # Prevent upstream CDN roster generation from overwriting our select.def.
           sed -i '/script src="assets-cdn.js"/d' _site/native/index.html
