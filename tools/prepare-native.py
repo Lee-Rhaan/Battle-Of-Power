@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install user-supplied, complete MUGEN archives without running their contents."""
-import json, re, shutil, stat, sys, tempfile, zipfile
+import hashlib, json, re, shutil, stat, sys, tempfile, zipfile
 from pathlib import Path, PurePosixPath
 
 def extract(zippath, dst):
@@ -79,7 +79,59 @@ def install(source, key, dest):
         selected.write_text('\n'.join(lines)+'\n',encoding='latin-1')
         return f'{key}/{p.name}'
 
+def install_split_roster(upstream, packs):
+    manifest_path = packs / 'bop-roster.json'
+    parts = list(packs.glob('bop-roster-*.part'))
+    if not manifest_path.is_file():
+        if parts: raise ValueError('Missing bop-roster.json; upload the entire split roster.')
+        return False
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get('version') != 1: raise ValueError('Unsupported roster manifest')
+    expected = {'luffy': 'luffy/luffy.def', 'zoro': 'zoro/zoro.def', 'zoro_d': 'zoro_d/zoro_d.def'}
+    if manifest.get('roster') != expected: raise ValueError('Unexpected roster definitions')
+    entries = manifest['parts']
+    if not 1 <= len(entries) <= 30: raise ValueError('Invalid number of roster parts')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp); archive = root/'roster.zip'; digest = hashlib.sha256()
+        with archive.open('wb') as target:
+            for i, item in enumerate(entries, 1):
+                name = f'bop-roster-{i:03d}.part'
+                if item['file'] != name: raise ValueError('Roster parts must be in sequence')
+                path = packs / name
+                if not path.is_file(): raise ValueError(f'Missing {name}')
+                if path.stat().st_size != item['size'] or not 0 < item['size'] <= 20*1024**2:
+                    raise ValueError(f'Wrong size for {name}')
+                data = path.read_bytes()
+                if hashlib.sha256(data).hexdigest() != item['sha256']: raise ValueError(f'Checksum failed: {name}')
+                target.write(data); digest.update(data)
+        if digest.hexdigest() != manifest['sha256']: raise ValueError('Roster archive checksum failed')
+        extracted = root/'extracted'; extracted.mkdir(); extract(archive, extracted)
+        content = upstream/'content'; dest = content/'chars'; dest.mkdir(parents=True, exist_ok=True)
+        # Verify all required files again before moving a character into the build.
+        for key, ref in expected.items():
+            src = extracted/'chars'/key; d = read_def(extracted/'chars'/ref); files = d['files']
+            if not {'sprite','anim','cmd','cns'} <= files.keys(): raise ValueError(f'{key}: incomplete character')
+            for k, v in files.items():
+                if not v: continue
+                if k == 'stcommon' and v.lower() == 'common1.cns' and not (src/v).is_file():
+                    # Daniel's Zoro uses the stock engine common states.
+                    if not any((folder/name).is_file() for folder in (upstream/'engine/data', content/'data') for name in ('common1.cns','common1.cns.zss')):
+                        raise ValueError(f'{key}: engine common1.cns missing')
+                    continue
+                if k in ('sprite','anim','cmd','cns','stcommon','sound') or re.fullmatch(r'(st\d*|pal\d+)', k):
+                    if not find_relative(src,v).is_file(): raise ValueError(f'{key}: missing {v}')
+            target = dest/key
+            if target.exists(): shutil.rmtree(target)
+            shutil.copytree(src,target)
+        # Use the prepared roster with a training dummy and bundled stages.
+        (content/'data').mkdir(exist_ok=True)
+        shutil.copy2(extracted/'data/select.def', content/'data/select.def')
+    status = {'ready':True,'roster':expected,'engine':'Ikemen GO WebAssembly / fiiight','note':'User-provided original character scripts and assets; live gameplay compatibility not yet verified.'}
+    (upstream/'roster-status.json').write_text(json.dumps(status,indent=2)+'\n')
+    print(json.dumps(status)); return True
+
 def main(upstream, packs):
+    if install_split_roster(upstream, packs): return
     content=upstream/'content'; dest=content/'chars'; dest.mkdir(parents=True,exist_ok=True)
     sources={k:next((p for p in [packs/(k+'.zip'),packs/k] if p.exists()),None) for k in ['luffy','zoro']}
     roster={}
