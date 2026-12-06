@@ -1,0 +1,63 @@
+name: Battle of Power - Build native MUGEN and deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: battle-of-power-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream Ikemen GO browser port
+        uses: actions/checkout@v4
+        with:
+          repository: Nawaf-AlHussain/FightingGameEngine-Fiiight
+          ref: main
+          path: _fiiight
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: _fiiight/engine/go.sum
+      - name: Prepare roster (local archives only)
+        run: python3 tools/prepare-native.py _fiiight mugen-packs
+      - name: Build browser engine
+        working-directory: _fiiight
+        run: bash build/wasm.sh
+      - name: Assemble website
+        run: |
+          mkdir -p _site/native
+          cp index.html style.css engine.js catalog.js renderer.js app.js models.mjs mugen.js choreography.js native-launch.js native-setup.html README.md MUGEN.md NATIVE-MUGEN.md assets-guide.md mugen-map.example.json _site/
+          if [ -d assets ]; then cp -a assets _site/; fi
+          cp -a _fiiight/web/. _site/native/
+          # Prevent upstream CDN roster generation from overwriting our select.def.
+          sed -i '/script src="assets-cdn.js"/d' _site/native/index.html
+          sed -i 's/<title>Fighting Game Engine<\/title>/<title>Battle of Power - MUGEN<\/title>/' _site/native/index.html
+          rm -rf _site/native/test
+          cp _fiiight/roster-status.json _site/native/
+          cp _fiiight/LICENSE _site/native/PORT-LICENSE.txt
+          if [ -f _fiiight/engine/LICENCE.txt ]; then cp _fiiight/engine/LICENCE.txt _site/native/ENGINE-LICENSE.txt; fi
+          if [ -f _fiiight/content/MANIFEST.md ]; then cp _fiiight/content/MANIFEST.md _site/native/CONTENT-MANIFEST.md; fi
+          touch _site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
