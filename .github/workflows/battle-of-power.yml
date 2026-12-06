@@ -27,8 +27,13 @@ jobs:
         with:
           go-version: '1.24'
           cache-dependency-path: _fiiight/engine/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Prepare roster (local archives only)
         run: python3 tools/prepare-native.py _fiiight mugen-packs
+      - name: Optimize Luffy audio (staged assets only)
+        run: python3 tools/optimize-native.py prepare _fiiight
       - name: Build browser engine
         working-directory: _fiiight
         run: bash build/wasm.sh
@@ -46,6 +51,9 @@ jobs:
           cp _fiiight/LICENSE _site/native/PORT-LICENSE.txt
           if [ -f _fiiight/engine/LICENCE.txt ]; then cp _fiiight/engine/LICENCE.txt _site/native/ENGINE-LICENSE.txt; fi
           if [ -f _fiiight/content/MANIFEST.md ]; then cp _fiiight/content/MANIFEST.md _site/native/CONTENT-MANIFEST.md; fi
+          cp bop-assets.js _site/native/
+          cp _fiiight/bop-audio-report.json _site/native/
+          python3 tools/optimize-native.py package _site/native
           touch _site/.nojekyll
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
