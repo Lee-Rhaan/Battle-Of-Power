@@ -9,7 +9,7 @@ permissions:
   id-token: write
 concurrency:
   group: battle-of-power-pages
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -51,10 +51,18 @@ jobs:
           cp _fiiight/LICENSE _site/native/PORT-LICENSE.txt
           if [ -f _fiiight/engine/LICENCE.txt ]; then cp _fiiight/engine/LICENCE.txt _site/native/ENGINE-LICENSE.txt; fi
           if [ -f _fiiight/content/MANIFEST.md ]; then cp _fiiight/content/MANIFEST.md _site/native/CONTENT-MANIFEST.md; fi
-          cp bop-assets.js _site/native/
+          cp bop-assets.js bop-worker.js _site/native/
           cp _fiiight/bop-audio-report.json _site/native/
           python3 tools/optimize-native.py package _site/native
+          python3 tools/optimize-native.py finalize _site
           touch _site/.nojekyll
+      - name: Validate browser scripts
+        run: |
+          node --check _site/native/bop-assets.js
+          node --check _site/native/bop-worker.js
+          node --check _site/native/fs-shim.js
+          node --check _site/native/main.js
+          node --check _site/sw.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
