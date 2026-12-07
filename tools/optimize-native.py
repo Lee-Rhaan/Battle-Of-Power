@@ -411,9 +411,9 @@ def package(web):
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
     (blobs/(engine['gzipSha']+'.bin')).write_bytes(gz)
     (web/'ikemen.wasm.gz').unlink(missing_ok=True)
-    manifest={'version':2,'release':'2.2','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
+    manifest={'version':2,'release':'2.3','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
-    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.2','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
+    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.3','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
     (web/'content.zip').unlink(); wasm.unlink()
@@ -722,7 +722,7 @@ def title_art(motif,art):
             sec,n=re.subn(pat,k+b' = '+v,sec)
             if not n:sec+=b'\n'+k+b' = '+v+b'\n'
         return text[:m.end()]+sec+text[end:]
-    text=section_edit(text,b'Title Info',{b'menu.pos':b'72,337',b'menu.item.font':b'7,0,1,201,205,216',b'menu.item.active.font':b'7,0,1,255,211,139',b'menu.item.scale':b'1.05,1.05',b'menu.item.active.scale':b'1.05,1.05',b'menu.item.spacing':b'0,60',b'menu.window.visibleitems':b'4',b'menu.boxcursor.visible':b'0',b'footer.title.font':b'-1,0,0',b'footer.info.font':b'-1,0,0',b'footer.version.font':b'-1,0,0'})
+    text=section_edit(text,b'Title Info',{b'menu.pos':b'72,337',b'menu.item.font':b'7,0,1,201,205,216',b'menu.item.active.font':b'7,0,1,255,211,139',b'menu.item.scale':b'1.05,1.05',b'menu.item.active.scale':b'1.05,1.05',b'menu.item.spacing':b'0,52',b'menu.window.visibleitems':b'5',b'menu.boxcursor.visible':b'0',b'footer.title.font':b'-1,0,0',b'footer.info.font':b'-1,0,0',b'footer.version.font':b'-1,0,0'})
     sff.write_bytes(updated);motif.write_bytes(text)
     print('Native crossover title background installed; original screenpack sprites preserved')
     return True
@@ -1011,7 +1011,7 @@ def simplify_title_menu(path):
     if not found: raise ValueError('Missing title menu items: '+str(path))
     # Direct game modes; no extra menu or fake tournament button. Explicitly
     # blank defaults so the engine cannot fall back to its stock menu.
-    enabled={'freebattle':'Fight','training':'Training','watch':'Watch CPU','options':'Settings'}
+    enabled={'freebattle':'Fight','training':'Training','watch':'Spectate','randomtest':'Tournament','options':'Settings'}
     disabled={m.group(1).decode('ascii').lower() for m in found} | set('arcade versus teamarcade teamversus teamcoop survival survivalcoop training watch options exit versuscoop freebattle storymode serverhost serverjoin timeattack bonusgames randomtest replay'.split())
     disabled-=set(enabled)
     newline=b'\r\n' if b'\r\n' in section else b'\n'
@@ -1078,7 +1078,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    apply_cup_balance(upstream);patch_cup(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -1101,7 +1101,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'release':'2.2'},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'release':'2.3'},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -1159,7 +1159,7 @@ def verify_site(site):
             return zlib.decompress(b,-15) if e['method']==8 else b
         motif=entry_bytes(motif_entry)
         assert b'spriteno = 29999,0' in motif and b'spriteno = 29999,1' in motif, 'Title or VS art missing'
-        assert b'menu.itemname.freebattle = Fight' in motif and b'menu.itemname.watch = Watch CPU' in motif, 'Native menu incomplete'
+        assert b'menu.itemname.freebattle = Fight' in motif and b'menu.itemname.watch = Spectate' in motif and b'menu.itemname.randomtest = Tournament' in motif, 'Native menu incomplete'
         art=next(e for e in m['entries'] if e['path'].lower()=='data/ikemen1/system.sff')
         data=entry_bytes(art);ids=set()
         if data[15]==2:
@@ -1171,6 +1171,9 @@ def verify_site(site):
                 ids.add(struct.unpack_from('<HH',data,off+12));off=struct.unpack_from('<I',data,off)[0]
         assert {(29999,0),(29999,1)}<=ids,'Native artwork sprites missing'
         print('Verified native title and VS artwork in packaged archive')
+        script_entry=next((e for e in m['entries'] if e['path'].lower()=='external/script/main.lua'),None)
+        assert script_entry and b'bopCupRun' in entry_bytes(script_entry), 'Tournament native controller missing'
+        assert b'BOPCupUI' in (web/'bop-assets.js').read_bytes(), 'Tournament browser UI missing'
     print('Validated',len(checked),'content hashes, ZIP checksums, core bundle and WASM')
 
 def browser_smoke(site):
@@ -1239,6 +1242,9 @@ def browser_smoke(site):
             # Verify cached WebGL state on a real browser when software WebGL2 is available.
             gpu=page.evaluate("""()=>{const c=document.createElement('canvas');BOPAssets.installGpuStateCache(c);const g=c.getContext('webgl2');if(!g)return {available:false};const t=g.createTexture(),u=g.createTexture();g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,t);g.bindTexture(g.TEXTURE_2D,t);if(g.getParameter(g.TEXTURE_BINDING_2D)!==t)throw Error('Texture binding mismatch');g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,u);g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,t);if(g.getParameter(g.TEXTURE_BINDING_2D)!==t)throw Error('Texture unit mismatch');g.deleteTexture(t);g.bindTexture(g.TEXTURE_2D,null);if(g.getParameter(g.TEXTURE_BINDING_2D)!==null||g.getError()!==g.NO_ERROR)throw Error('Texture deletion mismatch');return {available:true,...BOPAssets.diagnostics().gpuState};}""")
             print('WebGL state smoke:',gpu)
+            # Test browser Cup protocol without claiming native combat has been simulated.
+            page.evaluate("""()=>{const ui=BOPCupUI;ui('setup','0\\tLuffy\\n1\\tZoro\\n2\\tKaido');const panel=document.querySelector('#bop-cup-ui');const find=t=>[...panel.querySelectorAll('button')].find(b=>b.textContent===t);if(!find('Start Battle of Power Cup').disabled)throw Error('Cup accepts empty roster');find('Select all').click();find('Start Battle of Power Cup').click();if(!/^start\\|2\\|99\\|6\\|random\\|0,1,2$/.test(ui('poll')))throw Error('Cup command mismatch');ui('begin','0,1,2');ui('round','1|B,0;M,1,2');ui('match','1,1,2,1,2,1');ui('fight');if(!panel.hidden)throw Error('Cup blocks combat');ui('result','1,1,2,2,1,2');ui('round','2|M,0,2');ui('result','2,0,2,0,2,2');ui('champion','0');if(!panel.textContent.includes('Luffy')||!panel.textContent.includes('champion'))throw Error('Cup champion missing');find('Return to menu').click();if(ui('poll')!=='cancel')throw Error('Cup exit mismatch');ui('close');}""")
+            print('Cup browser UI protocol passed')
             context.close(); b.close()
     finally:
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
@@ -1391,7 +1397,7 @@ def native_selftest(upstream):
     import tempfile
     with tempfile.TemporaryDirectory(prefix='bop20-go-') as tmp:
         d=Path(tmp);src=upstream/'engine/src'
-        for name in ('bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go'):
+        for name in ('bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
             shutil.copyfile(src/name,d/name)
         (d/'stub.go').write_text(r'''package main
 import ("fmt";"os";"io")
@@ -1454,6 +1460,81 @@ func TestRanges(t *testing.T){
         subprocess.run(['go','test','-c','-o','wasm-test.wasm','.'],cwd=d,env=dict(env,GOOS='js',GOARCH='wasm'),check=True)
         print('V2.0 native decoder, cache bounds, reuse and WebAssembly compile fixture passed')
 
+
+
+CUP_LUA = "-- Battle of Power Cup: the engine, not the bracket UI, determines match winners.\nlocal function bopCupRound(players)\n    local cap = 1\n    while cap < #players do cap = cap * 2 end\n    local byes = cap - #players\n    local advance, pairs = {}, {}\n    for i = 1, byes do advance[#advance+1] = players[i] end\n    for i = byes+1, #players, 2 do pairs[#pairs+1] = {players[i], players[i+1]} end\n    return advance, pairs\nend\nlocal function bopCupRun()\n    local roster, valid, names = {}, {}, {}\n    for _, ref in ipairs(main.t_randomChars) do\n        local c = start.f_getCharData(ref)\n        if c and c.playable and not valid[ref] and (c.char or ''):lower() ~= 'randomselect' then\n            local name = tostring(c.name or c.char or ref):gsub('[\\r\\n\\t]', ' '):gsub('%s+$','')\n            local path=tostring(c.char or ''):lower():gsub('\\\\','/')\n            if path:match('zoro_d[/%.]') then name='Zoro (Daniel)' elseif path:match('zoro[/%.]') then name='Zoro (Dressrosa)' end\n            for _,v in pairs(names) do if v==name then name=name..' ['..ref..']'; break end end\n            valid[ref], names[ref] = true, name\n            roster[#roster+1] = tostring(ref)..'\\t'..name\n        end\n    end\n    local function ui(action, payload) return bopCupUI(action, payload or '') end\n    local function restore()\n        esc(false)\n        main.f_default()\n        bgReset(motif[main.background].BGDef)\n        playBgm({source='motif.title', interrupt=true})\n        fadeInInit(motif[main.group].fadein.FadeData)\n    end\n    local function waitCommand()\n        while true do\n            local cmd = ui('poll')\n            if cmd ~= '' then return cmd end\n            if esc() or shutdown() then esc(false); return 'cancel' end\n            refresh()\n        end\n    end\n    local function finish(action, payload)\n        esc(false)\n        if ui(action, payload)~='cancel' then waitCommand() end\n        ui('close')\n        restore()\n    end\n    if #roster < 2 then finish('abort', 'At least two playable fighters are required.'); return end\n    if ui('setup', table.concat(roster,'\\n'))=='cancel' then restore(); return end\n    local cmd = waitCommand()\n    if cmd == 'cancel' then ui('close'); restore(); return end\n    local wins, seconds, level, seed, ids = cmd:match('^start|(%d+)|(%d+)|(%d+)|(%a+)|([%d,]+)$')\n    wins,seconds,level = tonumber(wins),tonumber(seconds),tonumber(level)\n    local players, seen = {}, {}\n    if ids then for n in ids:gmatch('%d+') do\n        local ref=tonumber(n)\n        if not valid[ref] or seen[ref] then finish('abort','Invalid participant selection.'); return end\n        seen[ref]=true; players[#players+1]=ref\n    end end\n    if #players < 2 or #players > #roster or (wins~=1 and wins~=2 and wins~=3) or not seconds or seconds<30 or seconds>180 or not level or level<1 or level>8 then\n        finish('abort','Invalid tournament settings.'); return\n    end\n    if seed=='random' then main.f_tableShuffle(players) end\n    ui('begin',table.concat(players,','))\n    local total, completed, round = #players-1, 0, 0\n    while #players>1 do\n        round=round+1\n        local advance, matches=bopCupRound(players)\n        local description={}\n        for _,ref in ipairs(advance) do description[#description+1]='B,'..ref end\n        for _,pair in ipairs(matches) do description[#description+1]='M,'..pair[1]..','..pair[2] end\n        ui('round',round..'|'..table.concat(description,';'))\n        for _,pair in ipairs(matches) do\n            local left,right=pair[1],pair[2]\n            local winner=nil\n            for attempt=1,3 do\n                ui('match',table.concat({round,completed+1,total,left,right,attempt},','))\n                -- Brief matchup card; no additional roster preload or fake outcome.\n                for _=1,36 do\n                    if esc() or shutdown() or ui('poll')=='cancel' then finish('abort','Tournament cancelled.'); return end\n                    refresh()\n                end\n                main.f_default()\n                clearSelected()\n                resetGameParams()\n                setGameMode('watch')\n                setHomeTeam(1)\n                setMatchNo(1)\n                main.cpuSide={true,true}\n                main.pauseMenu=false\n                main.motif.continuescreen=false\n                main.motif.victoryscreen=false\n                main.motif.winscreen=false\n                local palState={}\n                for side,ref in ipairs(pair) do\n                    local p=start.p[side]\n                    p.teamMode=0; p.numChars=1; p.turnsOffset=0\n                    p.t_selected={}; p.t_selTemp={}\n                    setTeamMode(side,0,1)\n                    setCom(side,level)\n                    local data=start.f_getCharData(ref)\n                    local pal=(data.pal and #data.pal>0) and main.f_getUniquePalette(ref,palState) or 1\n                    selectChar(side,ref,pal)\n                    p.t_selected[1]={ref=ref,pal=pal,pn=start.f_getPlayerNo(side,1)}\n                end\n                start.f_setRounds(seconds,{wins,wins})\n                start.f_setStage()\n                ui('fight')\n                loadStart(start.f_buildLoadStartParams({continue=false,vsscreen=false,victoryscreen=false,winscreen=false}))\n                game()\n                refresh()\n                if esc() or shutdown() then finish('abort','Match interrupted. No winner was assigned.'); return end\n                local side=getWinnerTeam()\n                if side==1 or side==2 then winner=pair[side]; break end\n                if side==-1 or esc() or shutdown() then finish('abort','Match interrupted. No winner was assigned.'); return end\n                ui('draw', 'Draw — replaying the same matchup.')\n                for _=1,45 do refresh() end\n            end\n            if winner==nil then finish('abort','Three drawn matches. No winner was assigned.'); return end\n            completed=completed+1\n            advance[#advance+1]=winner\n            ui('result',table.concat({round,left,right,winner,completed,total},','))\n            for _=1,60 do\n                if esc() or shutdown() or ui('poll')=='cancel' then finish('abort','Tournament cancelled.'); return end\n                refresh()\n            end\n        end\n        players=advance\n    end\n    finish('champion',tostring(players[1]))\nend\n-- Use the upstream's existing recognised menu key, but replace its debug action.\nmain.t_itemname.randomtest = function() return bopCupRun end\n"
+
+def apply_cup_balance(upstream):
+    # Apply to installed copies only. No sprite, command or state logic changes.
+    changes={
+        'kaido':{'Size':{'xscale':'0.22','yscale':'0.22'}},
+        'law':{'Size':{'xscale':'0.43','yscale':'0.43'}},
+        'whitebeard':{'Data':{'life':'1500','attack':'120','defence':'110'},'Size':{'xscale':'0.82','yscale':'0.82'}}}
+    report=[]
+    for key,sections in changes.items():
+        directory=upstream/'content/chars'/key
+        if not directory.is_dir(): continue
+        definition=directory/(key+'.def')
+        if not definition.is_file():raise ValueError('Missing installed fighter '+str(definition))
+        raw=definition.read_bytes()
+        m=re.search(rb'(?im)^[ \t]*cns[ \t]*=[ \t]*([^;\r\n]+)',raw)
+        if not m:raise ValueError('No CNS reference: '+key)
+        name=m.group(1).strip().strip(b'"').decode('latin-1').replace('\\','/')
+        cns=directory/name
+        if not cns.is_file():raise ValueError('Missing CNS: '+str(cns))
+        data=cns.read_bytes()
+        for section,fields in sections.items():
+            m=re.search(rb'(?im)^\['+section.encode()+rb'\][^\r\n]*',data)
+            if not m:raise ValueError('Missing '+section+' in '+key)
+            nxt=re.search(rb'(?m)^\[',data[m.end():]);end=m.end()+nxt.start() if nxt else len(data)
+            chunk=data[m.end():end]
+            for field,value in fields.items():
+                rx=re.compile(rb'(?im)^([ \t]*'+re.escape(field.encode())+rb'[ \t]*=[ \t]*)([^;\r\n]*?)([ \t]*)(?=;|\r?$)')
+                found=list(rx.finditer(chunk))
+                if len(found)!=1:raise ValueError('Ambiguous '+key+' '+section+' '+field)
+                old=found[0].group(2).decode('latin-1')
+                chunk=rx.sub(lambda m:m[1]+value.encode()+m[3],chunk,count=1)
+                report.append({'fighter':key,'section':section,'field':field,'old':old,'new':value})
+            data=data[:m.end()]+chunk+data[end:]
+        cns.write_bytes(data)
+    print('V2.3 balance:',json.dumps(report),flush=True)
+    return report
+
+def patch_cup(upstream):
+    src=upstream/'engine/src'
+    main=upstream/'engine/external/script/main.lua'
+    text=main.read_text()
+    text=once(text,'main.t_itemname.teamarcade = main.t_itemname.arcade',CUP_LUA+'\nmain.t_itemname.teamarcade = main.t_itemname.arcade','tournament menu action')
+    main.write_text(text)
+    script=src/'script.go';text=script.read_text()
+    anchor='luaRegister(l, "printConsole", func(l *lua.LState) int {'
+    text=once(text,anchor,'''luaRegister(l, "bopCupUI", func(l *lua.LState) int {
+        action := l.CheckString(1)
+        payload := l.OptString(2, "")
+        l.Push(lua.LString(bopCupBrowser(action, payload)))
+        return 1
+    })
+    '''+anchor,'cup browser bridge')
+    script.write_text(text)
+    (src/'bop_cup_js.go').write_text('''//go:build js && wasm
+
+package main
+import "syscall/js"
+func bopCupBrowser(action, payload string) (out string) {
+    defer func(){if recover()!=nil {out="cancel"}}()
+    cb:=js.Global().Get("BOPCupUI")
+    if cb.Type()!=js.TypeFunction {return "cancel"}
+    v:=cb.Invoke(action,payload)
+    if v.Type()==js.TypeString {return v.String()}
+    return ""
+}
+''')
+    (src/'bop_cup_native.go').write_text('''//go:build !js || !wasm
+
+package main
+func bopCupBrowser(action,payload string) string {return "cancel"}
+''')
+    print('Installed native Cup menu and browser bridge')
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke','selftest']); parser.add_argument('path',type=Path); args=parser.parse_args()
