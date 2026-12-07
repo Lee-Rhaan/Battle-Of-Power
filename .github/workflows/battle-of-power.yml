@@ -35,7 +35,13 @@ jobs:
       - name: Optimize all character assets and patch native loaders
         run: |
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          python3 -m pip install Pillow==11.3.0
+          git -C _fiiight rev-parse HEAD
           python3 tools/optimize-native.py prepare _fiiight
+      - name: Verify native Go patches
+        run: |
+          gofmt -w _fiiight/engine/src/bop_fast_index.go _fiiight/engine/src/bop_sprite_lifetime_js.go _fiiight/engine/src/bop_sprite_lifetime_native.go
+          python3 tools/optimize-native.py selftest _fiiight
       - name: Build browser engine
         working-directory: _fiiight
         run: bash build/wasm.sh
