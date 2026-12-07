@@ -120,10 +120,7 @@ def patch_shell(web):
     fs=web/'fs-shim.js'; text=fs.read_text()
     text=once(text,'if (l.compSize === 0 && l.size === 0) {', '''if (l.asset) {
                                 try {
-                                        const raw = await globalThis.BOPAssets.read(l.asset, path);
-                                        globalThis.BOPAssets.phase(path, "Decoding assets");
-                                        try { data = await globalThis.BOPAssets.decode(l.asset, raw); }
-                                        catch (err) { await globalThis.BOPAssets.evict(l.asset); data = await globalThis.BOPAssets.decode(l.asset, await globalThis.BOPAssets.read(l.asset, path)); }
+                                        data = await globalThis.BOPAssets.readDecoded(l.asset, path);
                                 } catch (err) {
                                         globalThis.BOPAssets.report(path, err);
                                         throw err;
@@ -209,7 +206,7 @@ def patch_shell(web):
         };
         globalThis.mountZipIndex = mountZipIndex;''','selected asset hydration')
     # Extend the existing reclaimable-buffer bookkeeping to stages as well.
-    text=text.replace('/^\\/ikemen\\/chars\\/.*\\.(sff|snd)$/i', '/^\\/ikemen\\/(chars|stages)\\/.*\\.(sff|snd)$/i')
+    text=text.replace('/^\\/ikemen\\/chars\\/.*\\.(sff|snd)$/i', '/^\\/ikemen\\/(chars|stages)\\/.*(?:\\.(sff|snd)|\\.bopblock\\/[0-9]{6})$/i')
     fs.write_text(text)
     main=web/'main.js'; text=main.read_text()
     text=once(text,'mountZipIndex("content.zip", "/ikemen", { onProgress: dlProgress })','globalThis.mountBopAssets("/ikemen")','boot loader')
@@ -262,12 +259,22 @@ def catalogue(z, entries, stages):
         prefix='chars/'+key+'/'
         paths=[e['path'] for e in entries if e['path'].lower().startswith(prefix)]
         if not paths: continue
-        name=key; expected=ref if '/' in ref else ref+'/'+ref+'.def'
+        name=key; primary=[]; expected=ref if '/' in ref else ref+'/'+ref+'.def'
         d=names.get(('chars/'+expected).lower())
         if d:
+            char_section=''
             for ln in z.read(d).decode('latin-1').splitlines():
-                if re.match(r'^\s*displayname\s*=',ln,re.I): name=ln.split('=',1)[1].split(';',1)[0].strip().strip('"');break
-        groups.append({'id':key,'kind':'fighter','name':name,'paths':paths});seen.add(key)
+                ln=ln.split(';',1)[0].strip()
+                if ln.startswith('['): char_section=ln.strip('[]').strip().lower();continue
+                if '=' not in ln:continue
+                field,value=(x.strip() for x in ln.split('=',1));field=field.lower();value=value.strip('"').replace('\\','/')
+                if char_section=='info' and field=='displayname': name=value
+                if char_section=='files' and field in ('sprite','sound') and value:
+                    import posixpath
+                    for candidate in (posixpath.normpath(str(PurePosixPath(d).parent/value)),value):
+                        actual=names.get(candidate.casefold())
+                        if actual and actual in paths:primary.append(actual);break
+        groups.append({'id':key,'kind':'fighter','name':name,'paths':paths,'primary':list(dict.fromkeys(primary))});seen.add(key)
     groups.append({'id':'stages','kind':'stage','name':'Stages and music','paths':[e['path'] for e in entries if e['path'].lower().startswith(('stages/','sound/'))]})
     groups.append({'id':'core','kind':'core','name':'Engine support files','paths':[e['path'] for e in entries if not e['path'].lower().startswith(('chars/','stages/','sound/','video/'))]})
     groups.append({'id':'video','kind':'optional','name':'Video resources','paths':[e['path'] for e in entries if e['path'].lower().startswith('video/')]})
@@ -277,9 +284,49 @@ def catalogue(z, entries, stages):
     return groups,select
 
 
+# V2.2: independently compressed, content-addressed raw ranges. Keep the legacy
+# whole-archive hash/CRC so existing device caches remain valid.
+BOP_BLOCK = 2 * 1024 * 1024
+BOP_SPLIT_MIN = 4 * 1024 * 1024
+
+def blob_entry(blobs, path, raw):
+    # Level 9 is chosen only if smaller than the normal level-6 deflate.
+    # Already compressed sprite payloads can be stored directly when appropriate.
+    candidates = [(0, raw)]
+    for level in (6, 9):
+        c = zlib.compressobj(level, zlib.DEFLATED, -15)
+        candidates.append((8, c.compress(raw) + c.flush()))
+    method, payload = min(candidates, key=lambda pair: len(pair[1]))
+    sha = hashlib.sha256(payload).hexdigest()
+    target = blobs / (sha + '.bin')
+    if not target.exists(): target.write_bytes(payload)
+    return {'path':path,'bytes':len(payload),'raw':len(raw),'method':method,'crc':zlib.crc32(raw)&0xffffffff,'sha':sha}
+
+def split_archive(blobs, entry, raw):
+    path=entry['path']; parts=[]; blocks=[]
+    for i, offset in enumerate(range(0, len(raw), BOP_BLOCK)):
+        part=blob_entry(blobs, path+'.bopblock/'+f'{i:06d}', raw[offset:offset+BOP_BLOCK])
+        part['parent']=path;part['offset']=offset
+        parts.append(part)
+        blocks.append({'path':part['path'],'offset':offset,'raw':part['raw'],'sha':part['sha'],'bytes':part['bytes']})
+    entry['ranges']=blocks
+    entry['rangeBytes']=sum(x['bytes'] for x in blocks)
+    entry['rawSha']=hashlib.sha256(raw).hexdigest()
+    if path.lower().endswith('.sff'):
+        # Exact binary index; Go sees a normal ReadSeeker over virtual chunk files.
+        parts.append(blob_entry(blobs,path+'.boprange',b'BOPRNG01'+struct.pack('<QI',len(raw),BOP_BLOCK)))
+    return parts
+
+def decoded_blob(blobs,e):
+    payload=(blobs/(e['sha']+'.bin')).read_bytes()
+    assert len(payload)==e['bytes'] and hashlib.sha256(payload).hexdigest()==e['sha'],e['path']
+    raw=zlib.decompress(payload,-15) if e['method']==8 else payload
+    assert len(raw)==e['raw'] and zlib.crc32(raw)&0xffffffff==e['crc'],e['path']
+    return raw
+
 def package(web):
     blobs=web/'asset-blobs'; blobs.mkdir(exist_ok=True)
-    entries=[]; dirs=[]; seen=set()
+    entries=[]; dirs=[]; seen=set(); range_report=[]
     with zipfile.ZipFile(web/'content.zip') as z, (web/'content.zip').open('rb') as source:
         names={e.filename.casefold():e.filename for e in z.infolist() if not e.is_dir()}
         stages=stage_check(z,names)
@@ -298,8 +345,15 @@ def package(web):
             raw=source.read(e.compress_size)
             if len(raw)!=e.compress_size: raise ValueError('Truncated ZIP entry')
             sha=hashlib.sha256(raw).hexdigest(); target=blobs/(sha+'.bin')
-            if not target.exists(): target.write_bytes(raw)
-            entries.append({'path':path,'bytes':e.compress_size,'raw':e.file_size,'method':e.compress_type,'crc':e.CRC,'sha':sha})
+            entry={'path':path,'bytes':e.compress_size,'raw':e.file_size,'method':e.compress_type,'crc':e.CRC,'sha':sha}
+            entries.append(entry)
+            if e.file_size>=BOP_SPLIT_MIN and path.lower().startswith(('chars/','stages/')) and p.suffix.lower() in ('.sff','.snd'):
+                original=z.read(e)
+                parts=split_archive(blobs,entry,original)
+                entries.extend(parts);dirs.append(path+'.bopblock')
+                range_report.append({'file':path,'oldBytes':e.compress_size,'newBytes':entry['rangeBytes'],'blocks':len(entry['ranges'])})
+                print('Resumable archive:',range_report[-1],flush=True)
+            elif not target.exists(): target.write_bytes(raw)
         groups,select=catalogue(z,entries,stages)
         stage_deps={}
         for stage in stages:
@@ -316,6 +370,18 @@ def package(web):
                         if candidate.casefold() in names:
                             refs.append(names[candidate.casefold()]);break
             stage_deps[stage.casefold()]=list(dict.fromkeys(refs))
+    # Catch malicious/accidental sidecar collisions and excessive future content before publishing.
+    indexed={e['path'].casefold():e for e in entries}
+    if len(indexed)!=len(entries):raise ValueError('Generated resource path conflicts with supplied archive')
+    bypath22={e['path']:e for e in entries};fighter_budgets=[]
+    for group in groups:
+        if group['kind']!='fighter':continue
+        assets={e['sha']:e for path in group['paths'] if (e:=bypath22[path]) and not e.get('ranges')}
+        total=sum(e['bytes'] for e in assets.values())
+        if total>100*1024**2:raise ValueError(f"Fighter {group['id']} requires {total/1048576:.1f} MiB; exceeds 100 MiB download budget. Optimise pack before publishing.")
+        primary=sum(bypath22[p].get('rangeBytes',bypath22[p]['bytes']) for p in group['primary'])
+        fighter_budgets.append({'id':group['id'],'installedBytes':total,'primaryBytes':primary,'overTarget':total>20*1024**2})
+        if total>20*1024**2:print(f"Download budget warning: {group['id']} {total/1048576:.1f} MiB (target <=20 MiB)")
     # Bundle many small core assets in a single hashed transfer, leaving individual blobs as a safe fallback.
     small=[e for e in entries if e['path'].lower().startswith(('data/','font/','external/')) and 0<e['bytes']<=65536]
     pack=bytearray(); packed=[]; packed_hashes=set()
@@ -345,8 +411,9 @@ def package(web):
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
     (blobs/(engine['gzipSha']+'.bin')).write_bytes(gz)
     (web/'ikemen.wasm.gz').unlink(missing_ok=True)
-    manifest={'version':2,'release':'2.0','entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
+    manifest={'version':2,'release':'2.2','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
+    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.2','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
     (web/'content.zip').unlink(); wasm.unlink()
@@ -363,7 +430,7 @@ def finalize(site):
     (site/'manifest.webmanifest').write_text(json.dumps({'id':'./','name':'Battle of Power','short_name':'Battle of Power','start_url':'./native/','scope':'./','display':'standalone','theme_color':'#11151e','background_color':'#0b0e16','icons':icons},separators=(',',':')))
     files=['index.html','manifest.webmanifest','native/index.html','native/bop-manifest.json','native/bop-assets.js','native/bop-worker.js']
     for f in sorted(native.rglob('*')):
-        if f.is_file() and 'asset-blobs' not in f.parts and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2'):
+        if f.is_file() and 'asset-blobs' not in f.parts and f.name not in ('bop-audio-report.json','bop-network-report.json','loader.js','assets-cdn.js') and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2'):
             rel=f.relative_to(site).as_posix()
             if rel not in files: files.append(rel)
     for p in files:
@@ -392,7 +459,7 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
 })()));
 self.addEventListener('message',event=>{if(event.data==='BOP_ACTIVATE_UPDATE')self.skipWaiting();});
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith(PREFIX)&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
-self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.origin!==location.origin||!u.href.startsWith(SCOPE))return;u.search='';u.hash='';if(u.href===SCOPE)u.href=new URL('index.html',SCOPE).href;if(u.href===new URL('native/',SCOPE).href)u.href=new URL('native/index.html',SCOPE).href;if(!URLS.has(u.href))return;event.respondWith((async()=>{const c=await caches.open(CACHE);return (await c.match(u.href))||fetch(r);})());});
+self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.searchParams.has('bop-live'))return;if(u.origin!==location.origin||!u.href.startsWith(SCOPE))return;u.search='';u.hash='';if(u.href===SCOPE)u.href=new URL('index.html',SCOPE).href;if(u.href===new URL('native/',SCOPE).href)u.href=new URL('native/index.html',SCOPE).href;if(!URLS.has(u.href))return;event.respondWith((async()=>{const c=await caches.open(CACHE);return (await c.match(u.href))||fetch(r);})());});
 '''
     (site/'sw.js').write_text(sw)
     # Old workers may still serve the previous boot shell until its last tab closes.
@@ -475,37 +542,78 @@ import (
 
 type bopSpan struct { start, end int64; data []byte }
 type bopMenuReader struct { name string; size, pos int64; spans []bopSpan; full io.ReadSeekCloser }
+type bopRangeReader struct { name string; size, pos, block int64; current int64; f io.ReadSeekCloser }
 
-// Only preload reads use the sparse archive. Full combat SFF loading is untouched.
+// A menu miss can only request the raw block containing the wanted bytes.
+// Keep a single block file open. The browser owns and verifies its lazy data.
+func bopOpenRange(name string) (io.ReadSeekCloser, error) {
+    f, err := OpenFile(name+".boprange")
+    if err != nil { return OpenFile(name) } // Small or non-character archive.
+    raw, err := io.ReadAll(f); f.Close()
+    if err!=nil {return nil,err}
+    if len(raw)!=20 || string(raw[:8])!="BOPRNG01" {return nil,fmt.Errorf("invalid BOP range directory: %s",name)}
+    size:=int64(binary.LittleEndian.Uint64(raw[8:16]));block:=int64(binary.LittleEndian.Uint32(raw[16:20]))
+    if size<=0 || block<65536 || block>4*1024*1024 || (size-1)/block>=1000000 {return nil,fmt.Errorf("invalid BOP range size: %s",name)}
+    return &bopRangeReader{name:name,size:size,block:block,current:-1},nil
+}
+func (r *bopRangeReader) Seek(off int64,whence int)(int64,error){
+    switch whence {case io.SeekStart:case io.SeekCurrent:off+=r.pos;case io.SeekEnd:off+=r.size;default:return r.pos,fmt.Errorf("invalid seek")}
+    if off<0{return r.pos,fmt.Errorf("negative seek")};r.pos=off;return off,nil
+}
+func (r *bopRangeReader) Read(p []byte)(int,error){
+    if len(p)==0{return 0,nil};if r.pos>=r.size{return 0,io.EOF}
+    n:=0
+    for len(p)>0 && r.pos<r.size {
+        index:=r.pos/r.block;off:=r.pos%r.block
+        if r.f==nil || r.current!=index {
+            if r.f!=nil {r.f.Close();r.f=nil}
+            f,err:=OpenFile(fmt.Sprintf("%s.bopblock/%06d",r.name,index));if err!=nil{return n,err}
+            r.f=f;r.current=index
+        }
+        want:=int64(len(p));if want>r.block-off{want=r.block-off};if want>r.size-r.pos{want=r.size-r.pos}
+        if _,err:=r.f.Seek(off,io.SeekStart);err!=nil{return n,err}
+        k,err:=io.ReadFull(r.f,p[:int(want)]);r.pos+=int64(k);n+=k;p=p[k:];if err!=nil{return n,err}
+    }
+    if len(p)>0{return n,io.EOF};return n,nil
+}
+func(r *bopRangeReader)Close()error{if r.f!=nil{e:=r.f.Close();r.f=nil;return e};return nil}
+
 func bopOpenMenu(name string) (io.ReadSeekCloser, error) {
     if !strings.HasSuffix(strings.ToLower(name), ".sff") { return OpenFile(name) }
     file, err := OpenFile(name + ".bopmenu")
-    if err != nil { return OpenFile(name) }
+    if err != nil { return bopOpenRange(name) }
     raw, err := io.ReadAll(file); file.Close()
-    if err != nil || len(raw)<16 || string(raw[:8])!="BOPMENU1" { return OpenFile(name) }
+    if err != nil || len(raw)<16 || string(raw[:8])!="BOPMENU1" { return bopOpenRange(name) }
     size:=int64(binary.LittleEndian.Uint32(raw[8:12])); count:=int(binary.LittleEndian.Uint32(raw[12:16]))
-    if count<=0 || count>(len(raw)-16)/8 { return OpenFile(name) }
+    if count<=0 || count>(len(raw)-16)/8 { return bopOpenRange(name) }
     r:= &bopMenuReader{name:name,size:size}; pos:=16+count*8; var last int64
     for i:=0;i<count;i++ { h:=16+i*8; a:=int64(binary.LittleEndian.Uint32(raw[h:h+4])); n:=int64(binary.LittleEndian.Uint32(raw[h+4:h+8])); b:=a+n
-        if a<last || b>size || n<=0 || n>int64(len(raw)-pos) { return OpenFile(name) }
+        if a<last || b>size || n<=0 || n>int64(len(raw)-pos) { return bopOpenRange(name) }
         r.spans=append(r.spans,bopSpan{a,b,raw[pos:pos+int(n)]}); pos+=int(n);last=b
     }
-    if pos!=len(raw) { return OpenFile(name) }; return r,nil
+    if pos!=len(raw) { return bopOpenRange(name) }; return r,nil
 }
 func (r *bopMenuReader) Seek(off int64, whence int)(int64,error){
     switch whence { case io.SeekStart: case io.SeekCurrent: off+=r.pos; case io.SeekEnd: off+=r.size; default:return r.pos,fmt.Errorf("invalid seek") }
     if off<0{return r.pos,fmt.Errorf("negative seek")};r.pos=off;return off,nil
 }
 func (r *bopMenuReader) Read(p []byte)(int,error){
-    if len(p)==0{return 0,nil};if r.pos>=r.size{return 0,io.EOF};if int64(len(p))>r.size-r.pos{p=p[:int(r.size-r.pos)]}
-    if r.full==nil { i:=sort.Search(len(r.spans),func(i int)bool{return r.spans[i].end>r.pos}); if i<len(r.spans){s:=r.spans[i];if r.pos>=s.start && r.pos+int64(len(p))<=s.end { n:=copy(p,s.data[int(r.pos-s.start):]);r.pos+=int64(n);return n,nil }}
-        // Unexpected portrait or animated select sprite: use the exact source file.
-        f,err:=OpenFile(r.name);if err!=nil{return 0,err};r.full=f;r.spans=nil
+    if len(p)==0{return 0,nil};if r.pos>=r.size{return 0,io.EOF}
+    n:=0
+    for len(p)>0 && r.pos<r.size {
+        i:=sort.Search(len(r.spans),func(i int)bool{return r.spans[i].end>r.pos})
+        if i<len(r.spans) && r.pos>=r.spans[i].start {
+            span:=r.spans[i];k:=copy(p,span.data[int(r.pos-span.start):]);r.pos+=int64(k);n+=k;p=p[k:];continue
+        }
+        end:=r.size;if i<len(r.spans){end=r.spans[i].start};want:=int64(len(p));if want>end-r.pos{want=end-r.pos}
+        if r.full==nil {f,err:=bopOpenRange(r.name);if err!=nil{return n,err};r.full=f}
+        if _,err:=r.full.Seek(r.pos,io.SeekStart);err!=nil{return n,err}
+        k,err:=io.ReadFull(r.full,p[:int(want)]);r.pos+=int64(k);n+=k;p=p[k:];if err!=nil{return n,err}
     }
-    if _,err:=r.full.Seek(r.pos,io.SeekStart);err!=nil{return 0,err};n,err:=r.full.Read(p);r.pos+=int64(n);return n,err
+    if len(p)>0{return n,io.EOF};return n,nil
 }
 func (r *bopMenuReader) Close()error{r.spans=nil;if r.full!=nil{return r.full.Close()};return nil}
-'''
+''' 
 
 # The sprite loader performs a seek/read for almost every small header field.
 # A four-window reader reduces expensive JS filesystem callbacks without changing any bytes.
@@ -993,7 +1101,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'release':'2.0'},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'release':'2.2'},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -1005,12 +1113,22 @@ def prepare_v10(upstream):
 
 def verify_site(site):
     web=site/'native'; m=json.loads((web/'bop-manifest.json').read_text()); blobs=web/'asset-blobs'; checked=set()
+    bypath={e['path']:e for e in m['entries']}
     for e in m['entries']:
-        if e['sha'] in checked:continue
-        raw=(blobs/(e['sha']+'.bin')).read_bytes()
-        assert len(raw)==e['bytes'] and hashlib.sha256(raw).hexdigest()==e['sha'], e['path']
-        decoded=zlib.decompress(raw,-15) if e['method']==8 else raw
-        assert len(decoded)==e['raw'] and zlib.crc32(decoded)&0xffffffff==e['crc'], e['path']
+        if e.get('ranges'):
+            offset=0;pieces=[];transfer=0
+            for i,r in enumerate(e['ranges']):
+                part=bypath[r['path']]
+                assert part['path']==e['path']+'.bopblock/'+f'{i:06d}' and part['parent']==e['path'] and part['offset']==offset and r['offset']==offset, e['path']
+                assert all(part[k]==r[k] for k in ('sha','raw','bytes')),e['path']
+                piece=decoded_blob(blobs,part);pieces.append(piece);offset+=len(piece);transfer+=part['bytes']
+            decoded=b''.join(pieces)
+            assert offset==e['raw'] and transfer==e['rangeBytes'] and hashlib.sha256(decoded).hexdigest()==e['rawSha'] and zlib.crc32(decoded)&0xffffffff==e['crc'],e['path']
+            if e['path'].lower().endswith('.sff'):
+                assert decoded_blob(blobs,bypath[e['path']+'.boprange'])==b'BOPRNG01'+struct.pack('<QI',e['raw'],BOP_BLOCK),e['path']
+        else:
+            if e['sha'] in checked:continue
+            decoded=decoded_blob(blobs,e)
         if e['path'].lower().endswith('.sff') and len(decoded)>=512 and decoded[15]==2:
             so,count=struct.unpack_from('<II',decoded,36);lo,to=struct.unpack_from('<I',decoded,52)[0],struct.unpack_from('<I',decoded,60)[0]
             for i in range(count):
@@ -1072,7 +1190,7 @@ def browser_smoke(site):
             b=p.chromium.launch(**args); context=b.new_context(); page=context.new_page()
             page.set_default_timeout(180000)
             url=f'http://127.0.0.1:{server.server_port}/native/bop-ci-smoke.html'
-            js="""async()=>{const a=BOPAssets,m=await a.manifest();const pack=Object.values(m.scriptpacks||{})[0];const scripts=pack?pack.members.slice(0,2).map(x=>m.entries.find(e=>e.sha===x.sha&&e.path.startsWith('chars/'))):[];const entries=[m.entries.find(e=>e.path.endsWith('.bopmenu')),...scripts,m.entries.find(e=>e.path.startsWith('chars/')&&e.path.endsWith('.snd')),m.entries.find(e=>e.path.startsWith('data/')&&e.bytes>0&&e.bytes<65536)].filter(Boolean);if(!entries.length)throw Error('No game assets');await a.warmEngine();for(const e of entries){const b=await a.decode(e,await a.read(e,e.path));if(b.length!==e.raw)throw Error(e.path);a.done(e.path);}const compressed=entries.find(e=>e.method===8);if(compressed){let rejected=false;try{await a.decode({...compressed,crc:(compressed.crc+1)>>>0},await a.read(compressed,compressed.path));}catch{rejected=true;}if(!rejected)throw Error('Bad CRC accepted');a.done(compressed.path);}return a.diagnostics().counters;}"""
+            js="""async()=>{const a=BOPAssets,m=await a.manifest();const pack=Object.values(m.scriptpacks||{})[0];const scripts=pack?pack.members.slice(0,2).map(x=>m.entries.find(e=>e.sha===x.sha&&e.path.startsWith('chars/'))):[];const entries=[m.entries.find(e=>e.path.endsWith('.bopmenu')),...scripts,m.entries.find(e=>e.path.startsWith('chars/')&&e.path.endsWith('.snd')&&!e.ranges),m.entries.filter(e=>e.ranges).sort((a,b)=>a.rangeBytes-b.rangeBytes)[0],m.entries.find(e=>e.path.startsWith('data/')&&e.bytes>0&&e.bytes<65536)].filter(Boolean);if(!entries.length)throw Error('No game assets');await a.warmEngine();for(const e of entries){const b=await a.readDecoded(e,e.path);if(b.length!==e.raw)throw Error(e.path);a.done(e.path);}const compressed=entries.find(e=>e.method===8&&!e.ranges);if(compressed){let rejected=false;try{await a.decode({...compressed,crc:(compressed.crc+1)>>>0},await a.read(compressed,compressed.path));}catch{rejected=true;}if(!rejected)throw Error('Bad CRC accepted');a.done(compressed.path);}return a.diagnostics().counters;}"""
             # Regression for the V1.3 startup failure: inject two bad transfers
             # (truncated, then exact length but bad digest) into the real browser.
             # The third attempt must fetch and compile the real immutable engine.
@@ -1086,7 +1204,32 @@ def browser_smoke(site):
                 elif len(attempts)==2:route.fulfill(status=200,content_type='application/octet-stream',body=bytes(wrong))
                 else:route.continue_()
             page.route(pattern,corrupt_twice)
-            page.goto(url); first=page.evaluate(js)
+            page.goto(url)
+            split=next((e for e in m['entries'] if e.get('ranges') and len({x['sha'] for x in e['ranges']})>1),None)
+            if split:
+                first_piece=split['ranges'][0];other=next(x for x in split['ranges'] if x['sha']!=first_piece['sha'])
+                requested=[];retry=[]
+                def log_request(request):
+                    if '/asset-blobs/' in request.url:requested.append(request.url.split('/')[-1])
+                page.on('request',log_request)
+                # One isolated range at 2 Mbps, then resume the full archive at normal speed.
+                cdp=context.new_cdp_session(page)
+                cdp.send('Network.enable');cdp.send('Network.emulateNetworkConditions',{'offline':False,'latency':100,'downloadThroughput':250000,'uploadThroughput':125000})
+                page.evaluate("""async p=>{const m=await BOPAssets.manifest(),e=m.entries.find(x=>x.path===p);const b=await BOPAssets.readDecoded(e,p);if(b.length!==e.raw)throw Error('Partial range mismatch');BOPAssets.done(p)}""",first_piece['path'])
+                cdp.send('Network.emulateNetworkConditions',{'offline':False,'latency':0,'downloadThroughput':-1,'uploadThroughput':-1})
+                assert requested==[first_piece['sha']+'.bin'],requested
+                def fail_once(route):
+                    retry.append(route.request.url)
+                    if len(retry)==1:route.fulfill(status=503,body='Temporary test failure')
+                    else:route.continue_()
+                block_pattern='**/asset-blobs/'+other['sha']+'.bin';page.route(block_pattern,fail_once)
+                page.evaluate("""async p=>{const m=await BOPAssets.manifest(),e=m.entries.find(x=>x.path===p);const b=await BOPAssets.readDecoded(e,p);if(b.length!==e.raw)throw Error('Full archive mismatch');BOPAssets.done(p)}""",split['path'])
+                page.unroute(block_pattern,fail_once);assert len(retry)==2,retry
+                assert requested.count(first_piece['sha']+'.bin')==1,requested
+                assert split['sha']+'.bin' not in requested,requested
+                page.remove_listener('request',log_request)
+                print('Chromium 2 Mbps single-range, partial retry and saved-block reuse passed')
+            first=page.evaluate(js)
             assert len(attempts)==3,attempts
             print('Engine transfer recovery passed: truncated data, wrong hash, verified retry')
             page.unroute(pattern,corrupt_twice)
@@ -1248,10 +1391,12 @@ def native_selftest(upstream):
     import tempfile
     with tempfile.TemporaryDirectory(prefix='bop20-go-') as tmp:
         d=Path(tmp);src=upstream/'engine/src'
-        for name in ('bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go'):
+        for name in ('bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go'):
             shutil.copyfile(src/name,d/name)
         (d/'stub.go').write_text(r'''package main
-import "fmt"
+import ("fmt";"os";"io")
+var bopTestOpens []string
+func OpenFile(path string)(io.ReadSeekCloser,error){bopTestOpens=append(bopTestOpens,path);return os.Open(path)}
 type Texture interface { SetData([]byte) }
 type Texture_WebGL2 struct {handle uint32; data []byte}
 func(t *Texture_WebGL2) SetData(p []byte){t.data=append([]byte(nil),p...)}
@@ -1289,6 +1434,20 @@ func TestFast(t *testing.T){
  for i:=0;i<2048;i++{k:=bopFastKey{w:1,h:1,sum:sha256.Sum256([]byte{byte(i),byte(i>>8)})};bopFastInsert(k,a.Tex,256*1024)}
  if bopFastList.Len()>bopFastCount||bopFastBytes>bopFastLimit{t.Fatal("cache bounds")}
  if !bytes.Equal(a.Tex.(*Texture_WebGL2).data,p){t.Fatal("eviction invalidated live sprite")}
+}
+''')
+        (d/'range_test.go').write_text(r'''package main
+import("bytes";"encoding/binary";"fmt";"io";"os";"path/filepath";"testing";"strings")
+func TestRanges(t *testing.T){
+ name:=filepath.Join(t.TempDir(),"fighter.sff");block:=65536;raw:=make([]byte,2*block+137);for i:=range raw{raw[i]=byte(i*7+i/127)}
+ hdr:=make([]byte,20);copy(hdr,"BOPRNG01");binary.LittleEndian.PutUint64(hdr[8:],uint64(len(raw)));binary.LittleEndian.PutUint32(hdr[16:],uint32(block));if e:=os.WriteFile(name+".boprange",hdr,0600);e!=nil{t.Fatal(e)}
+ if e:=os.Mkdir(name+".bopblock",0700);e!=nil{t.Fatal(e)};for i,off:=0,0;off<len(raw);i,off=i+1,off+block{end:=off+block;if end>len(raw){end=len(raw)};if e:=os.WriteFile(fmt.Sprintf("%s.bopblock/%06d",name,i),raw[off:end],0600);e!=nil{t.Fatal(e)}}
+ menu:=make([]byte,24);copy(menu,"BOPMENU1");binary.LittleEndian.PutUint32(menu[8:],uint32(len(raw)));binary.LittleEndian.PutUint32(menu[12:],1);binary.LittleEndian.PutUint32(menu[16:],0);binary.LittleEndian.PutUint32(menu[20:],32);menu=append(menu,raw[:32]...);if e:=os.WriteFile(name+".bopmenu",menu,0600);e!=nil{t.Fatal(e)}
+ bopTestOpens=nil;r,e:=bopOpenMenu(name);if e!=nil{t.Fatal(e)};defer r.Close();b:=make([]byte,16);if _,e=io.ReadFull(r,b);e!=nil||!bytes.Equal(b,raw[:16]){t.Fatal("menu span",e)};if len(bopTestOpens)!=1{t.Fatal("menu read fetched a battle block",bopTestOpens)}
+ if _,e=r.Seek(int64(block+10),io.SeekStart);e!=nil{t.Fatal(e)};if _,e=io.ReadFull(r,b);e!=nil||!bytes.Equal(b,raw[block+10:block+26]){t.Fatal("menu miss",e)};if len(bopTestOpens)!=3||!strings.HasSuffix(bopTestOpens[2],"000001"){t.Fatal("menu miss opened unrelated block",bopTestOpens)}
+ if _,e=r.Seek(int64(block-10),io.SeekStart);e!=nil{t.Fatal(e)};if _,e=io.ReadFull(r,b);e!=nil||!bytes.Equal(b,raw[block-10:block+6]){t.Fatal("cross-block read",e)}
+ if _,e=r.Seek(0,io.SeekStart);e!=nil{t.Fatal(e)};got,e:=io.ReadAll(r);if e!=nil||!bytes.Equal(got,raw){t.Fatal("full reconstruction",e)}
+ for _,p:=range bopTestOpens{if p==name{t.Fatal("opened whole original archive")}}
 }
 ''')
         env=dict(os.environ,GO111MODULE='off');subprocess.run(['go','test','-count=1','.'],cwd=d,env=env,check=True)
