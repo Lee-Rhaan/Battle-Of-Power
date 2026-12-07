@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "release": "2.1",
+  "requiresEngine": "2.0",
+  "fighters": [
+    {
+      "id": "sanji",
+      "source": "Sanji (Onigashima) \u2014 Kennedy Mugen, F Neos 56 and Dark Night",
+      "sha256": "e60019852cac2761edc431378e3f5d8be63a7f580058dc0a045ce60a10e6c771",
+      "parts": [
+        {
+          "file": "sanji-001.part",
+          "size": 20971520,
+          "sha256": "8884ca8365e7dc7d08057352e7a71659153812f146a782b14fa50914c1388cd6"
+        },
+        {
+          "file": "sanji-002.part",
+          "size": 10761817,
+          "sha256": "174c54f1b9b3ce183178ad515806c7da6f4ec2b22a45346642b9dddbc009caf5"
+        }
+      ]
+    },
+    {
+      "id": "mihawk",
+      "source": "Dracule Mihawk \u2014 InSeph",
+      "sha256": "c5a2064b6287497add264d8b59da1d71d4e3009fe14acf5ea24506689c5d31d4",
+      "parts": [
+        {
+          "file": "mihawk-001.part",
+          "size": 20971520,
+          "sha256": "cf69a73929ed43f6526e3622bea7f258a0e25c00238ff8cc54d53735a9ddec33"
+        },
+        {
+          "file": "mihawk-002.part",
+          "size": 14933694,
+          "sha256": "53ed1ab03dd273c2066754830c0b5a99e18f7372a0ac903de7214dfe4dffcf2b"
+        }
+      ]
+    },
+    {
+      "id": "whitebeard",
+      "source": "Monster Whitebeard \u2014 Team O.P. edit by Jakey(JK)",
+      "sha256": "f0cfffa3ea9f27b2bcb98e1e726ef0980829bc6b16cf5a17afc9831aa26a1763",
+      "parts": [
+        {
+          "file": "whitebeard-001.part",
+          "size": 20971520,
+          "sha256": "5e545055d22fedf1ad1e9a15e34cc17f5333f4bad653f28659dc233fa1617f87"
+        },
+        {
+          "file": "whitebeard-002.part",
+          "size": 12704960,
+          "sha256": "b0b2d04762cdfb0e54e7e9868d7839c33cfbf5795b7e744603cebf6adbb76e51"
+        }
+      ]
+    },
+    {
+      "id": "kaido",
+      "source": "Kaido \u2014 Kennedy Mugen",
+      "sha256": "4cea76b2360ff0d4bd30cf9ea573fe36f96cebda0b0e9eab3ea150cb75b24fc3",
+      "parts": [
+        {
+          "file": "kaido-001.part",
+          "size": 20971520,
+          "sha256": "bfd81ffa58de74911da8814adda7761b8f2ab99b1bb1225a933c637fe5f1c336"
+        },
+        {
+          "file": "kaido-002.part",
+          "size": 20971520,
+          "sha256": "c5ea94c2153ba661e786998b4a4ff870365bfcfa3aeeccaee495bcd5d111a447"
+        },
+        {
+          "file": "kaido-003.part",
+          "size": 19793703,
+          "sha256": "1745ca29602193b14b3138d766588e4ee0d269448c2847912a01daf18b9d48a9"
+        }
+      ]
+    },
+    {
+      "id": "rayleigh",
+      "source": "Silvers Rayleigh \u2014 InSeph",
+      "sha256": "52258d0c4a251f043c64cb5ec7c4c1dc5d25c48ab375b1b70ca36453d4160dad",
+      "parts": [
+        {
+          "file": "rayleigh-001.part",
+          "size": 20971520,
+          "sha256": "6470a65c6fcbdf2e1d219793e71aec9946dd4f699100c08d3f88b7e647a27d8d"
+        },
+        {
+          "file": "rayleigh-002.part",
+          "size": 6197885,
+          "sha256": "9126599d14995ee2421345f1782a7d8ec62df6bb3be57081ae07ea3af098182d"
+        }
+      ]
+    },
+    {
+      "id": "law",
+      "source": "Law \u2014 CobraG6",
+      "sha256": "5ee28125cb0e6e68feb4a2de1c76be576f5f923546adc7eebb55ffddcbec43a6",
+      "parts": [
+        {
+          "file": "law-001.part",
+          "size": 12044606,
+          "sha256": "5ee28125cb0e6e68feb4a2de1c76be576f5f923546adc7eebb55ffddcbec43a6"
+        }
+      ]
+    }
+  ]
+}
