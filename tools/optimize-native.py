@@ -411,9 +411,9 @@ def package(web):
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
     (blobs/(engine['gzipSha']+'.bin')).write_bytes(gz)
     (web/'ikemen.wasm.gz').unlink(missing_ok=True)
-    manifest={'version':2,'release':'2.4','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
+    manifest={'version':2,'release':'2.5','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
-    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.4','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
+    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.5','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
     (web/'content.zip').unlink(); wasm.unlink()
@@ -1078,7 +1078,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    apply_cup_balance(upstream);patch_cup(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);patch_cup(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -1101,7 +1101,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'release':'2.4'},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'release':'2.5'},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -1246,7 +1246,7 @@ def browser_smoke(site):
             gpu=page.evaluate("""()=>{const c=document.createElement('canvas');BOPAssets.installGpuStateCache(c);const g=c.getContext('webgl2');if(!g)return {available:false};const t=g.createTexture(),u=g.createTexture();g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,t);g.bindTexture(g.TEXTURE_2D,t);if(g.getParameter(g.TEXTURE_BINDING_2D)!==t)throw Error('Texture binding mismatch');g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,u);g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,t);if(g.getParameter(g.TEXTURE_BINDING_2D)!==t)throw Error('Texture unit mismatch');g.deleteTexture(t);g.bindTexture(g.TEXTURE_2D,null);if(g.getParameter(g.TEXTURE_BINDING_2D)!==null||g.getError()!==g.NO_ERROR)throw Error('Texture deletion mismatch');return {available:true,...BOPAssets.diagnostics().gpuState};}""")
             print('WebGL state smoke:',gpu)
             # Test browser Cup protocol without claiming native combat has been simulated.
-            page.evaluate("""()=>{const ui=BOPCupUI;ui('setup','0\\tLuffy\\n1\\tZoro\\n2\\tKaido');const panel=document.querySelector('#bop-cup-ui');const find=t=>[...panel.querySelectorAll('button')].find(b=>b.textContent===t);if(!find('Start Battle of Power Cup').disabled)throw Error('Cup accepts empty roster');find('Select all').click();find('Start Battle of Power Cup').click();if(!/^start\\|2\\|99\\|6\\|random\\|0,1,2$/.test(ui('poll')))throw Error('Cup command mismatch');ui('begin','0,1,2');ui('round','1|B,0;M,1,2');ui('match','1,1,2,1,2,1');ui('fight');if(!panel.hidden)throw Error('Cup blocks combat');ui('result','1,1,2,2,1,2');ui('round','2|M,0,2');ui('result','2,0,2,0,2,2');ui('champion','0');if(!panel.textContent.includes('Luffy')||!panel.textContent.includes('champion'))throw Error('Cup champion missing');find('Return to menu').click();if(ui('poll')!=='cancel')throw Error('Cup exit mismatch');ui('close');}""")
+            page.evaluate("""()=>{const ui=BOPCupUI;ui('setup','0\\tLuffy\\n1\\tZoro\\n2\\tKaido');const panel=document.querySelector('#bop-cup-ui');const find=t=>[...panel.querySelectorAll('button')].find(b=>b.textContent===t);if(!find('Start Battle of Power Cup').disabled)throw Error('Cup accepts empty roster');find('Select all').click();find('Start Battle of Power Cup').click();if(!/^start\\|2\\|99\\|6\\|random\\|0,1,2$/.test(ui('poll')))throw Error('Cup command mismatch');ui('begin','0,1,2');ui('round','1|B,0;M,1,2');ui('match','1,1,2,1,2,1');if(!panel.querySelector('.cup-tile.active'))throw Error('Active matchup missing');find('Hold bracket').click();if(ui('poll')!=='hold')throw Error('Bracket hold failed');find('Resume tournament').click();if(ui('poll')!=='')throw Error('Bracket resume failed');ui('fight');if(!panel.hidden)throw Error('Cup blocks combat');ui('result','1,1,2,2,1,2');ui('round','2|M,0,2');ui('result','2,0,2,0,2,2');ui('champion','0');if(!panel.textContent.includes('Luffy')||!panel.textContent.includes('champion'))throw Error('Cup champion missing');if(!panel.querySelector('.cup-champion')||panel.querySelectorAll('.cup-line').length<1)throw Error('Connected Cup bracket missing');find('Return to menu').click();if(ui('poll')!=='cancel')throw Error('Cup exit mismatch');ui('close');}""")
             print('Cup browser UI protocol passed')
             context.close(); b.close()
     finally:
@@ -1465,14 +1465,15 @@ func TestRanges(t *testing.T){
 
 
 
-CUP_LUA = "-- Battle of Power Cup: the engine, not the bracket UI, determines match winners.\nlocal function bopCupRound(players)\n    local cap = 1\n    while cap < #players do cap = cap * 2 end\n    local byes = cap - #players\n    local advance, pairs = {}, {}\n    for i = 1, byes do advance[#advance+1] = players[i] end\n    for i = byes+1, #players, 2 do pairs[#pairs+1] = {players[i], players[i+1]} end\n    return advance, pairs\nend\nlocal function bopCupRun()\n    local roster, valid, names = {}, {}, {}\n    for _, ref in ipairs(main.t_randomChars) do\n        local c = start.f_getCharData(ref)\n        if c and c.playable and not valid[ref] and (c.char or ''):lower() ~= 'randomselect' then\n            local name = tostring(c.name or c.char or ref):gsub('[\\r\\n\\t]', ' '):gsub('%s+$','')\n            local path=tostring(c.char or ''):lower():gsub('\\\\','/')\n            if path:match('zoro_d[/%.]') then name='Zoro (Daniel)' elseif path:match('zoro[/%.]') then name='Zoro (Dressrosa)' end\n            for _,v in pairs(names) do if v==name then name=name..' ['..ref..']'; break end end\n            valid[ref], names[ref] = true, name\n            roster[#roster+1] = tostring(ref)..'\\t'..name\n        end\n    end\n    local function ui(action, payload) return bopCupUI(action, payload or '') end\n    local function restore()\n        esc(false)\n        main.f_default()\n        bgReset(motif[main.background].BGDef)\n        playBgm({source='motif.title', interrupt=true})\n        fadeInInit(motif[main.group].fadein.FadeData)\n    end\n    local function waitCommand()\n        while true do\n            local cmd = ui('poll')\n            if cmd ~= '' then return cmd end\n            if esc() or shutdown() then esc(false); return 'cancel' end\n            refresh()\n        end\n    end\n    local function finish(action, payload)\n        esc(false)\n        if ui(action, payload)~='cancel' then waitCommand() end\n        ui('close')\n        restore()\n    end\n    if #roster < 2 then finish('abort', 'At least two playable fighters are required.'); return end\n    if ui('setup', table.concat(roster,'\\n'))=='cancel' then restore(); return end\n    local cmd = waitCommand()\n    if cmd == 'cancel' then ui('close'); restore(); return end\n    local wins, seconds, level, seed, ids = cmd:match('^start|(%d+)|(%d+)|(%d+)|(%a+)|([%d,]+)$')\n    wins,seconds,level = tonumber(wins),tonumber(seconds),tonumber(level)\n    local players, seen = {}, {}\n    if ids then for n in ids:gmatch('%d+') do\n        local ref=tonumber(n)\n        if not valid[ref] or seen[ref] then finish('abort','Invalid participant selection.'); return end\n        seen[ref]=true; players[#players+1]=ref\n    end end\n    if #players < 2 or #players > #roster or (wins~=1 and wins~=2 and wins~=3) or not seconds or seconds<30 or seconds>180 or not level or level<1 or level>8 then\n        finish('abort','Invalid tournament settings.'); return\n    end\n    if seed=='random' then main.f_tableShuffle(players) end\n    ui('begin',table.concat(players,','))\n    local total, completed, round = #players-1, 0, 0\n    while #players>1 do\n        round=round+1\n        local advance, matches=bopCupRound(players)\n        local description={}\n        for _,ref in ipairs(advance) do description[#description+1]='B,'..ref end\n        for _,pair in ipairs(matches) do description[#description+1]='M,'..pair[1]..','..pair[2] end\n        ui('round',round..'|'..table.concat(description,';'))\n        for _,pair in ipairs(matches) do\n            local left,right=pair[1],pair[2]\n            local winner=nil\n            for attempt=1,3 do\n                ui('match',table.concat({round,completed+1,total,left,right,attempt},','))\n                -- Brief matchup card; no additional roster preload or fake outcome.\n                for _=1,36 do\n                    if esc() or shutdown() or ui('poll')=='cancel' then finish('abort','Tournament cancelled.'); return end\n                    refresh()\n                end\n                main.f_default()\n                clearSelected()\n                resetGameParams()\n                setGameMode('watch')\n                setHomeTeam(1)\n                setMatchNo(1)\n                main.cpuSide={true,true}\n                main.pauseMenu=false\n                main.motif.continuescreen=false\n                main.motif.victoryscreen=false\n                main.motif.winscreen=false\n                local palState={}\n                for side,ref in ipairs(pair) do\n                    local p=start.p[side]\n                    p.teamMode=0; p.numChars=1; p.turnsOffset=0\n                    p.t_selected={}; p.t_selTemp={}\n                    setTeamMode(side,0,1)\n                    setCom(side,level)\n                    local data=start.f_getCharData(ref)\n                    local pal=(data.pal and #data.pal>0) and main.f_getUniquePalette(ref,palState) or 1\n                    selectChar(side,ref,pal)\n                    p.t_selected[1]={ref=ref,pal=pal,pn=start.f_getPlayerNo(side,1)}\n                end\n                start.f_setRounds(seconds,{wins,wins})\n                start.f_setStage()\n                ui('fight')\n                loadStart(start.f_buildLoadStartParams({continue=false,vsscreen=false,victoryscreen=false,winscreen=false}))\n                game()\n                refresh()\n                if esc() or shutdown() then finish('abort','Match interrupted. No winner was assigned.'); return end\n                local side=getWinnerTeam()\n                if side==1 or side==2 then winner=pair[side]; break end\n                if side==-1 or esc() or shutdown() then finish('abort','Match interrupted. No winner was assigned.'); return end\n                ui('draw', 'Draw — replaying the same matchup.')\n                for _=1,45 do refresh() end\n            end\n            if winner==nil then finish('abort','Three drawn matches. No winner was assigned.'); return end\n            completed=completed+1\n            advance[#advance+1]=winner\n            ui('result',table.concat({round,left,right,winner,completed,total},','))\n            for _=1,60 do\n                if esc() or shutdown() or ui('poll')=='cancel' then finish('abort','Tournament cancelled.'); return end\n                refresh()\n            end\n        end\n        players=advance\n    end\n    finish('champion',tostring(players[1]))\nend\n-- Use the upstream's existing recognised menu key, but replace its debug action.\nmain.t_itemname.randomtest = function() return bopCupRun end\n"
+CUP_LUA = "-- Battle of Power Cup: the engine, not the bracket UI, determines match winners.\nlocal function bopCupRound(players)\n    local cap = 1\n    while cap < #players do cap = cap * 2 end\n    local byes = cap - #players\n    local advance, pairs = {}, {}\n    for i = 1, byes do advance[#advance+1] = players[i] end\n    for i = byes+1, #players, 2 do pairs[#pairs+1] = {players[i], players[i+1]} end\n    return advance, pairs\nend\nlocal function bopCupRun()\n    local roster, valid, names = {}, {}, {}\n    for _, ref in ipairs(main.t_randomChars) do\n        local c = start.f_getCharData(ref)\n        if c and c.playable and not valid[ref] and (c.char or ''):lower() ~= 'randomselect' then\n            local name = tostring(c.name or c.char or ref):gsub('[\\r\\n\\t]', ' '):gsub('%s+$','')\n            local path=tostring(c.char or ''):lower():gsub('\\\\','/')\n            if path:match('zoro_d[/%.]') then name='Zoro (Daniel)' elseif path:match('zoro[/%.]') then name='Zoro (Dressrosa)' end\n            for _,v in pairs(names) do if v==name then name=name..' ['..ref..']'; break end end\n            valid[ref], names[ref] = true, name\n            roster[#roster+1] = tostring(ref)..'\\t'..name\n        end\n    end\n    local function ui(action, payload) return bopCupUI(action, payload or '') end\n    local function restore()\n        esc(false)\n        main.f_default()\n        bgReset(motif[main.background].BGDef)\n        playBgm({source='motif.title', interrupt=true})\n        fadeInInit(motif[main.group].fadein.FadeData)\n    end\n    local function waitCommand()\n        while true do\n            local cmd = ui('poll')\n            if cmd ~= '' then return cmd end\n            if esc() or shutdown() then esc(false); return 'cancel' end\n            refresh()\n        end\n    end\n    local function waitBetween(frames)\n        local elapsed = 0\n        while elapsed < frames do\n            local cmd = ui('poll')\n            if esc() or shutdown() or cmd=='cancel' then return false end\n            if cmd ~= 'hold' then elapsed = elapsed + 1 end\n            refresh()\n        end\n        return true\n    end\n    local function finish(action, payload)\n        esc(false)\n        if ui(action, payload)~='cancel' then waitCommand() end\n        ui('close')\n        restore()\n    end\n    if #roster < 2 then finish('abort', 'At least two playable fighters are required.'); return end\n    if ui('setup', table.concat(roster,'\\n'))=='cancel' then restore(); return end\n    local cmd = waitCommand()\n    if cmd == 'cancel' then ui('close'); restore(); return end\n    local wins, seconds, level, seed, ids = cmd:match('^start|(%d+)|(%d+)|(%d+)|(%a+)|([%d,]+)$')\n    wins,seconds,level = tonumber(wins),tonumber(seconds),tonumber(level)\n    local players, seen = {}, {}\n    if ids then for n in ids:gmatch('%d+') do\n        local ref=tonumber(n)\n        if not valid[ref] or seen[ref] then finish('abort','Invalid participant selection.'); return end\n        seen[ref]=true; players[#players+1]=ref\n    end end\n    if #players < 2 or #players > #roster or (wins~=1 and wins~=2 and wins~=3) or not seconds or seconds<30 or seconds>180 or not level or level<1 or level>8 then\n        finish('abort','Invalid tournament settings.'); return\n    end\n    if seed=='random' then main.f_tableShuffle(players) end\n    ui('begin',table.concat(players,','))\n    local total, completed, round = #players-1, 0, 0\n    while #players>1 do\n        round=round+1\n        local advance, matches=bopCupRound(players)\n        local description={}\n        for _,ref in ipairs(advance) do description[#description+1]='B,'..ref end\n        for _,pair in ipairs(matches) do description[#description+1]='M,'..pair[1]..','..pair[2] end\n        ui('round',round..'|'..table.concat(description,';'))\n        for _,pair in ipairs(matches) do\n            local left,right=pair[1],pair[2]\n            local winner=nil\n            for attempt=1,3 do\n                ui('match',table.concat({round,completed+1,total,left,right,attempt},','))\n                -- Brief matchup card; no additional roster preload or fake outcome.\n                if not waitBetween(120) then finish('abort','Tournament cancelled.'); return end\n                main.f_default()\n                clearSelected()\n                resetGameParams()\n                setGameMode('watch')\n                setHomeTeam(1)\n                setMatchNo(1)\n                main.cpuSide={true,true}\n                main.pauseMenu=false\n                main.motif.continuescreen=false\n                main.motif.victoryscreen=false\n                main.motif.winscreen=false\n                local palState={}\n                for side,ref in ipairs(pair) do\n                    local p=start.p[side]\n                    p.teamMode=0; p.numChars=1; p.turnsOffset=0\n                    p.t_selected={}; p.t_selTemp={}\n                    setTeamMode(side,0,1)\n                    setCom(side,level)\n                    local data=start.f_getCharData(ref)\n                    local pal=(data.pal and #data.pal>0) and main.f_getUniquePalette(ref,palState) or 1\n                    selectChar(side,ref,pal)\n                    p.t_selected[1]={ref=ref,pal=pal,pn=start.f_getPlayerNo(side,1)}\n                end\n                start.f_setRounds(seconds,{wins,wins})\n                start.f_setStage()\n                ui('fight')\n                loadStart(start.f_buildLoadStartParams({continue=false,vsscreen=false,victoryscreen=false,winscreen=false}))\n                game()\n                refresh()\n                if esc() or shutdown() then finish('abort','Match interrupted. No winner was assigned.'); return end\n                local side=getWinnerTeam()\n                if side==1 or side==2 then winner=pair[side]; break end\n                if side==-1 or esc() or shutdown() then finish('abort','Match interrupted. No winner was assigned.'); return end\n                ui('draw', 'Draw — replaying the same matchup.')\n                if not waitBetween(90) then finish('abort','Tournament cancelled.'); return end\n            end\n            if winner==nil then finish('abort','Three drawn matches. No winner was assigned.'); return end\n            completed=completed+1\n            advance[#advance+1]=winner\n            ui('result',table.concat({round,left,right,winner,completed,total},','))\n            if not waitBetween(132) then finish('abort','Tournament cancelled.'); return end\n        end\n        players=advance\n    end\n    finish('champion',tostring(players[1]))\nend\n-- Use the upstream's existing recognised menu key, but replace its debug action.\nmain.t_itemname.randomtest = function() return bopCupRun end\n"
 
 def apply_cup_balance(upstream):
     # Apply to installed copies only. No sprite, command or state logic changes.
     changes={
         'kaido':{'Size':{'xscale':'0.22','yscale':'0.22'}},
         'law':{'Size':{'xscale':'0.43','yscale':'0.43'}},
-        'whitebeard':{'Data':{'life':'1500','attack':'120','defence':'110'},'Size':{'xscale':'0.82','yscale':'0.82'}}}
+        'whitebeard':{'Data':{'life':'1400','power':'3000','attack':'100','defence':'100'},'Size':{'xscale':'0.82','yscale':'0.82'}},
+        'sanji':{'Data':{'attack':'120','airjuggle':'12'}}}
     report=[]
     for key,sections in changes.items():
         directory=upstream/'content/chars'/key
@@ -1641,6 +1642,236 @@ def redesign_select(motif,roster):
     print('V2.4 native select layout:',layout,flush=True)
     return layout
 
+
+# V2.5: targeted, reversible balance patches applied only to installed copies.
+_BOP25_HEADERS=re.compile(r'(?im)^[ \t]*\[(statedef|state)(?:[ \t]+([^\]\r\n]*))?\][^\r\n]*')
+
+def _bop25_blocks(text):
+    hits=list(_BOP25_HEADERS.finditer(text));state=None;out=[];last=0
+    for i,m in enumerate(hits):
+        end=hits[i+1].start() if i+1<len(hits) else len(text)
+        if m[1].lower()=='statedef':
+            n=re.match(r'\s*(-?\d+)',m[2] or '');state=int(n[1]) if n else None
+        out.append((m.start(),end,state,m[1].lower(),m[0],text[m.end():end]))
+    return out
+
+def _bop25_field(body,key):
+    m=re.search(r'(?im)^[ \t]*'+re.escape(key)+r'[ \t]*=[ \t]*([^;\r\n]+)',body)
+    return m[1].strip() if m else ''
+
+def _bop25_set(body,key,value):
+    rx=re.compile(r'(?im)^([ \t]*'+re.escape(key)+r'[ \t]*=[ \t]*)([^;\r\n]*)(?=;|\r?$)')
+    if rx.search(body):return rx.sub(lambda m:m[1]+value,body)
+    return body.rstrip('\r\n')+'\n'+key+' = '+value+'\n\n'
+
+def _bop25_gate(body,expr):
+    # Put triggerall immediately after type, before all trigger groups.
+    return re.sub(r'(?im)^([ \t]*type[ \t]*=[^\r\n]*)(\r?\n)',lambda m:m[1]+m[2]+'triggerall = '+expr+m[2],body,count=1)
+
+def _bop25_scripts(directory):
+    return sorted(p for p in directory.rglob('*') if p.is_file() and p.suffix.lower() in ('.cns','.st','.cmd'))
+
+def _bop25_modify(path,fn):
+    # latin1 round trip preserves original legacy character encodings.
+    original=path.read_bytes().decode('latin1');blocks=_bop25_blocks(original);parts=[];pos=0
+    for start,end,state,kind,header,body in blocks:
+        parts.append(original[pos:start]);parts.append(header+fn(state,kind,header,body));pos=end
+    parts.append(original[pos:]);new=''.join(parts)
+    if new!=original:path.write_bytes(new.encode('latin1'))
+
+def _bop25_normal(n):
+    return n is not None and (200<=n<=499 or 600<=n<=699 or 2200<=n<=2499 or 2600<=n<=2699 or 10011<=n<=10015)
+
+def _bop25_attack_dest(v):
+    # Explicit attack destinations; never alter ordinary state completion or recovery.
+    if re.fullmatch(r'\d+',v):
+        n=int(v);return _bop25_normal(n) or 1000<=n<=1999 or 3000<=n<=3999 or 12000<=n<=12999
+    if re.match(r'(?i)(cond|ifelse)\s*\(',v) or re.match(r'^200\s*\+',v):
+        return bool(re.search(r'\b(?:200|300|400|600|610|620|640|1000|1400|3000|12000|12400|12898)\b',v))
+    return False
+
+_BOP25_SANJI_CONTROL='''
+; BOP25: count prolonged hit pressure, then allow a genuine neutral reset.
+[State -2, BOP25 reset pressure]
+type = VarSet
+triggerall = !IsHelper
+trigger1 = RoundState != 2 || !Alive
+trigger2 = P2MoveType != H && P2StateType != L
+v = 55
+value = 0
+
+[State -2, BOP25 reset rest]
+type = VarSet
+triggerall = !IsHelper
+trigger1 = RoundState != 2 || !Alive
+v = 56
+value = 0
+
+[State -2, BOP25 count pressure]
+type = VarAdd
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+triggerall = var(56) = 0
+trigger1 = P2MoveType = H
+v = 55
+value = 1
+
+[State -2, BOP25 disengage]
+type = VarSet
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+triggerall = var(56) = 0
+trigger1 = var(55) >= 105
+trigger2 = P2MoveType = H && (enemynear, gethitvar(hitcount)) >= 12
+v = 56
+value = 54
+
+[State -2, BOP25 release after opponent recovers]
+type = VarAdd
+triggerall = !IsHelper && RoundState = 2 && var(56) > 0
+trigger1 = P2MoveType != H && P2StateType != L
+v = 56
+value = -1
+
+'''
+
+_BOP25_GUARD='''
+; BOP25: bounded, fallible defensive decision before existing attacks.
+[State -2, BOP25 tactical guard]
+type = SelfState
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+triggerall = Ctrl && MoveType = I && StateType != A && StateType != L
+triggerall = StateNo = 0 || StateNo = 10 || StateNo = 11 || StateNo = 20
+triggerall = InGuardDist && P2MoveType = A
+triggerall = GameTime % 7 = 0
+trigger1 = Random < 65 + AILevel * 25
+value = ifelse(StateType = C,131,130)
+ctrl = 0
+
+'''
+
+def _bop25_prepend(path,code):
+    s=path.read_bytes().decode('latin1');m=re.search(r'(?im)^\s*\[statedef\s+-2\][^\r\n]*\r?\n',s)
+    if not m:raise ValueError('BOP25 no -2 state: '+str(path))
+    if 'BOP25 tactical guard' in s:raise ValueError('BOP25 already applied: '+str(path))
+    path.write_bytes((s[:m.end()]+code+s[m.end():]).encode('latin1'))
+
+def apply_bop25_fairness(upstream):
+    chars=upstream/'content/chars'; report={}
+    wb=chars/'whitebeard';sa=chars/'sanji'
+    if wb.is_dir():
+        counts={'damage':0,'powerGain':0,'armor':0,'aiCommit':0,'directDamage':0,'fallDamage':0}
+        for p in _bop25_scripts(wb):
+            def change(n,kind,h,b):
+                if kind!='state':return b
+                t=_bop25_field(b,'type').lower()
+                if t=='hitdef':
+                    d=_bop25_field(b,'damage');m=re.fullmatch(r'(\d+)\s*(?:,\s*(\d+))?',d)
+                    if m:
+                        base=int(m[1]);guard=int(m[2]) if m[2] else None
+                        # Extremes are explicit custom boss damage, not base attack multipliers.
+                        cap={33500:230,3350:180,3360:120,3811:185,3812:145,3340:95}.get(n,130 if p.name=='Shirohige_Supers.cns' else 115)
+                        new=min(base,cap);g=min(guard,12) if guard is not None else None
+                        if new!=base or g!=guard:
+                            b=_bop25_set(b,'damage',str(new)+((','+str(g)) if g is not None else ''));counts['damage']+=1
+                    fall=_bop25_field(b,'fall.damage')
+                    if fall.isdigit() and int(fall)>45:
+                        b=_bop25_set(b,'fall.damage','45');counts['fallDamage']+=1
+                    gains=_bop25_field(b,'getpower');m=re.fullmatch(r'(\d+)(?:\s*,\s*(\d+))?',gains)
+                    if m and int(m[1])>200:
+                        b=_bop25_set(b,'getpower','0,0' if p.name=='Shirohige_Supers.cns' else '80,20');counts['powerGain']+=1
+                if p.name=='Shirohige_IA.cns' and n==-3 and (t=='nothitby' and 'NA,NP,NT' in b or t=='helper' and _bop25_field(b,'stateno')=='22900'):
+                    b=_bop25_set(b,'type','Null');counts['armor']+=1
+                if t=='lifeadd' and p.name in ('Shirohige_Supers.cns','Shirohige_Specials.cns'):
+                    v=_bop25_field(b,'value')
+                    if v in ('-200','-100'):
+                        b=_bop25_set(b,'value','-100' if v=='-200' else '-65');counts['directDamage']+=1
+                if p.name=='Shirohige_IA.cns' and n==-2 and t=='changestate' and _bop25_attack_dest(_bop25_field(b,'value')):
+                    b=_bop25_gate(b,'Ctrl || (MoveType = A && MoveHit && P2MoveType = H)');b=_bop25_gate(b,'GameTime % 5 = 0');counts['aiCommit']+=1
+                return b
+            _bop25_modify(p,change)
+        ai=wb/'Shirohige_IA.cns';text=ai.read_bytes();text=re.sub(rb'(?i)\bpower([ \t]*<[ \t]*)7000\b',rb'power\g<1>3000',text);text=re.sub(rb'(?i)\bpower[ \t]*=[ \t]*7000[ \t]*\|\|[ \t]*power[ \t]*=[ \t]*3000',b'power = powermax',text);ai.write_bytes(text)
+        assert counts['damage']>=8 and counts['powerGain']>=8 and counts['armor']==2,counts
+        report['whitebeard']=counts
+    if sa.is_dir():
+        # These two integer slots are unused in the supplied scripts. Fail rather than collide with a future pack.
+        scripts=_bop25_scripts(sa)
+        alltext='\n'.join(p.read_bytes().decode('latin1') for p in scripts)
+        if re.search(r'(?i)(?<![a-z])var\s*\(\s*(55|56)\s*\)|(?im:^[ \t]*v[ \t]*=[ \t]*(55|56)\b)',alltext):raise ValueError('BOP25 Sanji pressure variables already in use')
+        counts={'juggle':0,'recover':0,'aiGates':0,'random':0,'noJuggleFlag':0}
+        for p in scripts:
+            def change(n,kind,h,b):
+                if kind=='statedef' and _bop25_normal(n) and _bop25_field(b,'movetype').upper()=='A' and _bop25_field(b,'juggle')=='0':
+                    b=_bop25_set(b,'juggle','2');counts['juggle']+=1
+                if kind!='state':return b
+                t=_bop25_field(b,'type').lower()
+                if t=='assertspecial' and _bop25_field(b,'flag').lower()=='nojugglecheck' and n==-3:
+                    # Keep cinematic/custom special exemptions; ordinary combos consume juggle points.
+                    b=_bop25_gate(b,'IsHelper || (StateNo = [3000,4999]) || (StateNo = [12000,12999])');counts['noJuggleFlag']+=1
+                if t=='hitdef' and _bop25_normal(n) and not _bop25_field(b,'p2stateno') and not _bop25_field(b,'p1stateno'):
+                    if _bop25_field(b,'fall.recover')=='0':
+                        b=_bop25_set(b,'fall.recover','1');b=_bop25_set(b,'fall.recovertime','18');counts['recover']+=1
+                    # Ordinary repeated hits are suppressed during CPU recovery window; cinematic states untouched.
+                    b=_bop25_gate(b,'!AILevel || var(56) = 0')
+                if t in ('changestate','selfstate') and _bop25_attack_dest(_bop25_field(b,'value')) and (n is not None and (n<0 or re.search(r'(?im)^[ \t]*trigger\w*[ \t]*=.*\bailevel\b',b))):
+                    b=_bop25_gate(b,'!AILevel || (var(56) = 0 && P2StateType != L)');counts['aiGates']+=1
+                    # Remove impossible 0..999 random thresholds in discretionary attack transitions.
+                    b,nr=re.subn(r'(?i)\(999\s*\*\s*100\)', '(AILevel * 65)',b);counts['random']+=nr
+                    if n is not None and n>=0 and re.search(r'(?im)^[ \t]*trigger\w*[ \t]*=.*move(?:contact|hit)',b):
+                        b=_bop25_gate(b,'!AILevel || GameTime % 4 = 0')
+                # Prevent the unconditional chase controller from immediately consuming the rest window.
+                if p.name=='IA.cns' and n==-2 and t=='selfstate' and 'cond(p2bodydist x > 60' in _bop25_field(b,'value'):
+                    b=_bop25_gate(b,'var(56) = 0')
+                return b
+            _bop25_modify(p,change)
+        assert counts['noJuggleFlag']==1 and counts['aiGates']>=20 and counts['recover']>=10,counts
+        report['sanji']=counts
+    # Add a modest, difficulty-scaled defensive reaction to known fighters' existing -2 state.
+    for key in ('luffy','zoro','zoro_d','sanji','mihawk','whitebeard','kaido','rayleigh','law'):
+        d=chars/key
+        if not d.is_dir():continue
+        scripts=_bop25_scripts(d)
+        candidates=[p for p in scripts if re.search(rb'(?im)^[ \t]*\[statedef\s+-2\]',p.read_bytes())]
+        # Daniel's guard is inherited; skip if a pack does not explicitly supply standing guard states.
+        explicit=any(re.search(rb'(?im)^[ \t]*\[statedef\s+130\]',p.read_bytes()) for p in scripts)
+        if key=='zoro_d' and not explicit:
+            common_ref=re.search(rb'(?im)^[ \t]*stcommon[ \t]*=[ \t]*common1\.cns\s*$',(d/(key+'.def')).read_bytes())
+            for common in (upstream/'content/data/common1.cns',upstream/'engine/data/common1.cns'):
+                if common_ref and common.is_file() and re.search(rb'(?im)^[ \t]*\[statedef\s+130\]',common.read_bytes()):explicit=True;break
+        if len(candidates)!=1 or not explicit:
+            report.setdefault('defenseSkipped',[]).append(key);continue
+        retreat={'zoro':70,'zoro_d':105,'sanji':70,'whitebeard':105,'kaido':105,'law':70}.get(key)
+        spacing=''
+        if retreat is not None and any(re.search(rb'(?im)^[ \t]*\[statedef\s+'+str(retreat).encode()+rb'\]',p.read_bytes()) for p in scripts):
+            spacing='''
+; BOP25: evade a committed attack if there is room, without interrupting a move.
+[State -2, BOP25 tactical spacing]
+type = SelfState
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+triggerall = Ctrl && MoveType = I && StateType = S
+triggerall = StateNo = 0 || StateNo = 20
+triggerall = P2MoveType = A && P2StateType != L
+triggerall = P2BodyDist X = [18,65] && BackEdgeBodyDist > 45
+triggerall = !InGuardDist && GameTime % 11 = 0
+trigger1 = Random < 60 + AILevel * 18
+value = '''+str(retreat)+'\nctrl = 0\n\n'
+            report.setdefault('spacing',[]).append(key)
+        # CPU guard should not instantly release because no human holds Back.
+        # Preserve the existing distance exit and human command behaviour.
+        guard_exits=0
+        for script_path in scripts:
+            def guard_exit(n,kind,h,body):
+                nonlocal guard_exits
+                if kind!='state' or n not in (130,131,132) or _bop25_field(body,'type').lower()!='changestate' or _bop25_field(body,'value')!='140':return body
+                rx=re.compile(r'(?im)^([ \t]*trigger1[ \t]*=[ \t]*)(command[ \t]*!=[ \t]*"holdback")([ \t]*)(?=;|\r?$)')
+                if rx.search(body) and not re.search(r'(?im)^[ \t]*trigger1[ \t]*=.*\bailevel\b',body) and re.search(r'(?im)^[ \t]*trigger2[ \t]*=[ \t]*!inguarddist',body):
+                    guard_exits+=1
+                    return rx.sub(lambda m:m[1]+'AILevel = 0 && '+m[2]+m[3],body,count=1)
+                return body
+            _bop25_modify(script_path,guard_exit)
+        if guard_exits:report.setdefault('guardExitFixes',{})[key]=guard_exits
+        _bop25_prepend(candidates[0],(_BOP25_SANJI_CONTROL if key=='sanji' else '')+_BOP25_GUARD+spacing)
+        report.setdefault('defense',[]).append(key)
+    print('V2.5 fairness:',json.dumps(report),flush=True)
+    return report
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke','selftest']); parser.add_argument('path',type=Path); args=parser.parse_args()
