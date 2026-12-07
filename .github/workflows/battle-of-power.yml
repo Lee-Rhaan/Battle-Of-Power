@@ -32,8 +32,10 @@ jobs:
           python-version: "3.12"
       - name: Prepare roster (local archives only)
         run: python3 tools/prepare-native.py _fiiight mugen-packs
-      - name: Optimize Luffy audio (staged assets only)
-        run: python3 tools/optimize-native.py prepare _fiiight
+      - name: Optimize all character assets and patch native loaders
+        run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          python3 tools/optimize-native.py prepare _fiiight
       - name: Build browser engine
         working-directory: _fiiight
         run: bash build/wasm.sh
@@ -63,6 +65,12 @@ jobs:
           node --check _site/native/fs-shim.js
           node --check _site/native/main.js
           node --check _site/sw.js
+          python3 tools/optimize-native.py verify _site
+      - name: Test actual packaged assets in Chromium before deploy
+        run: |
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          python3 tools/optimize-native.py smoke _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
