@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Battle of Power browser performance patch. Run on CI, never on the uploads."""
-import argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
+import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 
@@ -123,7 +123,7 @@ def patch_shell(web):
                                         const raw = await globalThis.BOPAssets.read(l.asset, path);
                                         globalThis.BOPAssets.phase(path, "Decoding assets");
                                         try { data = await globalThis.BOPAssets.decode(l.asset, raw); }
-                                        catch (err) { await globalThis.BOPAssets.evict(l.asset); throw err; }
+                                        catch (err) { await globalThis.BOPAssets.evict(l.asset); data = await globalThis.BOPAssets.decode(l.asset, await globalThis.BOPAssets.read(l.asset, path)); }
                                 } catch (err) {
                                         globalThis.BOPAssets.report(path, err);
                                         throw err;
@@ -150,7 +150,7 @@ def patch_shell(web):
     # Bound only immutable large character buffers; never discard open or modified nodes.
     text=once(text,'const fds = new Map();','''const fds = new Map();
         const bopIdle = new Map();
-        const bopBudget = 96 * 1024 * 1024;
+        const bopBudget = 160 * 1024 * 1024;
         let bopTimer;
         function bopRemember(node, backing, path) {
                 if (!backing.asset || backing.size < 4 * 1024 * 1024 ||
@@ -184,7 +184,7 @@ def patch_shell(web):
         }
         function bopSchedule() {
                 clearTimeout(bopTimer);
-                bopTimer = setTimeout(() => bopTrim(), 1200);
+                bopTimer = setTimeout(() => bopTrim(), 8000);
         }
         globalThis.__bopTrimVfs = bopTrim;
         globalThis.__bopVfsStats = () => ({bytes:[...bopIdle.keys()].reduce((n,x)=>n+(x.buf?.byteLength||0),0),budget:bopBudget,files:bopIdle.size});''','idle buffer manager')
@@ -197,18 +197,24 @@ def patch_shell(web):
     text=once(text,'mountZipIndex("content.zip", "/ikemen", { onProgress: dlProgress })','globalThis.mountBopAssets("/ikemen")','boot loader')
     text=once(text,'["data/", "font/", "external/", "video/"]','["data/", "font/", "external/"]','skip video boot prefetch')
     # Filter only explicit launcher selections; direct native access keeps the full roster.
-    text=once(text,'globalThis.process.chdir("/ikemen");','''const selectedRoster = globalThis.BOPAssets.configureRoster(await globalThis.BOPAssets.manifest());
-                if (selectedRoster !== null) globalThis.fs.writeFileSync("/ikemen/data/select.def", new TextEncoder().encode(selectedRoster));
+    text=once(text,'globalThis.process.chdir("/ikemen");','''// Normal native roster retained.
+                // All fighters are always available. No user-managed session roster.
                 globalThis.process.chdir("/ikemen");''','launcher roster')
-    text=once(text,'if (new URLSearchParams(location.search).get("eager") === "1") {','if (false) { /* Full archive intentionally not shipped in V0.9. */','remove full archive path')
-    # Only the engine binary is intercepted, not arbitrary fetches or save data.
-    if text.count('fetch("ikemen.wasm")') != 2: raise ValueError('Upstream changed: wasm fetch')
-    text=text.replace('fetch("ikemen.wasm")','globalThis.BOPAssets.engine()')
+    text=once(text,'if (new URLSearchParams(location.search).get("eager") === "1") {','if (false) { /* Full archive intentionally not shipped in V1.0. */','remove full archive path')
+    text=once(text,'const dlProgress = (loaded, total) => {','globalThis.BOPAssets.warmEngine();\n        const dlProgress = (loaded, total) => {','parallel engine boot')
+    text=once(text,'setStatus("Downloading core data…");','setStatus("Preparing game menu…");','boot text')
+    text=text.replace('"Downloading core data… "','"Preparing game menu… "')
+    begin=text.index('let result;');finish=text.index('overlay.classList.add("hidden");',begin)
+    if 'WebAssembly.instantiateStreaming(fetch("ikemen.wasm")' not in text[begin:finish]:raise ValueError('Upstream changed: wasm instantiation')
+    text=text[:begin]+'const result = await globalThis.BOPAssets.instantiate(go.importObject);\n        '+text[finish:]
     text=once(text,'overlay.classList.add("hidden");','overlay.classList.add("hidden");\n                globalThis.BOPAssets.ready(result.instance);','ready notification')
     main.write_text(text)
     html=web/'index.html'; text=html.read_text()
     text=once(text,'<script src="main.js"></script>','<script src="bop-assets.js"></script>\n<script src="main.js"></script>','script order')
     text=text.replace('<h1>IKEMEN GO</h1>','<h1>BATTLE OF POWER</h1>').replace('content="Ikemen GO"','content="Battle of Power"')
+    text=text.replace('</head>','<link rel="manifest" href="../manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Battle of Power"></head>',1)
+    # Remove duplicate upstream manifest links, keeping our root scope.
+    text=re.sub(r'<link(?=[^>]*rel=["\']manifest["\'])(?![^>]*href=["\']\.\./manifest\.webmanifest["\'])[^>]*>','',text,flags=re.I)
     html.write_text(text)
 
 
@@ -268,10 +274,20 @@ def package(web):
             if not target.exists(): target.write_bytes(raw)
             entries.append({'path':path,'bytes':e.compress_size,'raw':e.file_size,'method':e.compress_type,'crc':e.CRC,'sha':sha})
         groups,select=catalogue(z,entries,stages)
+    # Bundle many small core assets in a single hashed transfer, leaving individual blobs as a safe fallback.
+    small=[e for e in entries if e['path'].lower().startswith(('data/','font/','external/')) and 0<e['bytes']<=65536]
+    pack=bytearray(); packed=[]; packed_hashes=set()
+    for e in sorted(small,key=lambda e:e['sha']):
+        if e['sha'] in packed_hashes:continue
+        packed_hashes.add(e['sha'])
+        packed.append({'sha':e['sha'],'offset':len(pack),'bytes':e['bytes']});pack.extend((blobs/(e['sha']+'.bin')).read_bytes())
+    corepack=None
+    if pack and len(pack)<=8*1024**2:
+        sha=hashlib.sha256(pack).hexdigest();(blobs/(sha+'.bin')).write_bytes(pack);corepack={'sha':sha,'bytes':len(pack),'members':packed}
     wasm=web/'ikemen.wasm'; raw=wasm.read_bytes(); gz=gzip.compress(raw,compresslevel=6,mtime=0)
     (web/'ikemen.wasm.gz').write_bytes(gz)
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
-    manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select}
+    manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
@@ -286,7 +302,7 @@ def finalize(site):
     icons=[]
     for n,size in [('ikemen-192.png',192),('ikemen-512.png',512)]:
         if (native/'icons'/n).is_file(): icons.append({'src':'native/icons/'+n,'sizes':f'{size}x{size}','type':'image/png','purpose':'any'})
-    (site/'manifest.webmanifest').write_text(json.dumps({'id':'./','name':'Battle of Power','short_name':'Battle of Power','start_url':'./','scope':'./','display':'standalone','theme_color':'#11151e','background_color':'#0b0e16','icons':icons},separators=(',',':')))
+    (site/'manifest.webmanifest').write_text(json.dumps({'id':'./','name':'Battle of Power','short_name':'Battle of Power','start_url':'./native/','scope':'./','display':'standalone','theme_color':'#11151e','background_color':'#0b0e16','icons':icons},separators=(',',':')))
     files=['index.html','manifest.webmanifest','native/index.html','native/bop-manifest.json','native/bop-assets.js','native/bop-worker.js']
     for f in sorted(native.rglob('*')):
         if f.is_file() and 'asset-blobs' not in f.parts and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2'):
@@ -309,6 +325,274 @@ self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')
     if size>950*1024**2: raise ValueError('Site approaching GitHub Pages size limit. Move character blobs to an external asset host before adding more fighters.')
 
 
+# V1.0 build-time asset transforms. The source archives are never modified.
+import subprocess, concurrent.futures, os, math, zlib
+
+def menu_pack(data):
+    """Exact sparse byte ranges for SFF preload. Missing bytes fall back to the original archive."""
+    if data[:12]!=b'ElecbyteSpr\0' or len(data)<64: raise ValueError('SFF signature')
+    spans=[]; sprites=[]
+    def add(a,b):
+        if not 0<=a<=b<=len(data): raise ValueError(f'SFF range {a}:{b}')
+        if a<b: spans.append((a,b))
+    def u32(p):return struct.unpack_from('<I',data,p)[0]
+    add(0,min(512,len(data)))
+    version=data[15]
+    if version==1:
+        count,offset=struct.unpack_from('<II',data,20)
+        if not 0<count<=100000:raise ValueError('SFF count')
+        for i in range(count):
+            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,offset)
+            end=nxt if nxt else len(data)
+            if end<offset+32 or end>len(data):raise ValueError('SFF chain')
+            add(offset,min(offset+33,end))
+            # Preserve palettes exactly, including unusual shared-palette references.
+            if end>=768:add(max(0,end-769),end)
+            sprites.append((g,n,link,offset+32,end,size))
+            if i+1<count and not nxt:raise ValueError('early end')
+            offset=nxt
+    elif version==2:
+        so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
+        if not 0<count<=100000 or pc>100000:raise ValueError('SFF directory count')
+        add(so,so+28*count);add(po,po+16*pc)
+        for i in range(pc):
+            off,size=struct.unpack_from('<II',data,po+i*16+8)
+            if size:add(lo+off,lo+off+size)
+        for i in range(count):
+            g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags=struct.unpack_from('<6H HBBIIHH',data,so+i*28)
+            start=(to if flags&1 else lo)+off
+            sprites.append((g,n,link,start,start+size,size))
+    else:raise ValueError('SFF version')
+    wanted={i for i,(g,n,*_) in enumerate(sprites) if g==9000 or (g==0 and n==0)}
+    wanted.add(0)
+    # Preserve linked source images as well.
+    for i in list(wanted):
+        visited=set()
+        while not sprites[i][5] and i not in visited:
+            visited.add(i);j=sprites[i][2]
+            if j>=i or j>=len(sprites):break
+            wanted.add(j);i=j
+    for i in wanted:
+        _,_,_,a,b,size=sprites[i]
+        if size:add(a,b)
+    merged=[]
+    for a,b in sorted(spans):
+        if merged and a<=merged[-1][1]:merged[-1]=(merged[-1][0],max(b,merged[-1][1]))
+        else:merged.append((a,b))
+    # Format: magic, original length, range count, directory (offset,length), payloads.
+    out=bytearray(b'BOPMENU1'+struct.pack('<II',len(data),len(merged)))
+    for a,b in merged:out.extend(struct.pack('<II',a,b-a))
+    for a,b in merged:out.extend(data[a:b])
+    return bytes(out)
+
+GO_MENU = r'''package main
+
+import (
+    "encoding/binary"
+    "fmt"
+    "io"
+    "sort"
+    "strings"
+)
+
+type bopSpan struct { start, end int64; data []byte }
+type bopMenuReader struct { name string; size, pos int64; spans []bopSpan; full io.ReadSeekCloser }
+
+// Only preload reads use the sparse archive. Full combat SFF loading is untouched.
+func bopOpenMenu(name string) (io.ReadSeekCloser, error) {
+    if !strings.HasSuffix(strings.ToLower(name), ".sff") { return OpenFile(name) }
+    file, err := OpenFile(name + ".bopmenu")
+    if err != nil { return OpenFile(name) }
+    raw, err := io.ReadAll(file); file.Close()
+    if err != nil || len(raw)<16 || string(raw[:8])!="BOPMENU1" { return OpenFile(name) }
+    size:=int64(binary.LittleEndian.Uint32(raw[8:12])); count:=int(binary.LittleEndian.Uint32(raw[12:16]))
+    if count<=0 || count>(len(raw)-16)/8 { return OpenFile(name) }
+    r:= &bopMenuReader{name:name,size:size}; pos:=16+count*8; var last int64
+    for i:=0;i<count;i++ { h:=16+i*8; a:=int64(binary.LittleEndian.Uint32(raw[h:h+4])); n:=int64(binary.LittleEndian.Uint32(raw[h+4:h+8])); b:=a+n
+        if a<last || b>size || n<=0 || n>int64(len(raw)-pos) { return OpenFile(name) }
+        r.spans=append(r.spans,bopSpan{a,b,raw[pos:pos+int(n)]}); pos+=int(n);last=b
+    }
+    if pos!=len(raw) { return OpenFile(name) }; return r,nil
+}
+func (r *bopMenuReader) Seek(off int64, whence int)(int64,error){
+    switch whence { case io.SeekStart: case io.SeekCurrent: off+=r.pos; case io.SeekEnd: off+=r.size; default:return r.pos,fmt.Errorf("invalid seek") }
+    if off<0{return r.pos,fmt.Errorf("negative seek")};r.pos=off;return off,nil
+}
+func (r *bopMenuReader) Read(p []byte)(int,error){
+    if len(p)==0{return 0,nil};if r.pos>=r.size{return 0,io.EOF};if int64(len(p))>r.size-r.pos{p=p[:int(r.size-r.pos)]}
+    if r.full==nil { i:=sort.Search(len(r.spans),func(i int)bool{return r.spans[i].end>r.pos}); if i<len(r.spans){s:=r.spans[i];if r.pos>=s.start && r.pos+int64(len(p))<=s.end { n:=copy(p,s.data[int(r.pos-s.start):]);r.pos+=int64(n);return n,nil }}
+        // Unexpected portrait or animated select sprite: use the exact source file.
+        f,err:=OpenFile(r.name);if err!=nil{return 0,err};r.full=f;r.spans=nil
+    }
+    if _,err:=r.full.Seek(r.pos,io.SeekStart);err!=nil{return 0,err};n,err:=r.full.Read(p);r.pos+=int64(n);return n,err
+}
+func (r *bopMenuReader) Close()error{r.spans=nil;if r.full!=nil{return r.full.Close()};return nil}
+'''
+
+def patch_engine(upstream):
+    src=upstream/'engine/src';image=src/'image.go';s=image.read_text();start=s.index('func preloadSff(');end=s.index('func (s *Sff) loadPalettes',start)
+    part=s[start:end];part=once(part,'f, err := OpenFile(filename)','f, err := bopOpenMenu(filename)','SFF preload reader');image.write_text(s[:start]+part+s[end:]);(src/'bop_menu.go').write_text(GO_MENU)
+    # Native Go Vorbis decoder, not browser-specific WebAudio codec support.
+    sound=src/'sound.go';s=sound.read_text();s=once(s,'func readSound(f io.ReadSeekCloser, size uint32) (*Sound, error) {','''type bopSoundReader struct { *bytes.Reader }
+func (r bopSoundReader) Close() error { return nil }
+func bopDecodeSound(data []byte) (beep.StreamSeeker, beep.Format, error) {
+    if len(data) >= 4 && string(data[:4]) == "OggS" {
+        return vorbis.Decode(bopSoundReader{bytes.NewReader(data)})
+    }
+    return wav.Decode(bytes.NewReader(data))
+}
+func readSound(f io.ReadSeekCloser, size uint32) (*Sound, error) {''','sound codec dispatch')
+    s=once(s,'s, wavfmt, err := wav.Decode(bytes.NewReader(wavData))','s, wavfmt, err := bopDecodeSound(wavData)','sound decode');s=once(s,'streamer, _, _ := wav.Decode(bytes.NewReader(s.wavData))','streamer, _, _ := bopDecodeSound(s.wavData)','sound playback')
+    # CI validates encoded assets completely. Avoid decoding long compressed clips to EOF again on every match load.
+    s=once(s,'// Check if the file can be fully played','''if len(wavData) >= 4 && string(wavData[:4]) == "OggS" {
+        length := s.Len()
+        if c, ok := s.(io.Closer); ok { c.Close() }
+        return &Sound{wavData, wavfmt, length}, nil
+    }
+    // Check if the file can be fully played''','avoid redundant Vorbis decode')
+    sound.write_text(s)
+    script=src/'script.go';s=script.read_text();s=once(s,'if sys.sel.AddSelectedChar(tn-1, cn, pl) {','if sys.sel.AddSelectedChar(tn-1, cn, pl) {\n            bopPrefetchSelected(sys.sel.GetChar(cn).def)','confirmed fighter hook');script.write_text(s)
+    (src/'bop_prefetch_js.go').write_text('''//go:build js && wasm
+
+package main
+import "syscall/js"
+func bopPrefetchSelected(name string) { defer func(){ _=recover() }(); a:=js.Global().Get("BOPAssets"); if a.Truthy() && a.Get("selected").Type()==js.TypeFunction { a.Call("selected", name) } }
+''')
+    (src/'bop_prefetch_native.go').write_text('''//go:build !js || !wasm
+
+package main
+func bopPrefetchSelected(name string) {}
+''')
+
+
+def ogg_duration(data, rate):
+    off=0; last=0; eos=False
+    while off<len(data):
+        if data[off:off+4]!=b'OggS' or off+27>len(data): raise ValueError('bad Ogg page')
+        count=data[off+26];end=off+27+count
+        if end>len(data):raise ValueError('bad Ogg lacing')
+        granule=struct.unpack_from('<Q',data,off+6)[0]
+        if granule!=0xffffffffffffffff:last=granule
+        eos=bool(data[off+5]&4)
+        off=end+sum(data[end-count:end])
+    if off!=len(data) or not eos:raise ValueError('truncated Ogg')
+    return last/rate
+
+def encode_clip(clip):
+    try:
+        with wave.open(io.BytesIO(clip),'rb') as w:
+            dur=w.getnframes()/w.getframerate();rate=w.getframerate();channels=w.getnchannels()
+            if dur<.28 or len(clip)<16000 or channels not in (1,2):return optimize_wave(clip)
+        # Long effects and voices dominate transfer. Keep short latency-sensitive hits PCM.
+        target=min(rate,24000)
+        # Vorbis supports the original rate for standard WAVs; preserve mono or stereo.
+        cmd=['ffmpeg','-nostdin','-v','error','-threads','1','-f','wav','-i','pipe:0','-map_metadata','-1','-ac',str(channels),'-ar',str(target),'-c:a','libvorbis','-q:a','3','-f','ogg','pipe:1']
+        result=subprocess.run(cmd,input=clip,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=40,check=True).stdout
+        if len(result)<128 or len(result)>=len(clip)*.85:return optimize_wave(clip)
+        if abs(ogg_duration(result,target)-dur)>.02:return optimize_wave(clip)
+        # Decode every new clip completely with ffmpeg; failure falls back to PCM.
+        subprocess.run(['ffmpeg','-nostdin','-v','error','-xerror','-threads','1','-f','ogg','-i','pipe:0','-f','null','-'],input=result,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=40,check=True)
+        return result
+    except (ValueError,EOFError,wave.Error,subprocess.SubprocessError,OSError):
+        try:return optimize_wave(clip)
+        except Exception:return clip
+
+
+def modern_snd(path):
+    original=path.read_bytes();entries=list(snd_entries(original));unique={hashlib.sha256(c).digest():c for _,_,c in entries}
+    # Stable Ogg stream serials: ffmpeg chooses random serials. Rebuild checksums after normalising serial.
+    # This is important for content hashes across deploys.
+    def stable_ogg(b, key):
+        if not b.startswith(b'OggS'):return b
+        a=bytearray(b);off=0;serial=key[:4]
+        while off<len(a):
+            end=off+27+a[off+26];end+=sum(a[off+27:end]);a[off+14:off+18]=serial;a[off+22:off+26]=b'\0'*4
+            crc=0
+            for byte in memoryview(a)[off:end]:crc=((crc<<8)&0xffffffff)^OGG_CRC[((crc>>24)^byte)&255]
+            struct.pack_into('<I',a,off+22,crc);off=end
+        return bytes(a)
+    def task(item):
+        k,c=item;return k,stable_ogg(encode_clip(c),k)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6,os.cpu_count() or 2)) as pool:converted=dict(pool.map(task,unique.items()))
+    first=struct.unpack_from('<I',original,20)[0];out=bytearray(original[:first]);ogg=0
+    for g,n,c in entries:
+        b=converted[hashlib.sha256(c).digest()];ogg+=b.startswith(b'OggS');nxt=len(out)+16+len(b);out.extend(struct.pack('<IIii',nxt,len(b),g,n));out.extend(b)
+    rebuilt=list(snd_entries(out));assert [(g,n) for g,n,_ in entries]==[(g,n) for g,n,_ in rebuilt]
+    if len(out)<len(original):path.write_bytes(out)
+    return {'file':path.name,'before':len(original),'after':min(len(original),len(out)),'clips':len(entries),'unique':len(unique),'ogg':ogg if len(out)<len(original) else 0}
+
+def make_ogg_table():
+    table=[]
+    for i in range(256):
+        c=i<<24
+        for _ in range(8):c=((c<<1)&0xffffffff)^(0x04c11db7 if c&0x80000000 else 0)
+        table.append(c)
+    return table
+OGG_CRC=make_ogg_table()
+
+def prepare_v10(upstream):
+    if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
+    patch_engine(upstream);report=[];menus=[]
+    for p in sorted((upstream/'content/chars').rglob('*')):
+        if not p.is_file():continue
+        if p.suffix.lower()=='.snd':report.append(modern_snd(p));print('Audio:',report[-1],flush=True)
+        elif p.suffix.lower()=='.sff':
+            try:
+                original=p.read_bytes();pack=menu_pack(original)
+                if len(pack)<len(original)*.8:
+                    p.with_name(p.name+'.bopmenu').write_bytes(pack)
+                    menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
+            except (ValueError,struct.error) as e:print('Menu fallback',p,e)
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus},indent=2))
+    motif=upstream/'content/data/ikemen1/system.def'
+    if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
+
+def verify_site(site):
+    web=site/'native'; m=json.loads((web/'bop-manifest.json').read_text()); blobs=web/'asset-blobs'; checked=set()
+    for e in m['entries']:
+        if e['sha'] in checked:continue
+        raw=(blobs/(e['sha']+'.bin')).read_bytes()
+        assert len(raw)==e['bytes'] and hashlib.sha256(raw).hexdigest()==e['sha'], e['path']
+        decoded=zlib.decompress(raw,-15) if e['method']==8 else raw
+        assert len(decoded)==e['raw'] and zlib.crc32(decoded)&0xffffffff==e['crc'], e['path']
+        checked.add(e['sha'])
+    pack=m.get('corepack')
+    if pack:
+        raw=(blobs/(pack['sha']+'.bin')).read_bytes();assert len(raw)==pack['bytes'] and hashlib.sha256(raw).hexdigest()==pack['sha']
+        for e in pack['members']:
+            assert hashlib.sha256(raw[e['offset']:e['offset']+e['bytes']]).hexdigest()==e['sha']
+    gz=(web/'ikemen.wasm.gz').read_bytes();assert hashlib.sha256(gz).hexdigest()==m['engine']['gzipSha']
+    wasm=gzip.decompress(gz);assert wasm[:4]==b'\0asm' and hashlib.sha256(wasm).hexdigest()==m['engine']['sha']
+    for required in ('index.html','sw.js','manifest.webmanifest','native/index.html','native/bop-assets.js','native/bop-worker.js'):
+        assert (site/required).is_file(),required
+    assert not (web/'content.zip').exists() and not (web/'ikemen.wasm').exists()
+    print('Validated',len(checked),'content hashes, ZIP checksums, core bundle and WASM')
+
+def browser_smoke(site):
+    # Real browser asset path; no game rendering or fake gameplay assertions.
+    from playwright.sync_api import sync_playwright
+    import http.server, threading, functools
+    web=site/'native'; fixture=web/'bop-ci-smoke.html'
+    fixture.write_text('<!doctype html><html data-bop-launcher><head><meta charset="utf-8"></head><body><script src="bop-assets.js"></script></body></html>')
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self,*args): pass
+    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(site)))
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    try:
+        with sync_playwright() as p:
+            args={'headless':True,'args':['--no-sandbox']}
+            if os.environ.get('BOP_CHROMIUM'): args['executable_path']=os.environ['BOP_CHROMIUM']
+            b=p.chromium.launch(**args); context=b.new_context(); page=context.new_page()
+            page.set_default_timeout(180000)
+            url=f'http://127.0.0.1:{server.server_port}/native/bop-ci-smoke.html'
+            js="""async()=>{const a=BOPAssets,m=await a.manifest();const entries=[m.entries.find(e=>e.path.endsWith('.bopmenu')),m.entries.find(e=>e.path.startsWith('chars/')&&e.path.endsWith('.snd')),m.entries.find(e=>e.path.startsWith('data/')&&e.bytes>0&&e.bytes<65536)].filter(Boolean);if(!entries.length)throw Error('No game assets');await a.warmEngine();for(const e of entries){const b=await a.decode(e,await a.read(e,e.path));if(b.length!==e.raw)throw Error(e.path);a.done(e.path);}return a.diagnostics().counters;}"""
+            page.goto(url); first=page.evaluate(js); page.reload(); second=page.evaluate(js)
+            assert first['network']>0 and second['network']==0,(first,second)
+            print('Chromium cache smoke passed; first transfer',first['network'],'second transfer',second['network'],'decoded',second['decoded'])
+            context.close(); b.close()
+    finally:
+        server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
+
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize']); parser.add_argument('path',type=Path); args=parser.parse_args()
-    {'prepare':prepare,'package':package,'finalize':finalize}[args.action](args.path)
+    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke']); parser.add_argument('path',type=Path); args=parser.parse_args()
+    {'prepare':prepare_v10,'package':package,'finalize':finalize,'verify':verify_site,'smoke':browser_smoke}[args.action](args.path)
