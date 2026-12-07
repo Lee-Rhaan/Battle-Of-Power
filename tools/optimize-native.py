@@ -218,10 +218,13 @@ def patch_shell(web):
     text=text.replace('</head>','<link rel="manifest" href="../manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Battle of Power"></head>',1)
     # Remove duplicate upstream manifest links, keeping our root scope.
     text=re.sub(r'<link(?=[^>]*rel=["\']manifest["\'])(?![^>]*href=["\']\.\./manifest\.webmanifest["\'])[^>]*>','',text,flags=re.I)
-    # Keep the developer importer available only when explicitly requested.
-    loader=web/'loader.js'
-    if loader.is_file():
-        loader.write_text(once(loader.read_text(), '(() => {', '(() => {\n    if(new URLSearchParams(location.search).get("dev")!=="1")return;', 'developer importer gate'))
+    # The upstream ZIP importer is optional (main.js checks whether it exists).
+    # Do not patch its internal IIFE: upstream can contain multiple matching
+    # expressions. Remove its script include instead. Leave loader.js intact.
+    text, removed = re.subn(
+        r"<script\b(?=[^>]*\bsrc\s*=\s*[\"'](?:\./)?loader\.js(?:\?[^\"']*)?[\"'])[^>]*>\s*</script\s*>",
+        '', text, flags=re.I)
+    print(f'Optional upstream ZIP importer disabled ({removed} script includes removed)')
     text=text.replace('</head>','<style>#credit{display:none}html.bop-dev #credit{display:block}</style><script>if(new URLSearchParams(location.search).get("dev")==="1")document.documentElement.classList.add("bop-dev")</script></head>',1)
     html.write_text(text)
 
