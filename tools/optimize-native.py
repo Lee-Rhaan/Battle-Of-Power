@@ -325,10 +325,25 @@ def package(web):
     corepack=None
     if pack and len(pack)<=8*1024**2:
         sha=hashlib.sha256(pack).hexdigest();(blobs/(sha+'.bin')).write_bytes(pack);corepack={'sha':sha,'bytes':len(pack),'members':packed}
+    # One small bundle per fighter: scripts, command files, AIR, DEF and palettes.
+    # No SFF, SND or video data. Existing individual blobs remain the recovery path.
+    scriptpacks={}
+    bypath={e['path']:e for e in entries}
+    for group in groups:
+        if group['kind']!='fighter':continue
+        batch=[bypath[path] for path in group['paths'] if PurePosixPath(path).suffix.lower() in ('.def','.air','.cmd','.cns','.st','.zss','.act','.txt','.ini') and 0<bypath[path]['bytes']<=512*1024]
+        payload=bytearray(); members=[]; hashes=set()
+        for e in sorted(batch,key=lambda e:e['sha']):
+            if e['sha'] in hashes:continue
+            hashes.add(e['sha']);members.append({'sha':e['sha'],'offset':len(payload),'bytes':e['bytes']});payload.extend((blobs/(e['sha']+'.bin')).read_bytes())
+        if len(members)>=2 and len(payload)<=1024*1024:
+            sha=hashlib.sha256(payload).hexdigest();(blobs/(sha+'.bin')).write_bytes(payload)
+            scriptpacks[group['id']]={'sha':sha,'bytes':len(payload),'members':members}
+            print('Fighter script bundle:',group['id'],len(members),'files',len(payload),'bytes')
     wasm=web/'ikemen.wasm'; raw=wasm.read_bytes(); gz=gzip.compress(raw,compresslevel=6,mtime=0)
     (web/'ikemen.wasm.gz').write_bytes(gz)
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
-    manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps}
+    manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
@@ -477,7 +492,7 @@ import (
  "io"
  "fmt"
 )
-const bopBlock int64 = 65536
+const bopBlock int64 = 262144
 type bopWindow struct { off int64; data []byte; stamp uint64; valid bool }
 type bopBuffered struct { f io.ReadSeekCloser; pos int64; clock uint64; windows [4]bopWindow }
 func bopBuffer(f io.ReadSeekCloser) *bopBuffered { return &bopBuffered{f:f} }
@@ -626,6 +641,17 @@ func readSound(f io.ReadSeekCloser, size uint32) (*Sound, error) {''','sound cod
         return &Sound{wavData, wavfmt, length}, nil
     }
     // Check if the file can be fully played''','avoid redundant Vorbis decode')
+    # SND parsing does the same fine-grained reads as the sprite loader.
+    # Keep the reader change scoped to LoadSndFiltered (not music streams).
+    start=s.index('func LoadSndFiltered(');end=s.index('func (s *Snd) Get(',start)
+    part=s[start:end]
+    old='f, err := OpenFile(filename)'
+    close='defer func() { chk(f.Close()) }()'
+    if part.count(old)==1 and part.count(close)==1:
+        part=part.replace(old,'rawFile, err := OpenFile(filename)',1)
+        part=part.replace(close,'f := bopBuffer(rawFile)\n\tbopNativePhase(filename, true)\n\tdefer bopNativePhase(filename, false)\n\t'+close,1)
+        s=s[:start]+part+s[end:]
+    else: print('Optional SND buffer skipped: upstream loader differs')
     sound.write_text(s)
     script=src/'script.go';s=script.read_text();s=once(s,'if sys.sel.AddSelectedChar(tn-1, cn, pl) {','if sys.sel.AddSelectedChar(tn-1, cn, pl) {\n            bopPrefetchSelected(sys.sel.GetChar(cn).def)','confirmed fighter hook');s=once(s,'sys.sel.SelectStage(sn)\n\t\treturn 0','sys.sel.SelectStage(sn)\n\t\tif sn > 0 { bopPrefetchSelected(sys.sel.GetStage(sn).def) }\n\t\treturn 0','stage selection hook');script.write_text(s)
     (src/'bop_prefetch_js.go').write_text('''//go:build js && wasm
@@ -767,6 +793,11 @@ def verify_site(site):
         raw=(blobs/(pack['sha']+'.bin')).read_bytes();assert len(raw)==pack['bytes'] and hashlib.sha256(raw).hexdigest()==pack['sha']
         for e in pack['members']:
             assert hashlib.sha256(raw[e['offset']:e['offset']+e['bytes']]).hexdigest()==e['sha']
+    for key,pack in m.get('scriptpacks',{}).items():
+        raw=(blobs/(pack['sha']+'.bin')).read_bytes()
+        assert len(raw)==pack['bytes'] and hashlib.sha256(raw).hexdigest()==pack['sha'],key
+        for e in pack['members']:
+            assert hashlib.sha256(raw[e['offset']:e['offset']+e['bytes']]).hexdigest()==e['sha'],key
     gz=(web/'ikemen.wasm.gz').read_bytes();assert hashlib.sha256(gz).hexdigest()==m['engine']['gzipSha']
     wasm=gzip.decompress(gz);assert wasm[:4]==b'\0asm' and hashlib.sha256(wasm).hexdigest()==m['engine']['sha']
     for required in ('index.html','sw.js','manifest.webmanifest','native/index.html','native/bop-assets.js','native/bop-worker.js'):
@@ -791,7 +822,7 @@ def browser_smoke(site):
             b=p.chromium.launch(**args); context=b.new_context(); page=context.new_page()
             page.set_default_timeout(180000)
             url=f'http://127.0.0.1:{server.server_port}/native/bop-ci-smoke.html'
-            js="""async()=>{const a=BOPAssets,m=await a.manifest();const entries=[m.entries.find(e=>e.path.endsWith('.bopmenu')),m.entries.find(e=>e.path.startsWith('chars/')&&e.path.endsWith('.snd')),m.entries.find(e=>e.path.startsWith('data/')&&e.bytes>0&&e.bytes<65536)].filter(Boolean);if(!entries.length)throw Error('No game assets');await a.warmEngine();for(const e of entries){const b=await a.decode(e,await a.read(e,e.path));if(b.length!==e.raw)throw Error(e.path);a.done(e.path);}return a.diagnostics().counters;}"""
+            js="""async()=>{const a=BOPAssets,m=await a.manifest();const pack=Object.values(m.scriptpacks||{})[0];const scripts=pack?pack.members.slice(0,2).map(x=>m.entries.find(e=>e.sha===x.sha&&e.path.startsWith('chars/'))):[];const entries=[m.entries.find(e=>e.path.endsWith('.bopmenu')),...scripts,m.entries.find(e=>e.path.startsWith('chars/')&&e.path.endsWith('.snd')),m.entries.find(e=>e.path.startsWith('data/')&&e.bytes>0&&e.bytes<65536)].filter(Boolean);if(!entries.length)throw Error('No game assets');await a.warmEngine();for(const e of entries){const b=await a.decode(e,await a.read(e,e.path));if(b.length!==e.raw)throw Error(e.path);a.done(e.path);}const compressed=entries.find(e=>e.method===8);if(compressed){let rejected=false;try{await a.decode({...compressed,crc:(compressed.crc+1)>>>0},await a.read(compressed,compressed.path));}catch{rejected=true;}if(!rejected)throw Error('Bad CRC accepted');a.done(compressed.path);}return a.diagnostics().counters;}"""
             page.goto(url); first=page.evaluate(js); page.reload(); second=page.evaluate(js)
             assert first['network']>0 and second['network']==0,(first,second)
             print('Chromium cache smoke passed; first transfer',first['network'],'second transfer',second['network'],'decoded',second['decoded'])
