@@ -411,9 +411,9 @@ def package(web):
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
     (blobs/(engine['gzipSha']+'.bin')).write_bytes(gz)
     (web/'ikemen.wasm.gz').unlink(missing_ok=True)
-    manifest={'version':2,'release':'2.3','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
+    manifest={'version':2,'release':'2.4','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
-    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.3','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
+    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.4','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
     (web/'content.zip').unlink(); wasm.unlink()
@@ -1101,7 +1101,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'release':'2.3'},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'release':'2.4'},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -1110,6 +1110,7 @@ def prepare_v10(upstream):
         raise ValueError("Native title art not installed; retaining previous deployment")
     versus_art(motif,Path(__file__).resolve().parents[1]/"versus-background.png")
     shorten_transitions(motif)
+    redesign_select(motif,upstream/'content/data/select.def')
 
 def verify_site(site):
     web=site/'native'; m=json.loads((web/'bop-manifest.json').read_text()); blobs=web/'asset-blobs'; checked=set()
@@ -1169,8 +1170,10 @@ def verify_site(site):
             count,off=struct.unpack_from('<II',data,20)
             for i in range(count):
                 ids.add(struct.unpack_from('<HH',data,off+12));off=struct.unpack_from('<I',data,off)[0]
-        assert {(29999,0),(29999,1)}<=ids,'Native artwork sprites missing'
-        print('Verified native title and VS artwork in packaged archive')
+        assert {(29999,0),(29999,1),(29999,2)}<=ids,'Native artwork sprites missing'
+        assert b'spriteno = 29999,2' in motif and b'moveoveremptyboxes = 0' in motif and b'showemptyboxes = 0' in motif, 'Native selection redesign missing'
+        assert not re.search(rb'(?im)^[ \t]*cell\.[^=\r\n]*-[^=\r\n]*\.projection[ \t]*=',motif), 'Perspective grid remains'
+        print('Verified native title, selection and VS artwork in packaged archive')
         script_entry=next((e for e in m['entries'] if e['path'].lower()=='external/script/main.lua'),None)
         assert script_entry and b'bopCupRun' in entry_bytes(script_entry), 'Tournament native controller missing'
         assert b'BOPCupUI' in (web/'bop-assets.js').read_bytes(), 'Tournament browser UI missing'
@@ -1535,6 +1538,109 @@ package main
 func bopCupBrowser(action,payload string) string {return "cancel"}
 ''')
     print('Installed native Cup menu and browser bridge')
+
+# V2.4: native roster-aware select screen. No combat asset changes.
+def selection_layout(roster):
+    section=''; slots=0
+    for raw in roster.read_text(encoding='latin-1').splitlines():
+        line=raw.split(';',1)[0].strip()
+        if not line:continue
+        if line.startswith('['): section=line.lower();continue
+        if section!='[characters]':continue
+        if re.search(r'(?i)(?:^|,)\s*exclude\s*=\s*1(?:\s*,|\s*$)',line):continue
+        # BOP's generated select.def contains one character or randomselect per line.
+        if re.match(r'(?i)^slot\s*=',line):raise ValueError('Grouped slots require a select layout update')
+        slots+=1
+    if slots<1:raise ValueError('No selectable roster cells')
+    cols=5 if slots<=25 else 8 if slots<=64 else 10
+    rows=math.ceil(slots/cols)
+    # Keep all entries visible, scale down as the roster expands. No unused 80-slot grid.
+    gap=10 if slots<=25 else 6
+    cell=min(92,(520-(cols-1)*gap)//cols,(350-(rows-1)*gap)//rows)
+    if cell<22:raise ValueError('Roster too large for native select grid; paging required')
+    width=cols*cell+(cols-1)*gap;height=rows*cell+(rows-1)*gap
+    return dict(slots=slots,cols=cols,rows=rows,cell=cell,gap=gap,x=(1280-width)//2,y=164+(350-height)//2,width=width,height=height)
+
+
+def selection_background(layout):
+    from PIL import Image,ImageDraw,ImageFont
+    im=Image.new('RGB',(1280,720));pix=im.load()
+    for y in range(720):
+        for x in range(1280):
+            # Muted blue and amber spotlights, a clean central roster panel.
+            l=max(0,1-math.hypot((x-105)/550,(y-260)/650))
+            r=max(0,1-math.hypot((x-1175)/530,(y-260)/650))
+            pix[x,y]=(int(8+17*l+35*r),int(12+28*l+13*r),int(20+47*l+9*r))
+    d=ImageDraw.Draw(im)
+    # Static screenpack: no extra animation or web draw loop.
+    d.polygon([(0,95),(361,95),(330,574),(0,574)],fill=(15,25,41),outline=(49,81,115))
+    d.polygon([(919,95),(1279,95),(1279,574),(950,574)],fill=(39,24,23),outline=(108,68,45))
+    for x in range(-300,350,48):d.line((x,94,x+170,574),fill=(21,37,56),width=1)
+    for x in range(945,1470,48):d.line((x,94,x-170,574),fill=(51,31,30),width=1)
+    d.rounded_rectangle((367,103,913,558),radius=12,fill=(11,16,25),outline=(57,65,81),width=2)
+    d.rectangle((0,0,1280,86),fill=(7,11,18));d.line((0,86,1280,86),fill=(143,114,71),width=2)
+    d.rectangle((0,580,1280,719),fill=(7,11,18));d.line((0,580,1280,580),fill=(69,78,96),width=1)
+    d.rectangle((24,110,29,145),fill=(99,176,242));d.rectangle((1251,110,1256,145),fill=(241,149,91))
+    def font(size,bold=False):
+        try:return ImageFont.truetype('DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf',size)
+        except OSError:return ImageFont.load_default()
+    d.text((28,18),'BATTLE OF POWER',font=font(23,True),fill=(224,190,129))
+    d.text((1252,23),'FIGHTER SELECT',font=font(20,True),fill=(169,180,195),anchor='ra')
+    d.text((42,113),'P1',font=font(22,True),fill=(126,198,255))
+    d.text((1238,113),'P2',font=font(22,True),fill=(255,181,116),anchor='ra')
+    d.text((640,117),'CHOOSE YOUR FIGHTER',font=font(22,True),fill=(226,229,235),anchor='ma')
+    d.text((640,145),f"{layout['slots']-1} FIGHTERS + RANDOM" if layout.get('random') else f"{layout['slots']} SELECTION SLOTS",font=font(13),fill=(132,149,170),anchor='ma')
+    d.text((640,534),'D-PAD  /  MOVE     A  /  CONFIRM     ESC  /  BACK',font=font(14,True),fill=(182,195,213),anchor='mm')
+    # Names and stage labels are still native text, not baked into the graphic.
+    d.line((24,627,345,627),fill=(66,130,182),width=2);d.line((935,627,1256,627),fill=(174,100,61),width=2)
+    buf=io.BytesIO();im.save(buf,format='PNG',optimize=True);return buf.getvalue()
+
+
+def redesign_select(motif,roster):
+    layout=selection_layout(roster)
+    layout['random']=bool(re.search(r'(?im)^\s*randomselect\s*(?:;[^\n]*)?$',roster.read_text(encoding='latin-1')))
+    text=motif.read_bytes()
+    info=re.search(rb'(?im)^\[Info\][^\r\n]*',text)
+    if info:
+        nxt=re.search(rb'(?m)^\[',text[info.end():]);end=info.end()+nxt.start() if nxt else len(text)
+        coord=re.search(rb'(?im)^\s*localcoord\s*=\s*(\d+)\s*,\s*(\d+)',text[info.end():end])
+        if coord and tuple(map(int,coord.groups()))!=(1280,720):raise ValueError('V2.4 select layout expects 1280x720 motif')
+    h=re.search(rb'(?im)^\[Select Info\][^\r\n]*',text)
+    if not h:raise ValueError('Native Select Info missing')
+    follow=re.search(rb'(?m)^\[',text[h.end():]);end=h.end()+follow.start() if follow else len(text)
+    sec=text[h.end():end]
+    # Remove row-specific perspective, offsets, spacing and scale. Also remove
+    # individual secondary portrait 3D transforms, including loading/random.
+    sec=re.sub(rb'(?im)^[ \t]*cell\.[^=\r\n]*-[^=\r\n]*\.[^=\r\n]+=[^\r\n]*(?:\r?\n|$)',b'',sec)
+    sec=re.sub(rb'(?im)^[ \t]*p[1-4]\.(?:face2|teammenu)\.[^=\r\n]*?(?:projection|xangle|yangle|focallength)[ \t]*=[^\r\n]*(?:\r?\n|$)',b'',sec)
+    cell=layout['cell'];scale=f'{cell/96:.5f},{cell/96:.5f}'
+    vals={'rows':str(layout['rows']),'columns':str(layout['cols']),'wrapping':'1','pos':f"{layout['x']},{layout['y']}",'showemptyboxes':'0','moveoveremptyboxes':'0','cell.size':f'{cell},{cell}','cell.spacing':f"{layout['gap']},{layout['gap']}",'cell.bg.scale':scale,'cell.random.scale':scale,'portrait.scale':scale,'portrait.loading.scale':scale,'cell.slot.scale':scale,'title.offset':'640,56','title.font':'7,0,0,234,237,244','title.scale':'1.0,1.0','title.freebattle.text':'FIGHT','title.watch.text':'SPECTATE','title.training.text':'TRAINING','stage.pos':'640,699','stage.font':'7,0,0,221,227,237','stage.active.font':'7,0,0,240,204,139','stage.active2.font':'7,0,0,240,204,139','stage.done.font':'7,0,0,221,227,237','paletteselect':'0'}
+    for n in range(1,5):
+        p=f'p{n}.'
+        vals.update({p+'cursor.startcell':f'0,{0 if n%2 else min(layout["cols"]-1,layout["slots"]-1)}',p+'cursor.active.scale':scale,p+'cursor.done.scale':scale,p+'cursor.tween.factor':'1,1'})
+    for n in (1,2):
+        p=f'p{n}.';left=n==1;anchor=1 if left else -1
+        window='12,150,354,574' if left else '926,150,1268,574'
+        vals.update({p+'face.offset':f'{182 if left else 1098},562',p+'face.scale':'1.2,1.2',p+'face.window':window,p+'face2.offset':f'{26 if left else 1254},154',p+'face2.scale':'0.58,0.58',p+'face2.window':window,p+'face2.projection':'orthographic',p+'face2.yangle':'0',p+'face2.random.scale':'2,2',p+'face2.random.offset':f'{26 if left else 1254},154',p+'face2.random.window':window,p+'face2.loading.offset':f'{26 if left else 1254},154',p+'face2.loading.window':window,p+'face.random.offset':f'{182 if left else 1098},350',p+'face.loading.offset':f'{182 if left else 1098},350',p+'name.offset':f'{24 if left else 1256},615',p+'name.font':f'7,0,{anchor},235,239,246',p+'name.scale':'0.9,0.9'})
+    # Native selection remains in charge of all input, teams and stage choices.
+    for key,value in vals.items():
+        k=key.encode();v=value.encode();rx=rb'(?im)^[ \t]*'+re.escape(k)+rb'[ \t]*=[^\r\n]*'
+        sec,count=re.subn(rx,k+b' = '+v,sec)
+        if count>1:raise ValueError('Duplicate select field: '+key)
+        if count==0:sec+=b'\n'+k+b' = '+v+b'\n'
+    text=text[:h.end()]+sec+text[end:]
+    bg=re.search(rb'(?im)^\[SelectBGdef\][^\r\n]*',text)
+    if not bg:raise ValueError('Native SelectBGdef missing')
+    headers=list(re.finditer(rb'(?m)^\[([^\]\r\n]+)\][^\r\n]*',text[bg.end():]))
+    end=next((bg.end()+m.start() for m in headers if not m.group(1).lower().startswith(b'selectbg ')),len(text))
+    new=b'[SelectBGdef]\nbgclearcolor = 8,12,20\n\n[SelectBG Battle of Power]\ntype = normal\nspriteno = 29999,2\nlayerno = 0\nstart = -640,0\nmask = 0\n\n'
+    text=text[:bg.start()]+new+text[end:]
+    sff=motif.parent/'system.sff';png=selection_background(layout)
+    updated=append_title_sprite(sff.read_bytes(),png,sprite_number=2)
+    sff.write_bytes(updated);motif.write_bytes(text)
+    print('V2.4 native select layout:',layout,flush=True)
+    return layout
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke','selftest']); parser.add_argument('path',type=Path); args=parser.parse_args()
