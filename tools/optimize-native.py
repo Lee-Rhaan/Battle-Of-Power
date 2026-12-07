@@ -192,6 +192,8 @@ def patch_shell(web):
     text=once(text,'const fd = nextFd++;\n                                fds.set(fd, {\n                                        node,','if (accmode !== constants.O_RDONLY || (flags & constants.O_TRUNC)) bopForget(node);\n                                else if (bopIdle.has(node)) bopIdle.set(node, Date.now());\n                                const fd = nextFd++;\n                                fds.set(fd, {\n                                        node,','open tracking')
     text=once(text,'if (!fds.delete(fd) && fd > 2) throw errnoError("EBADF", "fd " + fd);','const closed = fds.get(fd);\n                        if (!fds.delete(fd) && fd > 2) throw errnoError("EBADF", "fd " + fd);\n                        if (closed && bopIdle.has(closed.node)) { bopIdle.set(closed.node, Date.now()); bopSchedule(); }','close tracking')
     text=once(text,'function truncateNode(node, length) {','function truncateNode(node, length) {\n                bopForget(node);','truncate tracking')
+    text=text.replace('else if (node.lazy && lows.some((p) => (rel + name).toLowerCase().startsWith(p))) {',
+        'else if (node.lazy && lows.some((p) => (rel + name).toLowerCase().startsWith(p)) && !/^data\\/(mugen1|mugen|ikemen2|ikemen3)\\//i.test(rel + name) && (node.lazy.compSize <= 1024 * 1024 || /^data\\/ikemen1\\/system\\.sff$/i.test(rel + name))) {')
     fs.write_text(text)
     main=web/'main.js'; text=main.read_text()
     text=once(text,'mountZipIndex("content.zip", "/ikemen", { onProgress: dlProgress })','globalThis.mountBopAssets("/ikemen")','boot loader')
@@ -208,6 +210,7 @@ def patch_shell(web):
     if 'WebAssembly.instantiateStreaming(fetch("ikemen.wasm")' not in text[begin:finish]:raise ValueError('Upstream changed: wasm instantiation')
     text=text[:begin]+'const result = await globalThis.BOPAssets.instantiate(go.importObject);\n        '+text[finish:]
     text=once(text,'overlay.classList.add("hidden");','overlay.classList.add("hidden");\n                globalThis.BOPAssets.ready(result.instance);','ready notification')
+    text=text.replace(" · F8 = load game", "")
     main.write_text(text)
     html=web/'index.html'; text=html.read_text()
     text=once(text,'<script src="main.js"></script>','<script src="bop-assets.js"></script>\n<script src="main.js"></script>','script order')
@@ -215,6 +218,11 @@ def patch_shell(web):
     text=text.replace('</head>','<link rel="manifest" href="../manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Battle of Power"></head>',1)
     # Remove duplicate upstream manifest links, keeping our root scope.
     text=re.sub(r'<link(?=[^>]*rel=["\']manifest["\'])(?![^>]*href=["\']\.\./manifest\.webmanifest["\'])[^>]*>','',text,flags=re.I)
+    # Keep the developer importer available only when explicitly requested.
+    loader=web/'loader.js'
+    if loader.is_file():
+        loader.write_text(once(loader.read_text(), '(() => {', '(() => {\n    if(new URLSearchParams(location.search).get("dev")!=="1")return;', 'developer importer gate'))
+    text=text.replace('</head>','<style>#credit{display:none}html.bop-dev #credit{display:block}</style><script>if(new URLSearchParams(location.search).get("dev")==="1")document.documentElement.classList.add("bop-dev")</script></head>',1)
     html.write_text(text)
 
 
@@ -530,6 +538,30 @@ def make_ogg_table():
     return table
 OGG_CRC=make_ogg_table()
 
+def simplify_title_menu(path):
+    data=path.read_bytes()
+    header=re.search(rb'(?im)^\[Title Info\][^\r\n]*',data)
+    if not header: raise ValueError('Missing Title Info: '+str(path))
+    following=re.search(rb'(?m)^\[',data[header.end():])
+    end=header.end()+following.start() if following else len(data)
+    section=data[header.end():end]
+    keys=re.compile(rb'(?im)^[ \t]*menu\.itemname\.([a-z0-9_.]+)[ \t]*=[^\r\n]*')
+    found=list(keys.finditer(section))
+    if not found: raise ValueError('Missing title menu items: '+str(path))
+    # Direct game modes; no extra menu or fake tournament button. Explicitly
+    # blank defaults so the engine cannot fall back to its stock menu.
+    enabled={'freebattle':'FIGHT','training':'TRAINING','watch':'WATCH CPU','options':'SETTINGS'}
+    disabled={m.group(1).decode('ascii').lower() for m in found} | set('arcade versus teamarcade teamversus teamcoop survival survivalcoop training watch options exit versuscoop freebattle storymode serverhost serverjoin timeattack bonusgames randomtest replay'.split())
+    disabled-=set(enabled)
+    newline=b'\r\n' if b'\r\n' in section else b'\n'
+    lines=[b'menu.itemname.'+k.encode()+b' = '+v.encode() for k,v in enabled.items()]
+    lines += [b'menu.itemname.'+k.encode()+b' =' for k in sorted(disabled)]
+    # Replace existing menu rows, preserving background, fonts, controls and submenus elsewhere.
+    start=found[0].start()
+    section=section[:start]+newline.join(lines)+newline+keys.sub(b'',section[start:])
+    path.write_bytes(data[:header.end()]+section+data[end:])
+    print('Simplified title menu:',path,', '.join(enabled.values()))
+
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
     patch_engine(upstream);report=[];menus=[]
@@ -546,6 +578,8 @@ def prepare_v10(upstream):
     (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
+    else: raise ValueError('Expected native motif missing: '+str(motif))
+    simplify_title_menu(motif)
 
 def verify_site(site):
     web=site/'native'; m=json.loads((web/'bop-manifest.json').read_text()); blobs=web/'asset-blobs'; checked=set()
