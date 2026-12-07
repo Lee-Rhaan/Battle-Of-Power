@@ -345,7 +345,7 @@ def package(web):
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
     (blobs/(engine['gzipSha']+'.bin')).write_bytes(gz)
     (web/'ikemen.wasm.gz').unlink(missing_ok=True)
-    manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
+    manifest={'version':2,'release':'2.0','entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
@@ -942,7 +942,16 @@ func bopReadSound(f io.ReadSeekCloser, size uint32, pool map[[32]byte]*Sound) (r
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');texture_report=build_texture_plans(upstream);report=[];menus=[]
+    patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[]
+    for p in sorted((upstream/'content/chars').rglob('*')):
+        if p.is_file() and p.suffix.lower()=='.sff':
+            original=p.read_bytes();converted,result=fast_indexed_archive(original)
+            if result['converted']:
+                before=len(zlib.compress(original,6));after=len(zlib.compress(converted,6))
+                if after<=before+min(before//100,512*1024):p.write_bytes(converted);result.update(before=before,after=after)
+                else:result.update(rejected=result['converted'],converted=0,reason='download size increase exceeds bounded allowance')
+            result['file']=str(p.relative_to(upstream));fast_report.append(result);print('Fast indexed sprites:',result,flush=True)
+    texture_report=build_texture_plans(upstream);report=[];menus=[]
     for p in sorted((upstream/'content/chars').rglob('*')):
         if not p.is_file():continue
         if p.suffix.lower()=='.snd':report.append(modern_snd(p));print('Audio:',report[-1],flush=True)
@@ -953,7 +962,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'release':'2.0'},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -971,6 +980,13 @@ def verify_site(site):
         assert len(raw)==e['bytes'] and hashlib.sha256(raw).hexdigest()==e['sha'], e['path']
         decoded=zlib.decompress(raw,-15) if e['method']==8 else raw
         assert len(decoded)==e['raw'] and zlib.crc32(decoded)&0xffffffff==e['crc'], e['path']
+        if e['path'].lower().endswith('.sff') and len(decoded)>=512 and decoded[15]==2:
+            so,count=struct.unpack_from('<II',decoded,36);lo,to=struct.unpack_from('<I',decoded,52)[0],struct.unpack_from('<I',decoded,60)[0]
+            for i in range(count):
+                _,_,w,h,_,_,_,fmt,depth,off,n,_,flags=struct.unpack_from('<7HBBIIHH',decoded,so+i*28)
+                if fmt==20 and n:
+                    a=(to if flags&1 else lo)+off;rec=decoded[a:a+n]
+                    assert len(rec)==n and rec[:4]==b'BOP2' and depth==8 and len(zlib.decompress(rec[4:]))==w*h, e['path']
         checked.add(e['sha'])
     pack=m.get('corepack')
     if pack:
@@ -1053,6 +1069,202 @@ def browser_smoke(site):
     finally:
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
 
+# V2.0: lossless build-time conversion of isolated indexed PNG payloads.
+import io
+
+def fast_indexed_archive(data):
+    from PIL import Image
+    report={'converted':0,'pixels':0,'payloadSaved':0}
+    if len(data)<512 or data[:12]!=b'ElecbyteSpr\0' or data[15]!=2:return data,report
+    so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
+    if not 0<count<=100000 or pc>100000 or so+28*count>len(data) or po+16*pc>len(data):return data,report
+    spans=[(0,512,-1),(so,so+28*count,-1),(po,po+16*pc,-1)];rows=[]
+    for i in range(pc):
+        off,size=struct.unpack_from('<II',data,po+16*i+8)
+        if size:spans.append((lo+off,lo+off+size,-1))
+    for i in range(count):
+        pos=so+28*i;g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,pos)
+        start=(to if flags&1 else lo)+off;rows.append((pos,w,h,fmt,depth,start,size))
+        if size:spans.append((start,start+size,i))
+    if any(a<0 or b>len(data) or a>b for a,b,_ in spans):return data,report
+    # Do not alter any overlapping payloads, including palette data.
+    bad=set();end=-1;prev=-1
+    for a,b,i in sorted(spans):
+        if a<end:bad.update((i,prev))
+        if b>end:end,prev=b,i
+    out=bytearray(data)
+    for i,(pos,w,h,fmt,depth,start,size) in enumerate(rows):
+        if i in bad or fmt!=10 or depth!=8 or not 0<w*h<=16*1024**2 or size<37:continue
+        png=data[start+4:start+size]
+        if png[:8]!=b'\x89PNG\r\n\x1a\n' or png[24:26]!=b'\x08\x03' or png[28]!=0:continue
+        try:
+            with Image.open(io.BytesIO(png)) as im:
+                if im.mode!='P' or im.size!=(w,h):continue
+                im.load();raw=im.tobytes()
+            if len(raw)!=w*h:continue
+            encoded=b'BOP2'+zlib.compress(raw,6)
+            if len(encoded)>size:continue
+            if zlib.decompress(encoded[4:])!=raw:raise ValueError('Pixel verification failed')
+        except (OSError,ValueError,zlib.error):continue
+        out[start:start+size]=encoded+b'\0'*(size-len(encoded));out[pos+14]=20;struct.pack_into('<I',out,pos+20,len(encoded))
+        report['converted']+=1;report['pixels']+=len(raw);report['payloadSaved']+=size-len(encoded)
+    return (bytes(out) if report['converted'] else data),report
+
+GO_FAST_INDEX=r'''package main
+import("bytes";"compress/zlib";"container/list";"crypto/sha256";"encoding/binary";"fmt";"io";"sync")
+// One fixed-width read instead of a separate binary.Read call for each field.
+func bopHeaderV1(s *Sprite,r io.Reader,ofs,size *uint32,link *uint16)error{
+ var b [18]byte;if _,err:=io.ReadFull(r,b[:]);err!=nil{return err};u:=binary.LittleEndian
+ *ofs=u.Uint32(b[:]);*size=u.Uint32(b[4:]);s.Offset[0]=int16(u.Uint16(b[8:]));s.Offset[1]=int16(u.Uint16(b[10:]));s.Group=u.Uint16(b[12:]);s.Number=u.Uint16(b[14:]);*link=u.Uint16(b[16:]);return nil
+}
+func bopHeaderV2(s *Sprite,r io.Reader,ofs,size *uint32,lofs,tofs uint32,link *uint16)error{
+ var b [28]byte;if _,err:=io.ReadFull(r,b[:]);err!=nil{return err};u:=binary.LittleEndian
+ s.Group=u.Uint16(b[:]);s.Number=u.Uint16(b[2:]);s.Size[0]=u.Uint16(b[4:]);s.Size[1]=u.Uint16(b[6:]);s.Offset[0]=int16(u.Uint16(b[8:]));s.Offset[1]=int16(u.Uint16(b[10:]));*link=u.Uint16(b[12:]);s.rle=-int(b[14]);s.coldepth=b[15];*ofs=u.Uint32(b[16:]);*size=u.Uint32(b[20:]);s.palidx=int(u.Uint16(b[24:]));if u.Uint16(b[26:])&1==0{*ofs+=lofs}else{*ofs+=tofs};return nil
+}
+type bopFastKey struct {w,h uint16; sum [32]byte; encoded bool}
+type bopFastEntry struct {key bopFastKey; tex Texture; size int}
+var bopFastMu sync.Mutex
+var bopFastList=list.New()
+var bopFastMap=map[bopFastKey]*list.Element{}
+var bopFastBytes int
+const bopFastLimit=48*1024*1024
+const bopFastCount=1024
+func bopFastFind(k bopFastKey) Texture {bopFastMu.Lock();defer bopFastMu.Unlock();if e:=bopFastMap[k];e!=nil{bopFastList.MoveToFront(e);return e.Value.(bopFastEntry).tex};return nil}
+func bopFastInsert(k bopFastKey,t Texture,n int){
+ if n<=0||n>256*1024{return};bopFastMu.Lock();defer bopFastMu.Unlock()
+ if e:=bopFastMap[k];e!=nil{bopFastList.MoveToFront(e);return}
+ for bopFastBytes+n>bopFastLimit||bopFastList.Len()>=bopFastCount{e:=bopFastList.Back();old:=e.Value.(bopFastEntry);delete(bopFastMap,old.key);bopFastList.Remove(e);bopFastBytes-=old.size}
+ bopFastMap[k]=bopFastList.PushFront(bopFastEntry{k,t,n});bopFastBytes+=n
+}
+// Each read owns its inflater until Close; Reset reuses only closed decoders.
+var bopInflaters sync.Pool
+func bopDecodeIndexed(data []byte,n int)([]byte,error){
+ if n<=0||n>16*1024*1024||len(data)<6{return nil,fmt.Errorf("invalid indexed sprite")}
+ var z io.ReadCloser;var err error
+ if old:=bopInflaters.Get();old!=nil{z=old.(io.ReadCloser);err=z.(zlib.Resetter).Reset(bytes.NewReader(data),nil)}else{z,err=zlib.NewReader(bytes.NewReader(data))};if err!=nil{return nil,err}
+ defer func(){z.Close();bopInflaters.Put(z)}()
+ p:=make([]byte,n);if _,err=io.ReadFull(z,p);err!=nil{return nil,err};var tail [1]byte
+ if m,e:=z.Read(tail[:]);m!=0||e!=io.EOF{return nil,fmt.Errorf("invalid indexed sprite length/checksum")};return p,nil
+}
+// Existing PCX/RLE and nonconverted PNG data still follow native decoding.
+// Reuse only small immutable index textures, never mutable palette textures.
+func bopUploadIndexed(s *Sprite,px []byte){
+ n:=len(px)
+ if n>256*1024{sys.mainThreadTask<-func(){s.Tex=bopManageSpriteTexture(gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false));s.Tex.SetData(px)};return}
+ k:=bopFastKey{s.Size[0],s.Size[1],sha256.Sum256(px),false}
+ sys.mainThreadTask<-func(){if t:=bopFastFind(k);t!=nil{s.Tex=t;return};t:=bopManageSpriteTexture(gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false));t.SetData(px);s.Tex=t;bopFastInsert(k,t,n)}
+}
+func bopReadIndexed(s *Sprite,f io.Reader,datasize uint32)error{
+ if datasize<10||datasize>32*1024*1024||s.coldepth!=8{return fmt.Errorf("invalid indexed record")}
+ raw:=make([]byte,int(datasize)-4);if _,err:=io.ReadFull(f,raw);err!=nil{return err}
+ n:=int(s.Size[0])*int(s.Size[1]);if n<=0||n>16*1024*1024{return fmt.Errorf("invalid indexed dimensions")}
+ k:=bopFastKey{s.Size[0],s.Size[1],sha256.Sum256(raw),true};s.bopTexturePool=nil
+ if t:=bopFastFind(k);t!=nil{sys.mainThreadTask<-func(){s.Tex=t};return nil}
+ px,err:=bopDecodeIndexed(raw,n);if err!=nil{return err}
+ sys.mainThreadTask<-func(){if t:=bopFastFind(k);t!=nil{s.Tex=t;return};t:=bopManageSpriteTexture(gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false));t.SetData(px);s.Tex=t;bopFastInsert(k,t,n)};return nil
+}
+'''
+GO_MANAGE_JS=r'''//go:build js && wasm
+
+package main
+import "runtime"
+// Only Go-owned sprite textures, not FBOs, render targets or shaders.
+// Release through the same ordered main-thread queue used to upload sprites.
+func bopManageSpriteTexture(t Texture)Texture{
+ if v,ok:=t.(*Texture_WebGL2);ok&&v!=nil{runtime.SetFinalizer(v,func(dead *Texture_WebGL2){h:=dead.handle;if h!=0{sys.mainThreadTask<-func(){glDeleteTexture(h)}}})};return t
+}
+'''
+def patch_v20_graphics(src):
+    p=src/'image.go';s=p.read_text();a=s.index('func (s *Sprite) readV2(');b=s.index('func (s *Sprite) CachePalTex(',a)
+    part=once(s[a:b],'case 10:','''case 20:
+            var marker [4]byte
+            if _,err:=f.Seek(offset,0);err!=nil{return err}
+            if _,err:=io.ReadFull(f,marker[:]);err!=nil{return err}
+            if string(marker[:])!="BOP2"{return Error("Invalid BOP indexed marker")}
+            return bopReadIndexed(s,f,datasize)
+        case 10:''','fast indexed sprite')
+    s=s[:a]+part+s[b:];a=s.index('func (s *Sprite) SetPxl(');b=s.index('func (s *Sprite) readHeader(',a)
+    part=once(s[a:b],'sys.mainThreadTask <- func() {\n\t\ts.Tex = gfx.newTexture(int32(s.Size[0]), int32(s.Size[1]), 8, false)\n\t\ts.Tex.SetData(px)\n\t}', 'bopUploadIndexed(s,px)', 'indexed texture reuse')
+    part=once(part,'s.Tex = gfx.newTexture(sprWidth, sprHeight, sprDepth, sys.cfg.Video.RGBSpriteBilinearFilter)','s.Tex = bopManageSpriteTexture(gfx.newTexture(sprWidth, sprHeight, sprDepth, sys.cfg.Video.RGBSpriteBilinearFilter))','RGBA sprite lifetime')
+    s=s[:a]+part+s[b:]
+    a=s.index('func (s *Sprite) readHeader(');b=s.index('func (s *Sprite) readPcxHeader(',a)
+    s=s[:a]+'''func (s *Sprite) readHeader(r io.Reader, ofs, size *uint32, link *uint16) error {
+    return bopHeaderV1(s,r,ofs,size,link)
+}
+'''+s[b:]
+    a=s.index('func (s *Sprite) readHeaderV2(');b=s.index('func (s *Sprite) Rle8Decode(',a)
+    s=s[:a]+'''func (s *Sprite) readHeaderV2(r io.Reader, ofs,size *uint32,lofs,tofs uint32,link *uint16) error {
+    return bopHeaderV2(s,r,ofs,size,lofs,tofs,link)
+}
+'''+s[b:]
+    p.write_text(s);p=src/'bop_textures.go';s=once(p.read_text(),'s.Tex=gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false)','s.Tex=bopManageSpriteTexture(gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false))','shared sprite lifetime');p.write_text(s)
+    renderer=src/'render_webgl2.go';rs=renderer.read_text()
+    ra=rs.index('func (r *Renderer_WebGL2) SetVertexData(');rb=rs.index('func (r *Renderer_WebGL2) SetModelVertexData(',ra)
+    frag=once(rs[ra:rb],'data := f32.Bytes(binary.LittleEndian, values...)', '''var scratch [64]byte
+    var data []byte
+    if len(values)<=16 {data=scratch[:len(values)*4]} else {data=make([]byte,len(values)*4)}
+    for i,v:=range values {binary.LittleEndian.PutUint32(data[i*4:],math.Float32bits(v))}''','quad vertex encoding');renderer.write_text(rs[:ra]+frag+rs[rb:])
+    system=src/'system.go';ss=system.read_text()
+    a=ss.index('func (s *System) luaFlushDrawQueue()');b=ss.index('func (s *System) luaDiscardDrawQueue()',a)
+    body=ss[a:b];body=once(body,'s.luaDrawPreOps = s.luaDrawPreOps[:0]','clear(s.luaDrawPreOps)\n    s.luaDrawPreOps = s.luaDrawPreOps[:0]','release completed pre-draw closures');body=once(body,'s.luaDrawLayerOps[i] = s.luaDrawLayerOps[i][:0]','clear(s.luaDrawLayerOps[i])\n        s.luaDrawLayerOps[i] = s.luaDrawLayerOps[i][:0]','release completed layer draw closures');system.write_text(ss[:a]+body+ss[b:])
+    (src/'bop_fast_index.go').write_text(GO_FAST_INDEX);(src/'bop_sprite_lifetime_js.go').write_text(GO_MANAGE_JS)
+    (src/'bop_sprite_lifetime_native.go').write_text('//go:build !js || !wasm\n\npackage main\nfunc bopManageSpriteTexture(t Texture)Texture{return t}\n')
+
+
+def native_selftest(upstream):
+    # Run actual generated Go implementation with a small deterministic renderer.
+    # Also compile its WebAssembly finalizer path. This is not a full match test.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='bop20-go-') as tmp:
+        d=Path(tmp);src=upstream/'engine/src'
+        for name in ('bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go'):
+            shutil.copyfile(src/name,d/name)
+        (d/'stub.go').write_text(r'''package main
+import "fmt"
+type Texture interface { SetData([]byte) }
+type Texture_WebGL2 struct {handle uint32; data []byte}
+func(t *Texture_WebGL2) SetData(p []byte){t.data=append([]byte(nil),p...)}
+type Sprite struct {Size [2]uint16; coldepth byte; Tex Texture; bopTexturePool *int; Offset [2]int16; palette int; Group,Number uint16; rle,palidx int}
+var uploads int
+var sys=struct{mainThreadTask chan func()}{make(chan func(),65536)}
+type renderer struct{}
+var gfx renderer
+func(renderer) newTexture(w,h int32,depth int32,filter bool) Texture {uploads++;return &Texture_WebGL2{handle:uint32(uploads)}}
+func glDeleteTexture(h uint32) {if h==0{panic(fmt.Sprint(h))}}
+func main(){}
+''')
+        (d/'fast_test.go').write_text(r'''package main
+import("bytes";"compress/zlib";"crypto/sha256";"encoding/binary";"testing")
+func compressed(p []byte)[]byte{var b bytes.Buffer;w:=zlib.NewWriter(&b);w.Write(p);w.Close();return b.Bytes()}
+func drain(){for len(sys.mainThreadTask)>0{(<-sys.mainThreadTask)()}}
+func TestHeader(t *testing.T){var s Sprite;var a,n uint32;var l uint16;u:=binary.LittleEndian;v:=make([]byte,28);u.PutUint16(v,9000);u.PutUint16(v[2:],4);u.PutUint16(v[4:],640);u.PutUint16(v[6:],480);u.PutUint16(v[8:],65526);u.PutUint16(v[10:],42);u.PutUint16(v[12:],3);v[14]=20;v[15]=8;u.PutUint32(v[16:],123);u.PutUint32(v[20:],567);u.PutUint16(v[24:],9);u.PutUint16(v[26:],1)
+ if e:=bopHeaderV2(&s,bytes.NewReader(v),&a,&n,500,1000,&l);e!=nil||a!=1123||n!=567||s.Offset[0]!=-10||s.Group!=9000||s.Size[1]!=480||s.rle!=-20||s.palidx!=9||l!=3{t.Fatal("v2 header",e)}
+ if e:=bopHeaderV2(&s,bytes.NewReader(v[:12]),&a,&n,0,0,&l);e==nil{t.Fatal("short header accepted")}
+ v=v[:18];u.PutUint32(v,321);u.PutUint32(v[4:],123);u.PutUint16(v[8:],65533);u.PutUint16(v[10:],2);u.PutUint16(v[12:],5);u.PutUint16(v[14:],6);u.PutUint16(v[16:],7)
+ if e:=bopHeaderV1(&s,bytes.NewReader(v),&a,&n,&l);e!=nil||a!=321||n!=123||s.Offset[0]!=-3||s.Group!=5||s.Number!=6||l!=7{t.Fatal("v1 header",e)}
+}
+func TestFast(t *testing.T){
+ p:=bytes.Repeat([]byte{0,5,19,255},1024);raw:=compressed(p)
+ got,e:=bopDecodeIndexed(raw,len(p));if e!=nil||!bytes.Equal(got,p){t.Fatal("decode",e)}
+ bad:=append([]byte(nil),raw...);bad[len(bad)-1]^=1
+ if _,e=bopDecodeIndexed(bad,len(p));e==nil{t.Fatal("bad checksum")}
+ if _,e=bopDecodeIndexed(raw,len(p)-1);e==nil{t.Fatal("short output accepted")}
+ if _,e=bopDecodeIndexed(raw,len(p)+1);e==nil{t.Fatal("long output accepted")}
+ a:=&Sprite{Size:[2]uint16{64,64},coldepth:8,palette:1};b:=&Sprite{Size:a.Size,coldepth:8,palette:2,Offset:[2]int16{9,5}}
+ for _,s:=range []*Sprite{a,b}{if e=bopReadIndexed(s,bytes.NewReader(raw),uint32(len(raw)+4));e!=nil{t.Fatal(e)};drain()}
+ if uploads!=1||a.Tex!=b.Tex||a.palette==b.palette||b.Offset[0]!=9{t.Fatal("texture reuse/metadata")}
+ c:=&Sprite{Size:a.Size,coldepth:8};bopUploadIndexed(c,p);drain();d:=&Sprite{Size:a.Size,coldepth:8};bopUploadIndexed(d,p);drain()
+ if uploads!=2||c.Tex!=d.Tex{t.Fatal("legacy texture reuse")}
+ for i:=0;i<2048;i++{k:=bopFastKey{w:1,h:1,sum:sha256.Sum256([]byte{byte(i),byte(i>>8)})};bopFastInsert(k,a.Tex,256*1024)}
+ if bopFastList.Len()>bopFastCount||bopFastBytes>bopFastLimit{t.Fatal("cache bounds")}
+ if !bytes.Equal(a.Tex.(*Texture_WebGL2).data,p){t.Fatal("eviction invalidated live sprite")}
+}
+''')
+        env=dict(os.environ,GO111MODULE='off');subprocess.run(['go','test','-count=1','.'],cwd=d,env=env,check=True)
+        subprocess.run(['go','test','-c','-o','wasm-test.wasm','.'],cwd=d,env=dict(env,GOOS='js',GOARCH='wasm'),check=True)
+        print('V2.0 native decoder, cache bounds, reuse and WebAssembly compile fixture passed')
+
+
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke']); parser.add_argument('path',type=Path); args=parser.parse_args()
-    {'prepare':prepare_v10,'package':package,'finalize':finalize,'verify':verify_site,'smoke':browser_smoke}[args.action](args.path)
+    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke','selftest']); parser.add_argument('path',type=Path); args=parser.parse_args()
+    {'prepare':prepare_v10,'package':package,'finalize':finalize,'verify':verify_site,'smoke':browser_smoke,'selftest':native_selftest}[args.action](args.path)
