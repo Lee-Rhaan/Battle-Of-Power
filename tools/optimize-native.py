@@ -150,7 +150,8 @@ def patch_shell(web):
     # Bound only immutable large character buffers; never discard open or modified nodes.
     text=once(text,'const fds = new Map();','''const fds = new Map();
         const bopIdle = new Map();
-        const bopBudget = 160 * 1024 * 1024;
+        const bopDeviceMemory = Number(globalThis.navigator?.deviceMemory);
+        const bopBudget = (bopDeviceMemory > 0 && bopDeviceMemory <= 4 ? 96 : 160) * 1024 * 1024;
         let bopTimer;
         function bopRemember(node, backing, path) {
                 if (!backing.asset || backing.size < 256 * 1024 ||
@@ -367,12 +368,28 @@ def finalize(site):
             if rel not in files: files.append(rel)
     for p in files:
         if not (site/p).is_file(): raise ValueError('Missing shell file '+p)
-    release=hashlib.sha256(b''.join(hashlib.sha256((site/p).read_bytes()).digest() for p in files)).hexdigest()[:24]
-    sw='const RELEASE='+json.dumps(release)+';\nconst FILES='+json.dumps(files)+';\n'+'''const SCOPE=self.registration.scope;
+    hashes={p:hashlib.sha256((site/p).read_bytes()).hexdigest() for p in files}
+    release=hashlib.sha256(b''.join(bytes.fromhex(hashes[p]) for p in files)).hexdigest()[:24]
+    sw='const RELEASE='+json.dumps(release)+';\nconst FILES='+json.dumps(files)+';\nconst HASHES='+json.dumps(hashes)+';\n'+'''const SCOPE=self.registration.scope;
 const PREFIX='bop-shell:'+new URL(SCOPE).pathname+':';
 const CACHE=PREFIX+RELEASE;
 const URLS=new Map(FILES.map(p=>[new URL(p,SCOPE).href,p]));
-self.addEventListener('install',event=>event.waitUntil((async()=>{const c=await caches.open(CACHE);await c.addAll(FILES.map(p=>new Request(new URL(p,SCOPE),{cache:'reload'})));})()));
+// Validate the complete shell before activating a release. Never erase fighter caches.
+async function verifiedShell(path){
+ const canonical=new URL(path,SCOPE);let error;
+ for(let attempt=0;attempt<2;attempt++)try{
+   const request=new URL(canonical);request.searchParams.set('bop-release',RELEASE);
+   const r=await fetch(request,{cache:'reload'});if(!r.ok)throw Error('Shell HTTP '+r.status+': '+path);
+   const b=await r.clone().arrayBuffer();const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+   if(digest!==HASHES[path])throw Error('Shell release mismatch: '+path);
+   return [canonical.href,r];
+ }catch(e){error=e;}throw error;
+}
+self.addEventListener('install',event=>event.waitUntil((async()=>{
+ const existed=(await caches.keys()).includes(CACHE),c=await caches.open(CACHE);
+ try{for(let i=0;i<FILES.length;i+=4){const batch=await Promise.all(FILES.slice(i,i+4).map(verifiedShell));for(const [u,r] of batch)await c.put(u,r);}}
+ catch(e){if(!existed)await caches.delete(CACHE);throw e;}
+})()));
 self.addEventListener('message',event=>{if(event.data==='BOP_ACTIVATE_UPDATE')self.skipWaiting();});
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith(PREFIX)&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
 self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.origin!==location.origin||!u.href.startsWith(SCOPE))return;u.search='';u.hash='';if(u.href===SCOPE)u.href=new URL('index.html',SCOPE).href;if(u.href===new URL('native/',SCOPE).href)u.href=new URL('native/index.html',SCOPE).href;if(!URLS.has(u.href))return;event.respondWith((async()=>{const c=await caches.open(CACHE);return (await c.match(u.href))||fetch(r);})());});
@@ -531,7 +548,7 @@ func (r *bopBuffered) Close() error { for i:=range r.windows{r.windows[i].data=n
 
 # Preserve all existing SFF directories and data bytes; add one native RGBA sprite.
 # The new sprite lives in the same archive the title already uses.
-def append_title_sprite(data,png,w=1280,h=720):
+def append_title_sprite(data,png,w=1280,h=720,sprite_number=0):
     if data[:12]!=b'ElecbyteSpr\0' or len(data)<512:raise ValueError('Expected SFF screenpack')
     if data[15]==1:
         # Legacy screenpacks need an indexed PCX sprite with a separate palette.
@@ -541,13 +558,13 @@ def append_title_sprite(data,png,w=1280,h=720):
         for i in range(count):
             if not 512<=offset<=len(data)-32:raise ValueError('Invalid SFF v1 title chain')
             nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,offset)
-            if (g,n)==(29999,0):raise ValueError('Title sprite ID already used')
+            if (g,n)==(29999,sprite_number):raise ValueError('Title sprite ID already used')
             last=offset;offset=nxt
         if offset not in (0,len(data)):raise ValueError('Unexpected final SFF v1 offset')
         pcx=subprocess.run(['ffmpeg','-nostdin','-v','error','-f','image2pipe','-vcodec','png','-i','pipe:0','-frames:v','1','-pix_fmt','pal8','-c:v','pcx','-f','image2pipe','pipe:1'],input=png,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=30).stdout
         if len(pcx)<897 or pcx[0]!=10 or pcx[3]!=8 or pcx[-769]!=12:raise ValueError('Bad PCX title conversion')
-        out=bytearray(data);new=len(data);struct.pack_into('<II',out,16,groups+1,count+1);struct.pack_into('<I',out,last,new)
-        out.extend(struct.pack('<IIhhHHHB13s',new+32+len(pcx),len(pcx),0,0,29999,0,0,0,b'BOP Title'));out.extend(pcx)
+        out=bytearray(data);new=len(data);struct.pack_into('<II',out,16,groups+(1 if sprite_number==0 else 0),count+1);struct.pack_into('<I',out,last,new)
+        out.extend(struct.pack('<IIhhHHHB13s',new+32+len(pcx),len(pcx),0,0,29999,sprite_number,0,0,b'BOP Title'));out.extend(pcx)
         return bytes(out)
     if data[15]!=2:raise ValueError('Unknown SFF title format')
     so,sc,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
@@ -557,10 +574,10 @@ def append_title_sprite(data,png,w=1280,h=720):
         if off<512 or off+length>len(data):raise ValueError('Bad title SFF range')
         return data[off:off+length]
     sprites=section(so,sc*28);pals=section(po,pc*16);ldata=section(lo,ll);tdata=section(to,tl)
-    if any(struct.unpack_from('<HH',sprites,i*28)==(29999,0) for i in range(sc)):raise ValueError('Title sprite ID already used')
+    if any(struct.unpack_from('<HH',sprites,i*28)==(29999,sprite_number) for i in range(sc)):raise ValueError('Title sprite ID already used')
     payload=struct.pack('<I',w*h*4)+png
     # Standard SFF v2 PNG32, unmodified original sprite/palette payloads and indexes.
-    sprites+=struct.pack('<6H HBBIIHH',29999,0,w,h,0,0,0,12,32,len(tdata),len(payload),0,1)
+    sprites+=struct.pack('<6H HBBIIHH',29999,sprite_number,w,h,0,0,0,12,32,len(tdata),len(payload),0,1)
     head=bytearray(data[:512]);so2=512;po2=so2+len(sprites);lo2=po2+len(pals);to2=lo2+len(ldata)
     struct.pack_into('<8I',head,36,so2,sc+1,po2,pc,lo2,len(ldata),to2,len(tdata)+len(payload))
     result=bytes(head)+sprites+pals+ldata+tdata+payload
@@ -597,10 +614,36 @@ def title_art(motif,art):
             sec,n=re.subn(pat,k+b' = '+v,sec)
             if not n:sec+=b'\n'+k+b' = '+v+b'\n'
         return text[:m.end()]+sec+text[end:]
-    text=section_edit(text,b'Title Info',{b'menu.pos':b'55,340',b'menu.item.font':b'4,0,1',b'menu.item.active.font':b'4,0,1,255,211,139',b'menu.item.spacing':b'0,54',b'menu.window.visibleitems':b'4',b'menu.boxcursor.visible':b'0',b'footer.title.font':b'-1,0,0',b'footer.info.font':b'-1,0,0',b'footer.version.font':b'-1,0,0'})
+    text=section_edit(text,b'Title Info',{b'menu.pos':b'72,337',b'menu.item.font':b'7,0,1,201,205,216',b'menu.item.active.font':b'7,0,1,255,211,139',b'menu.item.scale':b'1.05,1.05',b'menu.item.active.scale':b'1.05,1.05',b'menu.item.spacing':b'0,60',b'menu.window.visibleitems':b'4',b'menu.boxcursor.visible':b'0',b'footer.title.font':b'-1,0,0',b'footer.info.font':b'-1,0,0',b'footer.version.font':b'-1,0,0'})
     sff.write_bytes(updated);motif.write_bytes(text)
     print('Native crossover title background installed; original screenpack sprites preserved')
     return True
+
+def versus_art(motif,art):
+    # Native VS screen: preserve the actual selected fighters, names, order,
+    # inputs, loading animation and match-ready checks. Only replace backdrop.
+    if not art.is_file():raise ValueError('Upload versus-background.png into repository root')
+    png=art.read_bytes()
+    if png[:8]!=b'\x89PNG\r\n\x1a\n' or struct.unpack_from('>II',png,16)!=(1280,720):raise ValueError('Expected 1280x720 VS PNG')
+    text=motif.read_bytes(); sff=motif.parent/'system.sff'
+    bg=re.search(rb'(?im)^\[VersusBGdef\][^\r\n]*',text)
+    if not bg:raise ValueError('VersusBGdef missing')
+    headers=list(re.finditer(rb'(?m)^\[([^\]\r\n]+)\][^\r\n]*',text[bg.end():]))
+    end=next((bg.end()+h.start() for h in headers if not h.group(1).lower().startswith(b'versusbg ')),len(text))
+    if end==len(text):raise ValueError('Versus background boundary missing')
+    # Reuse title appender; existing archives and portraits are untouched.
+    updated=append_title_sprite(sff.read_bytes(),png,sprite_number=1)
+    replacement=b'[VersusBGdef]\nbgclearcolor = 9,12,20\n\n[VersusBG Battle of Power]\ntype = normal\nspriteno = 29999,1\nlayerno = 0\nstart = -640,0\nmask = 0\n\n'
+    text=text[:bg.start()]+replacement+text[end:]
+    m=re.search(rb'(?im)^\[VS Screen\][^\r\n]*',text)
+    if m:
+        follow=re.search(rb'(?m)^\[',text[m.end():]);e=m.end()+follow.start() if follow else len(text)
+        sec=text[m.end():e]
+        for key,value in {b'p1.name.font':b'7,0,1,240,240,244',b'p2.name.font':b'7,0,-1,240,240,244'}.items():
+            sec=re.sub(rb'(?im)^[ \t]*'+re.escape(key)+rb'[ \t]*=[^\r\n]*',key+b' = '+value,sec)
+        text=text[:m.end()]+sec+text[e:]
+    sff.write_bytes(updated);motif.write_bytes(text)
+    print('Native versus artwork installed; native selected portraits and loading checks retained')
 
 def shorten_transitions(motif):
     # Disable attract mode, which can start loading a fight while the player is idle.
@@ -712,7 +755,7 @@ def patch_texture_loader(src):
 
 def build_texture_plans(upstream):
     plans={};report=[]
-    for p in sorted((upstream/'content/chars').rglob('*')):
+    for p in sorted([*(upstream/'content/chars').rglob('*'),*(upstream/'content/stages').rglob('*')]):
         if not p.is_file() or p.suffix.lower()!='.sff':continue
         try:slots,pairs,pixels=texture_candidates(p.read_bytes())
         except (ValueError,struct.error) as e:print('Texture plan skipped:',p,e);continue
@@ -860,7 +903,7 @@ def simplify_title_menu(path):
     if not found: raise ValueError('Missing title menu items: '+str(path))
     # Direct game modes; no extra menu or fake tournament button. Explicitly
     # blank defaults so the engine cannot fall back to its stock menu.
-    enabled={'freebattle':'FIGHT','training':'TRAINING','watch':'WATCH CPU','options':'SETTINGS'}
+    enabled={'freebattle':'Fight','training':'Training','watch':'Watch CPU','options':'Settings'}
     disabled={m.group(1).decode('ascii').lower() for m in found} | set('arcade versus teamarcade teamversus teamcoop survival survivalcoop training watch options exit versuscoop freebattle storymode serverhost serverjoin timeattack bonusgames randomtest replay'.split())
     disabled-=set(enabled)
     newline=b'\r\n' if b'\r\n' in section else b'\n'
@@ -872,9 +915,34 @@ def simplify_title_menu(path):
     path.write_bytes(data[:header.end()]+section+data[end:])
     print('Simplified title menu:',path,', '.join(enabled.values()))
 
+def patch_sound_pool(src):
+    # Sound identity is used by the mixer to stop particular sounds. Never share
+    # the Sound pointer; share only immutable encoded bytes + parsed format.
+    p=src/'sound.go';s=p.read_text()
+    s=once(s,'"bytes"','"bytes"\n    "crypto/sha256"','sound digest import')
+    s=once(s,'func readSound(f io.ReadSeekCloser, size uint32) (*Sound, error) {','''func readSound(f io.ReadSeekCloser, size uint32) (*Sound, error) {
+    return bopReadSound(f,size,nil)
+}
+func bopReadSound(f io.ReadSeekCloser, size uint32, pool map[[32]byte]*Sound) (result *Sound, err error) {''','sound pooling entry')
+    s=once(s,'if _, err := f.Read(wavData); err != nil {','if _, err := io.ReadFull(f,wavData); err != nil {','complete sound read')
+    s=once(s,'// Decode the sound at least once, so that we know the format is OK','''if pool != nil {
+        key:=sha256.Sum256(wavData)
+        if prior,ok:=pool[key];ok && bytes.Equal(prior.wavData,wavData) {
+            // Distinct identity: simultaneous playback and stop remain independent.
+            clone:=*prior
+            return &clone,nil
+        }
+        defer func(){if err==nil && result!=nil {pool[key]=result}}()
+    }
+    // Decode the sound at least once, so that we know the format is OK''','sound payload sharing')
+    a=s.index('func LoadSndFiltered(');b=s.index('func (s *Snd) Get(',a);part=s[a:b]
+    part=once(part,'s := newSnd()','s := newSnd()\n    bopPool:=make(map[[32]byte]*Sound)','per-archive sound cache')
+    part=once(part,'tmp, err := readSound(f, subFileLength)','tmp, err := bopReadSound(f, subFileLength,bopPool)','reuse sound validation')
+    p.write_text(s[:a]+part+s[b:])
+
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    patch_engine(upstream);patch_texture_loader(upstream/'engine/src');texture_report=build_texture_plans(upstream);report=[];menus=[]
+    patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');texture_report=build_texture_plans(upstream);report=[];menus=[]
     for p in sorted((upstream/'content/chars').rglob('*')):
         if not p.is_file():continue
         if p.suffix.lower()=='.snd':report.append(modern_snd(p));print('Audio:',report[-1],flush=True)
@@ -890,7 +958,9 @@ def prepare_v10(upstream):
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
     simplify_title_menu(motif)
-    title_art(motif,Path(__file__).resolve().parents[1]/"menu-background.png")
+    if not title_art(motif,Path(__file__).resolve().parents[1]/"menu-background.png"):
+        raise ValueError("Native title art not installed; retaining previous deployment")
+    versus_art(motif,Path(__file__).resolve().parents[1]/"versus-background.png")
     shorten_transitions(motif)
 
 def verify_site(site):
@@ -917,6 +987,25 @@ def verify_site(site):
     for required in ('index.html','recover.html','sw.js','manifest.webmanifest','native/index.html','native/bop-assets.js','native/bop-worker.js'):
         assert (site/required).is_file(),required
     assert not (web/'content.zip').exists() and not (web/'ikemen.wasm').exists()
+    motif_entry=next((e for e in m['entries'] if e['path'].lower()=='data/ikemen1/system.def'),None)
+    if motif_entry:
+        def entry_bytes(e):
+            b=(blobs/(e['sha']+'.bin')).read_bytes()
+            return zlib.decompress(b,-15) if e['method']==8 else b
+        motif=entry_bytes(motif_entry)
+        assert b'spriteno = 29999,0' in motif and b'spriteno = 29999,1' in motif, 'Title or VS art missing'
+        assert b'menu.itemname.freebattle = Fight' in motif and b'menu.itemname.watch = Watch CPU' in motif, 'Native menu incomplete'
+        art=next(e for e in m['entries'] if e['path'].lower()=='data/ikemen1/system.sff')
+        data=entry_bytes(art);ids=set()
+        if data[15]==2:
+            off,count=struct.unpack_from('<II',data,36)
+            ids={struct.unpack_from('<HH',data,off+28*i) for i in range(count)}
+        elif data[15]==1:
+            count,off=struct.unpack_from('<II',data,20)
+            for i in range(count):
+                ids.add(struct.unpack_from('<HH',data,off+12));off=struct.unpack_from('<I',data,off)[0]
+        assert {(29999,0),(29999,1)}<=ids,'Native artwork sprites missing'
+        print('Verified native title and VS artwork in packaged archive')
     print('Validated',len(checked),'content hashes, ZIP checksums, core bundle and WASM')
 
 def browser_smoke(site):
@@ -957,6 +1046,9 @@ def browser_smoke(site):
             page.reload(); second=page.evaluate(js)
             assert first['network']>0 and second['network']==0,(first,second)
             print('Chromium cache smoke passed; first transfer',first['network'],'second transfer',second['network'],'decoded',second['decoded'])
+            # Verify cached WebGL state on a real browser when software WebGL2 is available.
+            gpu=page.evaluate("""()=>{const c=document.createElement('canvas');BOPAssets.installGpuStateCache(c);const g=c.getContext('webgl2');if(!g)return {available:false};const t=g.createTexture(),u=g.createTexture();g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,t);g.bindTexture(g.TEXTURE_2D,t);if(g.getParameter(g.TEXTURE_BINDING_2D)!==t)throw Error('Texture binding mismatch');g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,u);g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,t);if(g.getParameter(g.TEXTURE_BINDING_2D)!==t)throw Error('Texture unit mismatch');g.deleteTexture(t);g.bindTexture(g.TEXTURE_2D,null);if(g.getParameter(g.TEXTURE_BINDING_2D)!==null||g.getError()!==g.NO_ERROR)throw Error('Texture deletion mismatch');return {available:true,...BOPAssets.diagnostics().gpuState};}""")
+            print('WebGL state smoke:',gpu)
             context.close(); b.close()
     finally:
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
