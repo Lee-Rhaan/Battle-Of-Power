@@ -153,7 +153,7 @@ def patch_shell(web):
         const bopBudget = 160 * 1024 * 1024;
         let bopTimer;
         function bopRemember(node, backing, path) {
-                if (!backing.asset || backing.size < 4 * 1024 * 1024 ||
+                if (!backing.asset || backing.size < 256 * 1024 ||
                     !/^\\/ikemen\\/chars\\/.*\\.(sff|snd)$/i.test(absPath(path)) || node.bopDirty) return;
                 node.bopBacking = backing;
                 bopIdle.set(node, Date.now());
@@ -194,6 +194,21 @@ def patch_shell(web):
     text=once(text,'function truncateNode(node, length) {','function truncateNode(node, length) {\n                bopForget(node);','truncate tracking')
     text=text.replace('else if (node.lazy && lows.some((p) => (rel + name).toLowerCase().startsWith(p))) {',
         'else if (node.lazy && lows.some((p) => (rel + name).toLowerCase().startsWith(p)) && !/^data\\/(mugen1|mugen|ikemen2|ikemen3)\\//i.test(rel + name) && (node.lazy.compSize <= 1024 * 1024 || /^data\\/ikemen1\\/system\\.sff$/i.test(rel + name))) {')
+    # A selection hint warms exactly one requested archive, not an entire directory.
+    text=once(text,'globalThis.mountZipIndex = mountZipIndex;', r'''globalThis.__bopHydrateAsset = async function(path, limit) {
+                const full = absPath('/ikemen/' + path);
+                if (!/^\/ikemen\/(chars|stages)\/.*\.(sff|snd)$/i.test(full)) return false;
+                let node; try { node = getNode(full).node; } catch (_) { return false; }
+                if (!node || node.type !== 'file' || node.bopDirty) return false;
+                if (!node.lazy) return true;
+                const kept = globalThis.__bopVfsStats().bytes;
+                if (node.lazy.size > limit || kept + node.lazy.size > limit) return false;
+                await hydrate(node, full);
+                return true;
+        };
+        globalThis.mountZipIndex = mountZipIndex;''','selected asset hydration')
+    # Extend the existing reclaimable-buffer bookkeeping to stages as well.
+    text=text.replace('/^\\/ikemen\\/chars\\/.*\\.(sff|snd)$/i', '/^\\/ikemen\\/(chars|stages)\\/.*\\.(sff|snd)$/i')
     fs.write_text(text)
     main=web/'main.js'; text=main.read_text()
     text=once(text,'mountZipIndex("content.zip", "/ikemen", { onProgress: dlProgress })','globalThis.mountBopAssets("/ikemen")','boot loader')
@@ -285,6 +300,21 @@ def package(web):
             if not target.exists(): target.write_bytes(raw)
             entries.append({'path':path,'bytes':e.compress_size,'raw':e.file_size,'method':e.compress_type,'crc':e.CRC,'sha':sha})
         groups,select=catalogue(z,entries,stages)
+        stage_deps={}
+        for stage in stages:
+            refs=[names[stage.casefold()]]
+            section=''
+            for line in z.read(names[stage.casefold()]).decode('latin-1').splitlines():
+                line=line.split(';',1)[0].strip()
+                if line.startswith('['): section=line.strip('[]').strip().lower(); continue
+                if '=' not in line: continue
+                key,value=(x.strip() for x in line.split('=',1))
+                if section=='bgdef' and key.lower()=='spr':
+                    ref=value.strip('"').replace('\\','/')
+                    for candidate in (ref,str(PurePosixPath(stage).parent/ref)):
+                        if candidate.casefold() in names:
+                            refs.append(names[candidate.casefold()]);break
+            stage_deps[stage.casefold()]=list(dict.fromkeys(refs))
     # Bundle many small core assets in a single hashed transfer, leaving individual blobs as a safe fallback.
     small=[e for e in entries if e['path'].lower().startswith(('data/','font/','external/')) and 0<e['bytes']<=65536]
     pack=bytearray(); packed=[]; packed_hashes=set()
@@ -298,7 +328,7 @@ def package(web):
     wasm=web/'ikemen.wasm'; raw=wasm.read_bytes(); gz=gzip.compress(raw,compresslevel=6,mtime=0)
     (web/'ikemen.wasm.gz').write_bytes(gz)
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
-    manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack}
+    manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
@@ -440,9 +470,144 @@ func (r *bopMenuReader) Read(p []byte)(int,error){
 func (r *bopMenuReader) Close()error{r.spans=nil;if r.full!=nil{return r.full.Close()};return nil}
 '''
 
+# The sprite loader performs a seek/read for almost every small header field.
+# A four-window reader reduces expensive JS filesystem callbacks without changing any bytes.
+GO_BUFFER = r"""package main
+import (
+ "io"
+ "fmt"
+)
+const bopBlock int64 = 65536
+type bopWindow struct { off int64; data []byte; stamp uint64; valid bool }
+type bopBuffered struct { f io.ReadSeekCloser; pos int64; clock uint64; windows [4]bopWindow }
+func bopBuffer(f io.ReadSeekCloser) *bopBuffered { return &bopBuffered{f:f} }
+func (r *bopBuffered) Seek(n int64, whence int) (int64,error) {
+ switch whence { case io.SeekStart: case io.SeekCurrent: n+=r.pos; case io.SeekEnd: end,e:=r.f.Seek(0,io.SeekEnd);if e!=nil{return r.pos,e};n+=end; default:return r.pos,fmt.Errorf("invalid seek") }
+ if n<0{return r.pos,fmt.Errorf("negative seek")};r.pos=n;return n,nil
+}
+func (r *bopBuffered) Read(p []byte) (int,error) {
+ if len(p)==0{return 0,nil}
+ // Big sequential reads bypass the small-read cache, avoiding extra copies.
+ if int64(len(p))>=bopBlock { if _,e:=r.f.Seek(r.pos,io.SeekStart);e!=nil{return 0,e};n,e:=r.f.Read(p);r.pos+=int64(n);return n,e }
+ n:=0
+ for len(p)>0 {
+  off:=r.pos/bopBlock*bopBlock; var w *bopWindow
+  for i:=range r.windows { x:=&r.windows[i];if x.valid&&x.off==off{w=x;break} }
+  if w==nil {
+   w=&r.windows[0];for i:=range r.windows{x:=&r.windows[i];if !x.valid {w=x;break};if x.stamp<w.stamp{w=x}}
+   w.valid=false
+   if cap(w.data)<int(bopBlock){w.data=make([]byte,bopBlock)}else{w.data=w.data[:bopBlock]}
+   if _,e:=r.f.Seek(off,io.SeekStart);e!=nil{return n,e}
+   k,e:=io.ReadFull(r.f,w.data);if e!=nil&&e!=io.EOF&&e!=io.ErrUnexpectedEOF{return n,e};w.data=w.data[:k];w.off=off;w.valid=true
+  }
+  r.clock++;w.stamp=r.clock;at:=int(r.pos-off)
+  if at>=len(w.data){return n,io.EOF}
+  k:=copy(p,w.data[at:]);r.pos+=int64(k);n+=k;p=p[k:]
+ }
+ return n,nil
+}
+func (r *bopBuffered) Close() error { for i:=range r.windows{r.windows[i].data=nil};return r.f.Close() }
+"""
+
+# Preserve all existing SFF directories and data bytes; add one native RGBA sprite.
+# The new sprite lives in the same archive the title already uses.
+def append_title_sprite(data,png,w=1280,h=720):
+    if data[:12]!=b'ElecbyteSpr\0' or len(data)<512:raise ValueError('Expected SFF screenpack')
+    if data[15]==1:
+        # Legacy screenpacks need an indexed PCX sprite with a separate palette.
+        groups,count,offset,header_size=struct.unpack_from('<4I',data,16)
+        if header_size!=32 or not 0<count<100000:raise ValueError('Invalid SFF v1 title directory')
+        last=None
+        for i in range(count):
+            if not 512<=offset<=len(data)-32:raise ValueError('Invalid SFF v1 title chain')
+            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,offset)
+            if (g,n)==(29999,0):raise ValueError('Title sprite ID already used')
+            last=offset;offset=nxt
+        if offset not in (0,len(data)):raise ValueError('Unexpected final SFF v1 offset')
+        pcx=subprocess.run(['ffmpeg','-nostdin','-v','error','-f','image2pipe','-vcodec','png','-i','pipe:0','-frames:v','1','-pix_fmt','pal8','-c:v','pcx','-f','image2pipe','pipe:1'],input=png,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=30).stdout
+        if len(pcx)<897 or pcx[0]!=10 or pcx[3]!=8 or pcx[-769]!=12:raise ValueError('Bad PCX title conversion')
+        out=bytearray(data);new=len(data);struct.pack_into('<II',out,16,groups+1,count+1);struct.pack_into('<I',out,last,new)
+        out.extend(struct.pack('<IIhhHHHB13s',new+32+len(pcx),len(pcx),0,0,29999,0,0,0,b'BOP Title'));out.extend(pcx)
+        return bytes(out)
+    if data[15]!=2:raise ValueError('Unknown SFF title format')
+    so,sc,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
+    if not 0<sc<100000 or pc>100000:raise ValueError('Bad title SFF directory')
+    def section(off,length):
+        if length==0:return b''
+        if off<512 or off+length>len(data):raise ValueError('Bad title SFF range')
+        return data[off:off+length]
+    sprites=section(so,sc*28);pals=section(po,pc*16);ldata=section(lo,ll);tdata=section(to,tl)
+    if any(struct.unpack_from('<HH',sprites,i*28)==(29999,0) for i in range(sc)):raise ValueError('Title sprite ID already used')
+    payload=struct.pack('<I',w*h*4)+png
+    # Standard SFF v2 PNG32, unmodified original sprite/palette payloads and indexes.
+    sprites+=struct.pack('<6H HBBIIHH',29999,0,w,h,0,0,0,12,32,len(tdata),len(payload),0,1)
+    head=bytearray(data[:512]);so2=512;po2=so2+len(sprites);lo2=po2+len(pals);to2=lo2+len(ldata)
+    struct.pack_into('<8I',head,36,so2,sc+1,po2,pc,lo2,len(ldata),to2,len(tdata)+len(payload))
+    result=bytes(head)+sprites+pals+ldata+tdata+payload
+    # Validate original payloads and directories remain exactly unchanged.
+    assert result[so2:so2+sc*28]==data[so:so+sc*28]
+    assert result[po2:po2+pc*16]==pals and result[lo2:lo2+ll]==ldata and result[to2:to2+tl]==tdata
+    return result
+
+def title_art(motif,art):
+    if not art.is_file():raise ValueError('Upload menu-background.png into repository root')
+    png=art.read_bytes()
+    if png[:8]!=b'\x89PNG\r\n\x1a\n' or struct.unpack_from('>II',png,16)!=(1280,720):raise ValueError('Expected 1280x720 PNG title artwork')
+    sff=motif.parent/'system.sff';data=sff.read_bytes()
+    text=motif.read_bytes()
+    # Use a native screenpack sprite, not a CSS image over the game canvas.
+    bg=re.search(rb'(?im)^\[TitleBGdef\][^\r\n]*',text)
+    if not bg:raise ValueError('Title background section missing')
+    headers=list(re.finditer(rb'(?m)^\[([^\]\r\n]+)\][^\r\n]*',text[bg.end():]))
+    end=next((bg.end()+h.start() for h in headers if not h.group(1).lower().startswith(b'titlebg ')),len(text))
+    if end==len(text):raise ValueError('Title background boundary missing')
+    try:updated=append_title_sprite(data,png)
+    except ValueError as e:
+        # Older SFF v1 motifs remain playable; do not break a working deployment.
+        print('Title artwork skipped:',e);return False
+    replacement=b'[TitleBGdef]\nbgclearcolor = 9,12,23\n\n[TitleBG Battle of Power]\ntype = normal\nspriteno = 29999,0\nlayerno = 0\nstart = -640,0\nmask = 0\n\n'
+    text=text[:bg.start()]+replacement+text[end:]
+    def section_edit(text,name,values):
+        m=re.search(rb'(?im)^\['+re.escape(name)+rb'\][^\r\n]*',text)
+        if not m:return text
+        follow=re.search(rb'(?m)^\[',text[m.end():]);end=m.end()+follow.start() if follow else len(text)
+        sec=text[m.end():end]
+        for k,v in values.items():
+            pat=rb'(?im)^[ \t]*'+re.escape(k)+rb'[ \t]*=[^\r\n]*'
+            sec,n=re.subn(pat,k+b' = '+v,sec)
+            if not n:sec+=b'\n'+k+b' = '+v+b'\n'
+        return text[:m.end()]+sec+text[end:]
+    text=section_edit(text,b'Title Info',{b'menu.pos':b'55,340',b'menu.item.font':b'4,0,1',b'menu.item.active.font':b'4,0,1,255,211,139',b'menu.item.spacing':b'0,54',b'menu.window.visibleitems':b'4',b'menu.boxcursor.visible':b'0',b'footer.title.font':b'-1,0,0',b'footer.info.font':b'-1,0,0',b'footer.version.font':b'-1,0,0'})
+    sff.write_bytes(updated);motif.write_bytes(text)
+    print('Native crossover title background installed; original screenpack sprites preserved')
+    return True
+
+def shorten_transitions(motif):
+    # Disable attract mode, which can start loading a fight while the player is idle.
+    text=motif.read_bytes()
+    def update(section,values):
+        nonlocal text
+        m=re.search(rb'(?im)^\['+re.escape(section)+rb'\][^\r\n]*',text)
+        if not m:return
+        follow=re.search(rb'(?m)^\[',text[m.end():]);end=m.end()+follow.start() if follow else len(text)
+        sec=text[m.end():end]
+        for key,value in values.items():
+            sec=re.sub(rb'(?im)^[ \t]*'+re.escape(key)+rb'[ \t]*=[^\r\n]*',key+b' = '+value,sec)
+        text=text[:m.end()]+sec+text[end:]
+    update(b'Demo Mode',{b'enabled':b'0'})
+    # Shorten fixed wait/fade durations only. Native loading/cancel checks remain intact.
+    update(b'VS Screen',{b'time':b'180',b'done.time':b'30',b'fadein.time':b'10',b'fadeout.time':b'8'})
+    motif.write_bytes(text)
+
 def patch_engine(upstream):
     src=upstream/'engine/src';image=src/'image.go';s=image.read_text();start=s.index('func preloadSff(');end=s.index('func (s *Sff) loadPalettes',start)
     part=s[start:end];part=once(part,'f, err := OpenFile(filename)','f, err := bopOpenMenu(filename)','SFF preload reader');image.write_text(s[:start]+part+s[end:]);(src/'bop_menu.go').write_text(GO_MENU)
+    # Full SFF only: sparse menu readers retain their exact fallback behavior.
+    s=image.read_text(); start=s.index('func loadSff(');end=s.index('func preloadSff(',start)
+    part=s[start:end]
+    part=once(part,'f, err := OpenFile(filename)','rawFile, err := OpenFile(filename)','full SFF reader')
+    part=once(part,'defer func() {\n\t\tchk(f.Close())','f := bopBuffer(rawFile)\n\tbopNativePhase(filename, true)\n\tdefer bopNativePhase(filename, false)\n\tdefer func() {\n\t\tchk(f.Close())','buffered SFF lifecycle')
+    image.write_text(s[:start]+part+s[end:]);(src/'bop_buffer.go').write_text(GO_BUFFER)
     # Native Go Vorbis decoder, not browser-specific WebAudio codec support.
     sound=src/'sound.go';s=sound.read_text();s=once(s,'func readSound(f io.ReadSeekCloser, size uint32) (*Sound, error) {','''type bopSoundReader struct { *bytes.Reader }
 func (r bopSoundReader) Close() error { return nil }
@@ -462,17 +627,19 @@ func readSound(f io.ReadSeekCloser, size uint32) (*Sound, error) {''','sound cod
     }
     // Check if the file can be fully played''','avoid redundant Vorbis decode')
     sound.write_text(s)
-    script=src/'script.go';s=script.read_text();s=once(s,'if sys.sel.AddSelectedChar(tn-1, cn, pl) {','if sys.sel.AddSelectedChar(tn-1, cn, pl) {\n            bopPrefetchSelected(sys.sel.GetChar(cn).def)','confirmed fighter hook');script.write_text(s)
+    script=src/'script.go';s=script.read_text();s=once(s,'if sys.sel.AddSelectedChar(tn-1, cn, pl) {','if sys.sel.AddSelectedChar(tn-1, cn, pl) {\n            bopPrefetchSelected(sys.sel.GetChar(cn).def)','confirmed fighter hook');s=once(s,'sys.sel.SelectStage(sn)\n\t\treturn 0','sys.sel.SelectStage(sn)\n\t\tif sn > 0 { bopPrefetchSelected(sys.sel.GetStage(sn).def) }\n\t\treturn 0','stage selection hook');script.write_text(s)
     (src/'bop_prefetch_js.go').write_text('''//go:build js && wasm
 
 package main
 import "syscall/js"
 func bopPrefetchSelected(name string) { defer func(){ _=recover() }(); a:=js.Global().Get("BOPAssets"); if a.Truthy() && a.Get("selected").Type()==js.TypeFunction { a.Call("selected", name) } }
+func bopNativePhase(name string, begin bool) { defer func(){ _=recover() }(); a:=js.Global().Get("BOPAssets"); if a.Truthy() && a.Get("nativePhase").Type()==js.TypeFunction { a.Call("nativePhase", name, begin) } }
 ''')
     (src/'bop_prefetch_native.go').write_text('''//go:build !js || !wasm
 
 package main
 func bopPrefetchSelected(name string) {}
+func bopNativePhase(name string, begin bool) {}
 ''')
 
 
@@ -583,6 +750,8 @@ def prepare_v10(upstream):
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
     simplify_title_menu(motif)
+    title_art(motif,Path(__file__).resolve().parents[1]/"menu-background.png")
+    shorten_transitions(motif)
 
 def verify_site(site):
     web=site/'native'; m=json.loads((web/'bop-manifest.json').read_text()); blobs=web/'asset-blobs'; checked=set()
