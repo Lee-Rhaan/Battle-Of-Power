@@ -1,176 +1,54 @@
-/* Battle of Power: content-addressed disk cache, real transfer progress and diagnostics. */
-(() => {
-  'use strict';
-  const base = new URL('./', location.href);
-  const cacheName = 'battle-of-power-assets-v1:' + base.pathname;
-  const inFlight = new Map(), active = new Map(), errors = [];
-  const counters = {network:0, disk:0, requests:0, hits:0, failures:0};
-  let manifestPromise, cachePromise, started = false, lastError = '', cacheWarning = '', prefetching = false;
-  const mib = n => (n / 1048576).toFixed(1) + ' MB';
-  const el = (tag, text) => { const node=document.createElement(tag); if(text) node.textContent=text; return node; };
-  function report(path, error) {
-    const message = `${path}: ${error?.message || error}`;
-    errors.push(message); if(errors.length>30) errors.shift();
-    counters.failures++; lastError=message; console.warn('[Battle of Power]',message);
-  }
-  function cache() {
-    if(!cachePromise) cachePromise=(async()=>{try{return await caches.open(cacheName);}catch(e){cacheWarning="Device cache unavailable";return null;}})();
-    return cachePromise;
-  }
-  function entryURL(e) {return new URL('asset-blobs/'+e.sha+'.bin',base).href;}
-  function update(path, text, loaded, total, source) {
-    const old=active.get(path)||{since:Date.now()};
-    active.set(path,{...old,text,loaded,total,source});
-  }
-  function done(path) {active.delete(path);}
-  async function manifest() {
-    if(!manifestPromise) manifestPromise=(async()=>{
-      const response=await fetch(new URL('bop-manifest.json',base),{cache:'no-store'});
-      if(!response.ok) throw new Error('Asset index HTTP '+response.status);
-      const data=await response.json();
-      if(data.version!==1 || !Array.isArray(data.entries) || !data.engine) throw new Error('Invalid asset index');
-      for(const dir of data.dirs||[]) if(typeof dir!=='string'||dir.startsWith('/')||dir.includes('\\')||dir.split('/').includes('..')) throw new Error('Invalid asset directory');
-      const seen=new Set();
-      for(const e of data.entries) {
-        if(!/^[a-f0-9]{64}$/.test(e.sha) || typeof e.path!=='string' || e.path.startsWith('/') || e.path.includes('\\') || e.path.split('/').includes('..') || seen.has(e.path.toLowerCase()) || !Number.isSafeInteger(e.bytes) || e.bytes<0 || !Number.isSafeInteger(e.raw) || e.raw<0 || ![0,8].includes(e.method)) throw new Error('Invalid asset entry: '+e.path);
-        seen.add(e.path.toLowerCase());
-      }
-      if(!/^[a-f0-9]{64}$/.test(data.engine.sha) || !Number.isSafeInteger(data.engine.bytes) || data.engine.bytes<=0) throw new Error('Invalid engine index');
-      return data;
-    })();
-    return manifestPromise;
-  }
-  async function evict(e) {const c=await cache(); if(c) await c.delete(entryURL(e));}
-  async function readBody(response, expected, path, source, controller) {
-    if(!response.ok) throw new Error('HTTP '+response.status);
-    let timer;
-    function resetTimeout(){if(controller){clearTimeout(timer); timer=setTimeout(()=>controller.abort(),90000);}}
-    try {
-      const output = new Uint8Array(expected);
-      let offset=0;
-      if(!response.body) {
-        const raw=new Uint8Array(await response.arrayBuffer());
-        if(raw.length!==expected) throw new Error('Unexpected asset length');
-        output.set(raw); offset=raw.length;
-        counters[source==='disk'?'disk':'network']+=raw.length;
-      } else {
-        const reader=response.body.getReader();
-        try {
-          while(true) {
-            resetTimeout(); const {done:finished,value}=await reader.read();
-            if(finished) break;
-            if(offset+value.length>expected) throw new Error('Asset exceeded expected size');
-            output.set(value,offset); offset+=value.length;
-            counters[source==='disk'?'disk':'network']+=value.length;
-            update(path,source==='disk'?'Reading saved asset':'Downloading asset',offset,expected,source);
-          }
-        } catch(e){try{await reader.cancel();}catch{} throw e;}
-      }
-      if(offset!==expected) throw new Error('Asset incomplete: '+offset+'/'+expected);
-      return output;
-    } finally {clearTimeout(timer);}
-  }
-  async function transfer(url, size, path, mime) {
-    const c=await cache();
-    if(c){
-      try {
-        const hit=await c.match(url);
-        if(hit){counters.hits++; update(path,'Reading saved asset',0,size,'disk'); return await readBody(hit,size,path,'disk');}
-      }catch(e){try{await c.delete(url);}catch{} console.warn('[Battle of Power] Cache read failed',e);}
-    }
-    let last;
-    for(let attempt=0;attempt<2;attempt++){
-      const controller=new AbortController();
-      const timer=setTimeout(()=>controller.abort(),90000);
-      try {
-        counters.requests++; update(path,attempt?'Retrying download':'Downloading asset',0,size,'network');
-        const response=await fetch(url,{signal:controller.signal,cache:'no-store'}); clearTimeout(timer);
-        const bytes=await readBody(response,size,path,'network',controller);
-        if(c){
-          update(path,'Saving to device',size,size,'network');
-          try{await c.put(url,new Response(bytes,{headers:{'Content-Type':mime}}));}catch(e){cacheWarning='Cache write failed: '+e.message;console.warn('[Battle of Power] Cache write failed',e);}
-        }
-        return bytes;
-      }catch(e){last=e;}finally{clearTimeout(timer);}
-    }
-    throw last;
-  }
-  function shared(url,size,path,mime) {
-    if(inFlight.has(url)) return inFlight.get(url);
-    const p=transfer(url,size,path,mime).finally(()=>inFlight.delete(url));
-    inFlight.set(url,p); return p;
-  }
-  async function read(e,path){return shared(entryURL(e),e.bytes,path,'application/octet-stream');}
-  async function engine(){
-    const {engine:e}=await manifest(); const path='Fighting engine';
-    const url=new URL('ikemen.wasm?v='+e.sha,base).href;
-    try {const bytes=await shared(url,e.bytes,path,'application/wasm'); return new Response(bytes,{headers:{'Content-Type':'application/wasm'}});}
-    catch(e){report(path,e);throw e;}finally{done(path);}
-  }
-  function phase(path,text){const a=active.get(path); update(path,text,a?.total||0,a?.total||0,a?.source||'disk');}
-  async function prefetch(prefixes, status){
-    if(prefetching)return; prefetching=true;
-    try {
-      const m=await manifest(); const unique=new Map();
-      for(const e of m.entries) if(prefixes.some(p=>e.path.toLowerCase().startsWith(p)))unique.set(e.sha,e);
-      const list=[...unique.values()]; let completed=0, total=list.reduce((n,e)=>n+e.bytes,0);
-      const c=await cache(); if(!c)throw new Error('Device cache unavailable. Use a regular HTTPS browser tab.');
-      for(const e of list){
-        const path='Prefetch: '+e.path;
-        try{
-          // Do not decompress or hydrate the engine filesystem during prefetch.
-          if(!(await c.match(entryURL(e)))) await read(e,path);
-          if(!(await c.match(entryURL(e)))) throw new Error('Storage quota or cache write failure');
-          completed+=e.bytes;status(`Saved ${mib(completed)} / ${mib(total)}`);
-        }finally{done(path);}
-      }
-      status('Selected assets are saved. Start a match normally.');
-    }catch(e){report('Preload',e);status('Preload stopped: '+e.message);}finally{prefetching=false;}
-  }
-  function ready(){started=true;}
-  window.BOPAssets={manifest,read,engine,phase,done,report,evict,ready};
-  window.addEventListener('error',e=>{if(e.message)report('Browser',e.message);});
-  window.addEventListener('unhandledrejection',e=>report('Runtime',e.reason));
-  const style=el('style');style.textContent=`
-  #bop-load,#bop-tools,#bop-toggle{font:12px/1.35 system-ui,sans-serif;color:#f6f3ed;z-index:120;position:fixed;box-sizing:border-box}
-  #bop-load{top:50%;left:50%;transform:translate(-50%,-50%);width:min(76vw,340px);background:rgba(13,17,27,.95);border:1px solid #75603d;border-radius:12px;padding:14px;pointer-events:none;box-shadow:0 12px 40px #0009}
-  #bop-load strong{font-size:14px} #bop-load small{display:block;color:#aeb8c9;overflow-wrap:anywhere;margin-top:5px}
-  #bop-meter{height:5px;background:#343945;border-radius:4px;overflow:hidden;margin:10px 0 5px} #bop-meter i{display:block;background:#e5b76b;height:100%;width:0%}
-  #bop-toggle{top:calc(env(safe-area-inset-top,0px) + 5px);left:50%;transform:translateX(-50%);border:1px solid #71674e;background:#171a23c9;border-radius:20px;padding:5px 12px;opacity:.86}
-  #bop-tools{top:calc(env(safe-area-inset-top,0px) + 38px);left:50%;transform:translateX(-50%);width:min(92vw,430px);max-height:80dvh;overflow:auto;background:#111521f5;border:1px solid #625335;border-radius:12px;padding:13px;box-shadow:0 10px 50px #0009}
-  #bop-tools p{margin:7px 0;color:#c6ccda;overflow-wrap:anywhere} #bop-tools button{font:inherit;color:#f6f3ed;background:#292f3c;border:1px solid #4c5362;padding:8px 10px;border-radius:7px;margin:3px;touch-action:manipulation}
-  #bop-tools button:disabled{opacity:.5} #bop-tools h3{margin:0 0 7px;font-size:15px} #bop-tools[hidden],#bop-load[hidden],#bop-toggle[hidden]{display:none!important}
-  `;document.head.append(style);
-  const loading=el('div');loading.id='bop-load';loading.hidden=true;
-  const headline=el('strong','Preparing battle assets'),detail=el('small'),meter=el('div'),fill=el('i'),amount=el('small');meter.id='bop-meter';meter.append(fill);loading.append(headline,detail,meter,amount);
-  const toggle=el('button','Assets');toggle.id='bop-toggle';toggle.hidden=true;
-  const panel=el('section');panel.id='bop-tools';panel.hidden=true;
-  const stats=el('p'), message=el('p','Assets save automatically when downloaded. Preload a fighter before playing to reduce network stalls.');
-  panel.append(el('h3','Battle of Power · Asset centre'),stats,message);
-  const btn=(label,action)=>{const b=el('button',label);b.addEventListener('click',e=>{e.stopPropagation();action(b);});panel.append(b);return b;};
-  const preloadButtons=[];
-  function preloadButton(label,prefixes){preloadButtons.push(btn(label,()=>{preloadButtons.forEach(b=>b.disabled=true);prefetch(prefixes,t=>message.textContent=t).finally(()=>preloadButtons.forEach(b=>b.disabled=false));}));}
-  preloadButton('Preload Luffy',['chars/luffy/']);preloadButton('Preload both Zoros',['chars/zoro/','chars/zoro_d/']);preloadButton('Preload stages',['stages/']);
-  btn('Keep downloads',async()=>{try{const ok=await navigator.storage?.persist?.(); message.textContent=ok?'Browser granted persistent storage.':'Browser manages storage automatically; downloads may be evicted.';}catch(e){message.textContent=e.message;}});
-  btn('Copy diagnostics',async()=>{
-    const info={counters,lastError,cacheWarning,errors,active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-50),storage:await navigator.storage?.estimate?.(),userAgent:navigator.userAgent};
-    try{await navigator.clipboard.writeText(JSON.stringify(info,null,2));message.textContent='Diagnostics copied.';}catch{message.textContent=JSON.stringify(info);}
-  });
-  btn('Clear asset cache',async()=>{if(prefetching||active.size){message.textContent='Finish asset transfers first.';return;}if(confirm('Remove downloaded game assets? Your game saves and settings are not removed.')){try{await caches.delete(cacheName);cachePromise=null;message.textContent='Asset cache cleared.';}catch(e){message.textContent=e.message;}}});
-  btn('Close',()=>panel.hidden=true);
-  toggle.addEventListener('click',()=>panel.hidden=!panel.hidden);
-  document.body.append(loading,toggle,panel);
-  setInterval(()=>{
-    const tasks=[...active.entries()];
-    const visible=tasks.filter(([p,a])=>!p.startsWith('Prefetch: ')&&Date.now()-a.since>300);
-    // A transfer overlay only; no claim of native engine parse/compile progress.
-    loading.hidden=!started||panel.hidden===false||!visible.length;
-    if(!loading.hidden){
-      const [path,a]=visible[0];headline.textContent=a.text;detail.textContent=path.replace(/^\/ikemen\//,'');
-      fill.style.width=(a.total?Math.min(100,100*a.loaded/a.total):0)+'%';
-      amount.textContent=`${mib(a.loaded)} / ${mib(a.total)} · ${visible.length} active file(s)`;
-    }
-    toggle.hidden=!started;toggle.textContent=lastError?'Assets · !':'Assets';
-    if(!panel.hidden) stats.textContent=`This session: ${mib(counters.network)} network · ${mib(counters.disk)} from saved cache · ${counters.hits} cache hits${cacheWarning?' · '+cacheWarning:''}${lastError?' · Last error: '+lastError:''}`;
-  },200);
+/* Battle of Power 0.9: shared launcher/game asset store and diagnostics. */
+(()=>{'use strict';
+const base=new URL('./',document.currentScript.src), cacheName='battle-of-power-assets-v1:'+base.pathname;
+const active=new Map(), downloads=new Map(), persisted=new Set(), errors=[], samples=[];
+const counters={network:0,disk:0,requests:0,hits:0,decoded:0,decodeMs:0,failures:0};
+let manifestPromise,cachePromise,worker,workerId=0,workerJobs=new Map(),cacheWarning='',lastError='',started=false,preparing=false,frameStats={},wasmMemory=null;
+const mib=n=>(n/1048576).toFixed(1)+' MiB', el=(t,s)=>{const e=document.createElement(t);if(s)e.textContent=s;return e;};
+const url=e=>new URL('asset-blobs/'+e.sha+'.bin',base).href;
+function report(path,e){lastError=path+': '+String(e?.message||e);errors.push(lastError);if(errors.length>30)errors.shift();counters.failures++;console.warn('[BOP]',lastError);}
+function cache(){return cachePromise??=(async()=>{try{return await caches.open(cacheName);}catch(e){cacheWarning='Storage unavailable: '+e.message;return null;}})();}
+function update(path,text,loaded=0,total=0,source='network'){active.set(path,{since:active.get(path)?.since||performance.now(),text,loaded,total,source});}
+function done(path){active.delete(path);}
+function phase(path,text){const a=active.get(path);update(path,text,a?.loaded||0,a?.total||0,a?.source||'local');}
+function manifest(){return manifestPromise??=(async()=>{const r=await fetch(new URL('bop-manifest.json',base),{cache:'no-cache'});if(!r.ok)throw Error('Asset index HTTP '+r.status);const m=await r.json();if(m.version!==2||!Array.isArray(m.entries)||!m.engine||!Array.isArray(m.groups))throw Error('Wrong game release. Reload the launcher.');const seen=new Set();for(const e of m.entries){if(!/^[a-f0-9]{64}$/.test(e.sha)||typeof e.path!=='string'||e.path.startsWith('/')||e.path.includes('\\')||e.path.split('/').includes('..')||seen.has(e.path.toLowerCase())||!Number.isSafeInteger(e.bytes)||e.bytes<0||!Number.isSafeInteger(e.raw)||e.raw<0||![0,8].includes(e.method))throw Error('Invalid entry '+e.path);seen.add(e.path.toLowerCase());}return m;})().catch(e=>{manifestPromise=null;throw e;});}
+async function evict(e){persisted.delete(url(e));const c=await cache();if(c)await c.delete(url(e));}
+// Two concurrent large transfers across all calls, not one per character.
+let running=0;const queue=[];function slot(fn){return new Promise((resolve,reject)=>{queue.push({fn,resolve,reject});pump();});}function pump(){while(running<2&&queue.length){const q=queue.shift();running++;Promise.resolve().then(q.fn).then(q.resolve,q.reject).finally(()=>{running--;pump();});}}
+async function body(response,size,path,source,controller){if(!response.ok)throw Error('HTTP '+response.status);const result=new Uint8Array(size);let off=0,timer;const reset=()=>{if(controller){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),45000);}};try{if(!response.body){const b=new Uint8Array(await response.arrayBuffer());if(b.length!==size)throw Error('Incorrect length');result.set(b);off=b.length;}else{const reader=response.body.getReader();try{for(;;){reset();const {done:end,value}=await reader.read();if(end)break;if(off+value.length>size)throw Error('Asset too large');result.set(value,off);off+=value.length;update(path,source==='disk'?'Reading saved asset':'Downloading',off,size,source);}}catch(e){try{await reader.cancel();}catch{}throw e;}}if(off!==size)throw Error('Incomplete asset '+off+'/'+size);return result;}finally{clearTimeout(timer);counters[source]+=off;}}
+async function download(u,size,path,mime='application/octet-stream'){
+ const c=await cache();if(c){try{const hit=await c.match(u);if(hit){counters.hits++;update(path,'Reading saved asset',0,size,'disk');const b=await body(hit,size,path,'disk');persisted.add(u);return b;}}catch(e){persisted.delete(u);await c.delete(u).catch(()=>{});cacheWarning='Saved asset will be downloaded again';}}
+ let last;for(let attempt=0;attempt<2;attempt++){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);try{counters.requests++;update(path,attempt?'Retrying download':'Downloading',0,size);const res=await fetch(u,{signal:controller.signal,cache:'default'});clearTimeout(timer);const bytes=await body(res,size,path,'network',controller);if(c){phase(path,'Saving to device');try{await c.put(u,new Response(bytes,{headers:{'Content-Type':mime}}));persisted.add(u);}catch(e){cacheWarning='Storage write failed: '+e.message;}}return bytes;}catch(e){last=e;}finally{clearTimeout(timer);}}throw last;
+}
+// No transfer promise is retained after completion. A private copy is transferred to the worker.
+function shared(u,size,path,mime){if(downloads.has(u))return downloads.get(u);const p=slot(()=>download(u,size,path,mime)).finally(()=>downloads.delete(u));downloads.set(u,p);return p;}
+function read(e,path){return shared(url(e),e.bytes,path);}
+let decodeTail=Promise.resolve();function decode(e,raw){const job=decodeTail.then(()=>decodeOne(e,raw));decodeTail=job.catch(()=>{});return job;}
+async function decodeOne(e,raw){const start=performance.now();try{
+ if(typeof Worker==='undefined')return await decodeLocal(e,raw);
+ if(!worker){try{worker=new Worker(new URL('bop-worker.js',base));worker.onmessage=({data:m})=>{const j=workerJobs.get(m.id);if(!j)return;workerJobs.delete(m.id);clearTimeout(j.timer);m.error?j.reject(Error(m.error)):j.resolve(new Uint8Array(m.buffer));};worker.onerror=()=>{for(const j of workerJobs.values()){clearTimeout(j.timer);j.reject(Error('Asset worker failed'));}workerJobs.clear();worker.terminate();worker=null;};}catch{return await decodeLocal(e,raw);}}
+ const id=++workerId, copy=raw.slice();return await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{workerJobs.delete(id);reject(Error('Asset decode timed out'));worker?.terminate();worker=null;},90000);workerJobs.set(id,{resolve,reject,timer});try{worker.postMessage({id,buffer:copy.buffer,method:e.method,size:e.raw,crc:e.crc},[copy.buffer]);}catch(err){workerJobs.delete(id);clearTimeout(timer);reject(err);}});
+ }finally{counters.decodeMs+=performance.now()-start;counters.decoded++;}}
+async function decodeLocal(e,raw){const b=e.method===0?raw.slice():new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());if(b.length!==e.raw)throw Error('Invalid decoded length');let crc=0xffffffff;const table=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;});for(let i=0;i<b.length;i++)crc=table[(crc^b[i])&255]^(crc>>>8);if(((crc^0xffffffff)>>>0)!==e.crc)throw Error('CRC mismatch');return b;}
+async function engine(){const {engine:e}=await manifest(),path='Fighting engine';try{const rawURL=new URL('ikemen.wasm?v='+e.sha,base).href,c=await cache(),old=c&&await c.match(rawURL);if(old){counters.hits++;return new Response(old.body,{headers:{'Content-Type':'application/wasm'}});}const u=new URL('ikemen.wasm.gz?v='+e.gzipSha,base).href;const bytes=await shared(u,e.gzipBytes,path);phase(path,'Compiling engine');return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),{headers:{'Content-Type':'application/wasm'}});}catch(e){report(path,e);throw e;}finally{done(path);}}
+function groupEntries(m,ids){const set=new Set(ids),paths=new Map(m.entries.map(e=>[e.path,e]));const unique=new Map();for(const g of m.groups)if(set.has(g.id))for(const p of g.paths){const e=paths.get(p);if(e)unique.set(e.sha,e);}return [...unique.values()];}
+async function has(c,e){return !!(c&&await c.match(url(e)));}
+async function status(ids){const m=await manifest(),c=await cache(),list=groupEntries(m,ids);let saved=0,total=0;for(const e of list){total+=e.bytes;if(await has(c,e))saved+=e.bytes;}return {saved,total,count:list.length};}
+async function prepare(ids,onProgress=()=>{},signal){if(preparing)throw Error('Preparation already running');preparing=true;try{const m=await manifest(),c=await cache();if(!c)throw Error('Device storage unavailable; use Play now instead.');const list=groupEntries(m,ids);let saved=0;const total=list.reduce((s,e)=>s+e.bytes,0);for(const e of list){if(signal?.aborted)throw Error('Preparation stopped');const path='Prepare: '+e.path;try{if(!await has(c,e))await read(e,path);if(!await has(c,e))throw Error('Storage full or unavailable');saved+=e.bytes;onProgress({saved,total,path:e.path});}finally{done(path);}}return {saved,total};}finally{preparing=false;}}
+async function prepareEngine(){const m=await manifest(),e=m.engine,c=await cache();if(!c)throw Error('Storage unavailable');const old=new URL('ikemen.wasm?v='+e.sha,base).href,u=new URL('ikemen.wasm.gz?v='+e.gzipSha,base).href;if(await c.match(old)||await c.match(u))return;try{await shared(u,e.gzipBytes,'Prepare: engine');if(!await c.match(u))throw Error('Engine could not be saved');}finally{done('Prepare: engine');}}
+async function remove(ids){if(preparing||active.size)throw Error('Finish current transfers first');const m=await manifest(),c=await cache();if(!c)return;const chosen=groupEntries(m,ids),keep=new Set(groupEntries(m,m.groups.filter(g=>!ids.includes(g.id)).map(g=>g.id)).map(e=>e.sha));for(const e of chosen)if(!keep.has(e.sha))await c.delete(url(e));}
+async function prune(){if(preparing||active.size)throw Error('Finish current transfers first');const m=await manifest(),c=await cache();if(!c)return 0;const keep=new Set(m.entries.map(url));keep.add(new URL('ikemen.wasm?v='+m.engine.sha,base).href);keep.add(new URL('ikemen.wasm.gz?v='+m.engine.gzipSha,base).href);let n=0;for(const req of await c.keys())if(!keep.has(req.url)){await c.delete(req);n++;}return n;}
+function configureRoster(m){const selected=new URLSearchParams(location.search).getAll('fighter');if(!selected.length)return null;const allowed=new Set(m.groups.filter(g=>g.kind==='fighter').map(g=>g.id));if(selected.some(x=>!allowed.has(x)))throw Error('Invalid roster choice. Return to launcher.');const want=new Set(selected);let section='',result=[];for(const line of m.select.split(/\r?\n/)){const code=line.split(';')[0].trim();if(code.startsWith('['))section=code.toLowerCase();if(section==='[characters]'&&code&&!code.startsWith('[')){const id=code.split(',')[0].trim().replace(/\\/g,'/').replace(/^chars\//i,'').split('/')[0].toLowerCase();if(allowed.has(id)&&!want.has(id))continue;}result.push(line);}return result.join('\n');}
+function ready(instance){started=true;wasmMemory=instance?.exports?.mem||instance?.exports?.memory||null;}
+function diagnostics(){return {release:'0.9',counters:{...counters},frameStats,canvas:document.getElementById('ikemen-canvas')?{width:document.getElementById('ikemen-canvas').width,height:document.getElementById('ikemen-canvas').height}:null,engineFps:Number.isFinite(globalThis.__ikemenFPS)?Math.round(globalThis.__ikemenFPS):null,wasmAllocatedBytes:wasmMemory?.buffer?.byteLength||null,fs:globalThis.__fsLazyStats||null,vfs:globalThis.__bopVfsStats?.()||null,cacheWarning,lastError,errors:[...errors],active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-60),userAgent:navigator.userAgent};}
+window.BOPAssets={manifest,read,decode,canReuse:e=>persisted.has(url(e)),engine,phase,done,report,evict,ready,status,prepare,prepareEngine,remove,prune,configureRoster,diagnostics,active,mib};
+window.addEventListener('error',e=>{if(e.message)report('Browser',e.message);});window.addEventListener('unhandledrejection',e=>report('Runtime',e.reason));
+if(document.documentElement.dataset.bopLauncher!==undefined)return;
+const renderPreset=new URLSearchParams(location.search).get('render');const targetCanvas=document.getElementById('ikemen-canvas');if(targetCanvas&&renderPreset==='low'){targetCanvas.width=854;targetCanvas.height=480;}else if(targetCanvas&&renderPreset==='balanced'){targetCanvas.width=960;targetCanvas.height=540;}
+// Measure browser animation callback timing, not game simulation FPS.
+let prev=0,windowStart=performance.now();function frame(t){if(document.hidden){prev=0;samples.length=0;windowStart=t;}else if(prev){samples.push(t-prev);if(t-windowStart>=2000){const a=samples.slice().sort((x,y)=>x-y),sum=a.reduce((s,v)=>s+v,0);frameStats={browserCallbacksPerSecond:Math.round(1000*a.length/sum),p95Ms:+(a[Math.floor((a.length-1)*.95)]||0).toFixed(1),over50ms:a.filter(v=>v>50).length};samples.length=0;windowStart=t;}}prev=t;requestAnimationFrame(frame);}requestAnimationFrame(frame);
+const canvas=document.getElementById('ikemen-canvas');canvas?.addEventListener('webglcontextlost',()=>report('Graphics','WebGL context lost. Restart the game from launcher.'));
+const style=el('style');style.textContent=`#bop-load,#bop-tools,#bop-toggle,#bop-hud{font:12px/1.4 system-ui;color:#f7f3e9;position:fixed;z-index:120;box-sizing:border-box}#bop-load{pointer-events:none;top:45%;left:50%;transform:translate(-50%,-50%);width:min(80vw,370px);background:#101622ed;border:1px solid #76603c;border-radius:12px;padding:15px}#bop-load small{display:block;overflow-wrap:anywhere;color:#bac4d1;margin-top:5px}#bop-load progress{width:100%;accent-color:#dcb36e}#bop-toggle{top:5px;left:50%;transform:translateX(-50%);background:#161b25d9;border:1px solid #73674c;border-radius:20px;padding:6px 12px}#bop-tools{top:38px;left:50%;transform:translateX(-50%);width:min(92vw,430px);max-height:80dvh;overflow:auto;background:#111521fa;border:1px solid #625335;border-radius:12px;padding:14px}#bop-tools button,#bop-tools a{font:inherit;color:#fff;background:#292f3c;border:1px solid #545d6c;padding:8px;margin:3px;border-radius:6px;display:inline-block}#bop-tools p{overflow-wrap:anywhere}#bop-hud{left:4px;top:4px;pointer-events:none;background:#000b;padding:3px 6px;border-radius:5px} [id^=bop-][hidden]{display:none!important}`;document.head.append(style);
+const loading=el('div'),head=el('strong'),detail=el('small'),meter=el('progress'),amount=el('small');loading.id='bop-load';loading.hidden=true;meter.max=1;loading.append(head,detail,meter,amount);const toggle=el('button','Performance');toggle.id='bop-toggle';toggle.hidden=true;const panel=el('section');panel.id='bop-tools';panel.hidden=true;const hud=el('div');hud.id='bop-hud';hud.hidden=true;const stat=el('p'),msg=el('p','Engine FPS is reported separately from browser frame timing when the native engine exposes it. Return to launcher to manage downloads.');panel.append(el('strong','Performance centre'),stat,msg);const btn=(s,fn)=>{const b=el('button',s);b.onclick=fn;panel.append(b);};btn('Toggle frame monitor',()=>hud.hidden=!hud.hidden);btn('Copy diagnostics',async()=>{const d=diagnostics();try{d.storage=await navigator.storage?.estimate?.();await navigator.clipboard.writeText(JSON.stringify(d,null,2));msg.textContent='Diagnostics copied.';}catch{msg.textContent=JSON.stringify(d);}});btn('Release idle file buffers',()=>{const n=globalThis.__bopTrimVfs?.(0)||0;msg.textContent='Released '+mib(n)+' of closed read-only file buffers (not Go textures).';});btn('Close',()=>panel.hidden=true);const link=el('a','Return to launcher');link.href='../';link.onclick=e=>{if(!confirm('End this game session and return to launcher?'))e.preventDefault();};panel.append(link);toggle.onclick=()=>panel.hidden=!panel.hidden;document.body.append(loading,toggle,panel,hud);
+setInterval(()=>{toggle.hidden=!started;toggle.textContent=lastError?'Performance !':'Performance';const visible=[...active].filter(([,a])=>performance.now()-a.since>250);loading.hidden=!started||!panel.hidden||!visible.length;if(!loading.hidden){const [p,a]=visible[0];head.textContent=a.text;detail.textContent=p;meter.value=a.total?a.loaded/a.total:0;amount.textContent=mib(a.loaded)+' / '+mib(a.total)+' · '+visible.length+' active';}const d=diagnostics(),f=frameStats;hud.textContent=`Game ${d.engineFps??'–'} FPS · Browser ${f.browserCallbacksPerSecond??'–'} Hz · p95 ${f.p95Ms??'–'}ms`;if(!panel.hidden)stat.textContent=`Network ${mib(counters.network)} · Saved reads ${mib(counters.disk)} · ${counters.hits} hits · ${hud.textContent} · WASM allocated ${d.wasmAllocatedBytes?mib(d.wasmAllocatedBytes):'not exposed'} · VFS retained ${d.vfs?mib(d.vfs.bytes):'n/a'}${lastError?' · '+lastError:''}`;},500);
 })();
