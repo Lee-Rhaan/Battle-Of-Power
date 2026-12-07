@@ -1,0 +1,190 @@
+{
+  "version": 1,
+  "release": "2.6",
+  "requiresEngine": "2.5",
+  "fighters": [
+    {
+      "id": "kakashi",
+      "source": "Kakashi \u2014 Salah",
+      "sha256": "37247bcccc126de0d6123f6bdd1bbbb3f0f043c1e7a93261aaf0cfa5b18f13de",
+      "parts": [
+        {
+          "file": "kakashi-001.part",
+          "size": 20971520,
+          "sha256": "f0085b5199d9674d847581aa56537856814a7cb90cd6a669bdca23eed4cd85bc"
+        },
+        {
+          "file": "kakashi-002.part",
+          "size": 20971520,
+          "sha256": "7d962c454303ebaf8e8de7c31950773f1aa999bcff2f1cc7dcaaf11753daeda7"
+        },
+        {
+          "file": "kakashi-003.part",
+          "size": 6279684,
+          "sha256": "93fbd9c552bb0f064572fac360eb7e2de3f595a09aad96c43d107e12761d9b7f"
+        }
+      ]
+    },
+    {
+      "id": "pain",
+      "source": "Pain \u2014 Mikel8888 (Edited by InSeph)",
+      "sha256": "56b352acc7aab7b4eaf8cb1f882e6864fae41b997485df81e7693709219dd363",
+      "parts": [
+        {
+          "file": "pain-001.part",
+          "size": 8944469,
+          "sha256": "56b352acc7aab7b4eaf8cb1f882e6864fae41b997485df81e7693709219dd363"
+        }
+      ]
+    },
+    {
+      "id": "guy",
+      "source": "8_Gates Might_Guy \u2014 zhenwumingzhe",
+      "sha256": "30fd449a7937e78fc9acfb51b4761d9a8eb7fba1b538634cefcaf2ab1de7bbab",
+      "parts": [
+        {
+          "file": "guy-001.part",
+          "size": 20971520,
+          "sha256": "ca861bc6470adb2d125afe890556a3716be14a02261442fccca663cee27b0fd6"
+        },
+        {
+          "file": "guy-002.part",
+          "size": 20971520,
+          "sha256": "d0eb8b60e41eb8f5d24bb81497e14db45b5b9df0f4a92fb9475e3d7823842f7d"
+        },
+        {
+          "file": "guy-003.part",
+          "size": 20971520,
+          "sha256": "f80e09b33eb41ff3e39982c7c58de5e7ad582078587c3f862853c4f01b9c728c"
+        },
+        {
+          "file": "guy-004.part",
+          "size": 6157149,
+          "sha256": "986321dc059566c9e9a980e8d485f8c5a22a6029d581aca841e8799d8d4e6d5b"
+        }
+      ]
+    },
+    {
+      "id": "obito",
+      "source": "Obito Rikudou Mode \u2014 Mikel8888, Edit: Dark Night",
+      "sha256": "cab96124077b54f6014ff2f89aabfae05833cd1844de155e3040abd35fca1a41",
+      "parts": [
+        {
+          "file": "obito-001.part",
+          "size": 12687258,
+          "sha256": "cab96124077b54f6014ff2f89aabfae05833cd1844de155e3040abd35fca1a41"
+        }
+      ]
+    },
+    {
+      "id": "itachi",
+      "source": "Itachi \u2014 Frak20",
+      "sha256": "6a98da5d0a2b809ea7216ec72fd1aaf892d2f1a22b1b388d52dc17acf4838251",
+      "parts": [
+        {
+          "file": "itachi-001.part",
+          "size": 20971520,
+          "sha256": "430e628658f4acdffe200854276ad0f4926b7987cbccb5d51c5af7eb805067ad"
+        },
+        {
+          "file": "itachi-002.part",
+          "size": 11815139,
+          "sha256": "aa4b80b73505756de7292d43b6761f25df406b5eb2cbbb3e82a5d622b050159d"
+        }
+      ]
+    },
+    {
+      "id": "minato",
+      "source": "Minato Edo Tensei \u2014 Normandor",
+      "sha256": "f8f23f164559023ea8cfbccd55efe8c3d48517cac3a88d7a14ee75edff6e372e",
+      "parts": [
+        {
+          "file": "minato-001.part",
+          "size": 20971520,
+          "sha256": "a90fc0a1b72c55bc082d419af8a5393beb0fac49c3a718c582673c55fb155832"
+        },
+        {
+          "file": "minato-002.part",
+          "size": 17539846,
+          "sha256": "9245fa91c7186133768d9007a4545b5af160e5091f5cf19e044f55f30382e035"
+        }
+      ]
+    },
+    {
+      "id": "madara",
+      "source": "Madara Rikudou (B) \u2014 Bog",
+      "sha256": "8b10a43480b020ee49899d101323fae3d20b76a1668e05cd4d1e59680d611476",
+      "parts": [
+        {
+          "file": "madara-001.part",
+          "size": 20971520,
+          "sha256": "f4f052d994d517e1b5391b9dbd21737d858966c88de2f1284521e06696b98bff"
+        },
+        {
+          "file": "madara-002.part",
+          "size": 20971520,
+          "sha256": "5ffe36f4226ae8a4bf030e4480fe2decb43c7ad8773d49aff253c5796382e852"
+        },
+        {
+          "file": "madara-003.part",
+          "size": 20971520,
+          "sha256": "9bee6c15d68b88db94fec1715ec90461e0f36046d6021fa20d2d809f294e08ed"
+        },
+        {
+          "file": "madara-004.part",
+          "size": 5619907,
+          "sha256": "fcf51a3c32176e0ec91dd4377a67874d7d79bde951687d7d88f09ab3926cdbe6"
+        }
+      ]
+    },
+    {
+      "id": "naruto",
+      "source": "Naruto \u2014 Salah",
+      "sha256": "14ae07733307647a86ebdb3b23529bf5bc7c88dc22bd42edeb84d438a3c0d354",
+      "parts": [
+        {
+          "file": "naruto-001.part",
+          "size": 20971520,
+          "sha256": "16d1c52b4521306c86905664364e1fed822f17e811f7da6eb621ee9fe2167ffe"
+        },
+        {
+          "file": "naruto-002.part",
+          "size": 20971520,
+          "sha256": "a6005189b65f2a7a9fc7595755d6460ef3756ffc7cdf5edf978352ed330683a7"
+        },
+        {
+          "file": "naruto-003.part",
+          "size": 20971520,
+          "sha256": "d14869493f4c515539259934aa9cdc5d63c8694e18341be4831bf0a99a810f38"
+        },
+        {
+          "file": "naruto-004.part",
+          "size": 20971520,
+          "sha256": "108a197505b749da70b832ce0d12036919f7174c6558afa80e25202842891bc2"
+        },
+        {
+          "file": "naruto-005.part",
+          "size": 20886046,
+          "sha256": "076baa789a14b057b5d33f442ea5c6d98d504d75bfe7721eff86045c34836975"
+        }
+      ]
+    },
+    {
+      "id": "sasuke",
+      "source": "Sasuke Rinnegan \u2014 Shingeki No Mugen (edited by InSeph)",
+      "sha256": "88f970bbeca703ec2826d86831ce25fb7fb1963e628fda02415f596dd8081b2f",
+      "parts": [
+        {
+          "file": "sasuke-001.part",
+          "size": 20971520,
+          "sha256": "fe697c6c2b3e70f98f17fa980d387186b331480f5f79c5cb44a7582ab38b89e1"
+        },
+        {
+          "file": "sasuke-002.part",
+          "size": 1646133,
+          "sha256": "a93ccfea4d56d92dc1bb42627963036034cd185ebcfd8d97d7ad534d37e33089"
+        }
+      ]
+    }
+  ]
+}
