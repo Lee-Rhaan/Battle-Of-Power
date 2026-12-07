@@ -152,11 +152,12 @@ def install_base(upstream, packs):
 EXPANSION_IDS = (
     'sanji','blackbeard','imu','shanks','mihawk','akainu','aokiji',
     'dragon','whitebeard','roger','garp','loki','kaido','rayleigh',
-    'gaban','law','kid','saturn','mars','warcury','nusjuro','ju_peter'
+    'gaban','law','kid','saturn','mars','warcury','nusjuro','ju_peter',
+    'naruto','sasuke','madara','itachi','minato','guy','obito','obito_war','kakashi','pain'
 )
 
-def install_expansion(upstream, packs):
-    manifest_path = packs / 'expansion.json'
+def install_expansion(upstream, packs, manifest_name='expansion.json'):
+    manifest_path = packs / manifest_name
     if not manifest_path.is_file():
         print('No expansion manifest: keeping existing roster.')
         return
@@ -226,12 +227,13 @@ def install_expansion(upstream, packs):
         start=match.start(); insert=start
         while insert<len(original) and original[insert] in '\r\n': insert+=1
         sel.write_text(original[:insert]+entries+original[insert:],encoding='latin-1')
-    status['roster'].update(new);status['expansion']=audit
+    status['roster'].update(new);status.setdefault('expansion',[]).extend(audit)
     status_path.write_text(json.dumps(status,indent=2)+'\n')
     print(json.dumps({'expansionInstalled':len(new),'rosterSize':len(status['roster']),'audit':audit}))
 
 def main(upstream,packs):
     install_base(upstream,packs)
     install_expansion(upstream,packs)
+    install_expansion(upstream,packs,'naruto-expansion.json')
 
 if __name__=='__main__': main(Path(sys.argv[1]),Path(sys.argv[2]))
