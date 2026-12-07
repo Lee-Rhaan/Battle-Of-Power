@@ -218,7 +218,7 @@ def patch_shell(web):
                 // All fighters are always available. No user-managed session roster.
                 globalThis.process.chdir("/ikemen");''','launcher roster')
     text=once(text,'if (new URLSearchParams(location.search).get("eager") === "1") {','if (false) { /* Full archive intentionally not shipped in V1.0. */','remove full archive path')
-    text=once(text,'const dlProgress = (loaded, total) => {','globalThis.BOPAssets.warmEngine();\n        const dlProgress = (loaded, total) => {','parallel engine boot')
+    text=once(text,'const dlProgress = (loaded, total) => {','globalThis.BOPAssets.warmEngine().catch(()=>{});\n        const dlProgress = (loaded, total) => {','parallel engine boot')
     text=once(text,'setStatus("Downloading core data…");','setStatus("Preparing game menu…");','boot text')
     text=text.replace('"Downloading core data… "','"Preparing game menu… "')
     begin=text.index('let result;');finish=text.index('overlay.classList.add("hidden");',begin)
@@ -341,8 +341,9 @@ def package(web):
             scriptpacks[group['id']]={'sha':sha,'bytes':len(payload),'members':members}
             print('Fighter script bundle:',group['id'],len(members),'files',len(payload),'bytes')
     wasm=web/'ikemen.wasm'; raw=wasm.read_bytes(); gz=gzip.compress(raw,compresslevel=6,mtime=0)
-    (web/'ikemen.wasm.gz').write_bytes(gz)
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
+    (blobs/(engine['gzipSha']+'.bin')).write_bytes(gz)
+    (web/'ikemen.wasm.gz').unlink(missing_ok=True)
     manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     patch_shell(web)
@@ -372,10 +373,14 @@ const PREFIX='bop-shell:'+new URL(SCOPE).pathname+':';
 const CACHE=PREFIX+RELEASE;
 const URLS=new Map(FILES.map(p=>[new URL(p,SCOPE).href,p]));
 self.addEventListener('install',event=>event.waitUntil((async()=>{const c=await caches.open(CACHE);await c.addAll(FILES.map(p=>new Request(new URL(p,SCOPE),{cache:'reload'})));})()));
+self.addEventListener('message',event=>{if(event.data==='BOP_ACTIVATE_UPDATE')self.skipWaiting();});
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith(PREFIX)&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
 self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.origin!==location.origin||!u.href.startsWith(SCOPE))return;u.search='';u.hash='';if(u.href===SCOPE)u.href=new URL('index.html',SCOPE).href;if(u.href===new URL('native/',SCOPE).href)u.href=new URL('native/index.html',SCOPE).href;if(!URLS.has(u.href))return;event.respondWith((async()=>{const c=await caches.open(CACHE);return (await c.match(u.href))||fetch(r);})());});
 '''
     (site/'sw.js').write_text(sw)
+    # Old workers may still serve the previous boot shell until its last tab closes.
+    # This uncached recovery route unregisters only this site's exact scope, keeping assets.
+    (site/'recover.html').write_text(RECOVERY_HTML,encoding='utf-8')
     size=sum(f.stat().st_size for f in site.rglob('*') if f.is_file())
     print(f'Pages release {release}: {len(files)} shell files, {size/1048576:.1f} MiB total')
     if size>950*1024**2: raise ValueError('Site approaching GitHub Pages size limit. Move character blobs to an external asset host before adding more fighters.')
@@ -614,6 +619,115 @@ def shorten_transitions(motif):
     update(b'VS Screen',{b'time':b'180',b'done.time':b'30',b'fadein.time':b'10',b'fadeout.time':b'8'})
     motif.write_bytes(text)
 
+# V1.4: offline candidate planning + native exact-pixel texture reuse.
+# The archive, its metadata, palettes and scripts remain byte-for-byte unchanged.
+# The plan is only a performance hint: actual decoded bytes are hashed again in Go.
+def texture_candidates(data):
+    if len(data)<64 or data[:12]!=b'ElecbyteSpr\0':raise ValueError('SFF signature')
+    seen={}; pairs=[]; candidates=set(); payload_bytes=0
+    def visit(i,w,h,signature,payload):
+        nonlocal payload_bytes
+        if not (0<w<=8192 and 0<h<=8192) or not payload:return
+        key=(w,h,signature,hashlib.sha256(payload).digest())
+        if key in seen:
+            src=seen[key]; candidates.update((src,i)); pairs.append((i,src,w*h));payload_bytes+=w*h
+        else:seen[key]=i
+    if data[15]==1:
+        count,offset=struct.unpack_from('<II',data,20);prev=False
+        if not 0<count<=100000:raise ValueError('SFF count')
+        for i in range(count):
+            if offset<32 or offset+32>len(data):raise ValueError('SFF1 header')
+            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,offset)
+            start=offset+32;end=nxt if nxt>start else start+size
+            if size:
+                if not start+128<=end<=len(data):raise ValueError('SFF1 payload')
+                hdr=data[start:start+128]
+                if hdr[0]==10 and hdr[2]==1 and hdr[3]==8 and hdr[65]==1:
+                    x1,y1,x2,y2=struct.unpack_from('<4H',hdr,4);w=x2-x1+1;h=y2-y1+1
+                    stride=struct.unpack_from('<H',hdr,66)[0]
+                    shared=bool(data[offset+18]) and prev
+                    # Match the native PCX reader: search backwards from end-769.
+                    stop=end if shared else data.rfind(b'\x0c',start+128,end-768)
+                    if stop<0:stop=end-769
+                    if stride>=w and stop>start+128:visit(i,w,h,('pcx',stride),data[start+128:stop])
+                prev=True
+            if i+1<count and nxt<=offset:raise ValueError('SFF1 chain')
+            offset=nxt
+    elif data[15]==2:
+        so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
+        if not 0<count<=100000 or so+28*count>len(data):raise ValueError('SFF2 directory')
+        for i in range(count):
+            g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,so+i*28)
+            if not size or fmt not in (0,2,3,4,10) or (fmt==0 and depth!=8):continue
+            start=(to if flags&1 else lo)+off
+            if start<0 or start+size>len(data):raise ValueError('SFF2 payload')
+            visit(i,w,h,('sff2',fmt,depth),data[start:start+size])
+    else:raise ValueError('SFF version')
+    return candidates,pairs,payload_bytes
+
+# No GPU objects are kept alive globally. The map lasts only for this load and
+# is populated on the loader goroutine; texture uploads/shares use the engine's
+# existing ordered main-thread task queue, exactly like native linked sprites.
+GO_TEXTURE = r"""package main
+import (
+    "crypto/sha256"
+    "path"
+    "strings"
+)
+type bopTextureKey struct { w,h uint16; digest [32]byte }
+type bopTextureEntry struct { tex Texture }
+type bopTexturePool struct { slots map[int]bool; entries map[bopTextureKey]*bopTextureEntry; reused int; bytes uint64 }
+func bopNewTexturePool(filename string) *bopTexturePool {
+    slots:=bopTexturePlans[strings.ToLower(path.Base(strings.ReplaceAll(filename, "\\", "/")))]; if len(slots)==0{return nil}
+    return &bopTexturePool{slots:slots,entries:make(map[bopTextureKey]*bopTextureEntry)}
+}
+func (p *bopTexturePool) upload(s *Sprite, px []byte) {
+    key:=bopTextureKey{s.Size[0],s.Size[1],sha256.Sum256(px)}
+    if e,ok:=p.entries[key];ok {
+        p.reused++;p.bytes+=uint64(len(px))
+        // Only the immutable index texture is shared; NOT palette/offset/state.
+        sys.mainThreadTask <- func(){s.Tex=e.tex}
+        return
+    }
+    e:= &bopTextureEntry{};p.entries[key]=e
+    sys.mainThreadTask <- func(){s.Tex=gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false);s.Tex.SetData(px);e.tex=s.Tex}
+}
+"""
+
+def patch_texture_loader(src):
+    image=src/'image.go';s=image.read_text()
+    s=once(s,'type Sprite struct {','type Sprite struct {\n    bopTexturePool *bopTexturePool','texture pool field')
+    a=s.index('func (s *Sprite) SetPxl(');b=s.index('func (s *Sprite) SetRaw(',a)
+    part=s[a:b]
+    part=once(part,'sys.mainThreadTask <- func() {','if pool:=s.bopTexturePool;pool!=nil { s.bopTexturePool=nil;pool.upload(s,px);return }\n    sys.mainThreadTask <- func() {','indexed texture sharing')
+    s=s[:a]+part+s[b:]
+    a=s.index('func loadSff(');b=s.index('func preloadSff(',a)
+    part=s[a:b]
+    part=once(part,'spriteList := make([]*Sprite, int(s.header.NumberOfSprites))',"""spriteList := make([]*Sprite, int(s.header.NumberOfSprites))
+    bopPool := bopNewTexturePool(filename)
+    if bopPool != nil { defer func(){ if bopPool.reused>0 { LogMessage("BOP texture reuse %v: %d allocations, %d index bytes avoided",filename,bopPool.reused,bopPool.bytes) } }() }""",'per-archive texture sharing')
+    part=once(part,'spriteList[i] = newSprite()','spriteList[i] = newSprite()\n        if bopPool!=nil && bopPool.slots[i] {spriteList[i].bopTexturePool=bopPool}','candidate texture hook')
+    part=once(part,'if s.sprites[[2]uint16{spriteList[i].Group, spriteList[i].Number}] != nil {','spriteList[i].bopTexturePool=nil\n        if s.sprites[[2]uint16{spriteList[i].Group, spriteList[i].Number}] != nil {','clear transient texture map')
+    image.write_text(s[:a]+part+s[b:]);(src/'bop_textures.go').write_text(GO_TEXTURE)
+
+def build_texture_plans(upstream):
+    plans={};report=[]
+    for p in sorted((upstream/'content/chars').rglob('*')):
+        if not p.is_file() or p.suffix.lower()!='.sff':continue
+        try:slots,pairs,pixels=texture_candidates(p.read_bytes())
+        except (ValueError,struct.error) as e:print('Texture plan skipped:',p,e);continue
+        if slots:plans.setdefault(p.name.lower(),set()).update(slots)
+        row={'file':str(p.relative_to(upstream)),'candidateDuplicates':len(pairs),'candidateSlots':len(slots),'indexBytesPotentiallyAvoided':pixels}
+        report.append(row);print('Texture plan:',row,flush=True)
+    go=['package main','var bopTexturePlans = map[string]map[int]bool{']
+    for name,slots in sorted(plans.items()):go.append(json.dumps(name)+': {'+','.join(str(i)+':true' for i in sorted(slots))+'},')
+    go.append('}')
+    (upstream/'engine/src/bop_texture_plans.go').write_text('\n'.join(go)+'\n')
+    (upstream/'bop-texture-report.json').write_text(json.dumps(report,indent=2))
+    return report
+
+RECOVERY_HTML = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Battle of Power — repair startup</title><style>body{background:#111722;color:#fff;font:16px system-ui;max-width:34rem;margin:15vh auto;padding:20px}button,a{font:inherit;color:#111722;background:#f0bc70;padding:12px 18px;border:0;border-radius:8px;display:inline-block;text-decoration:none}p{line-height:1.5}</style><h1>Repair game startup</h1><p>Switch to the latest game shell without deleting your saved character downloads. Close other Battle of Power tabs and installed game windows first.</p><button id="repair">Refresh game shell</button><p id="status" role="status"></p><a href="native/">Open game</a><script>document.getElementById('repair').onclick=async()=>{const s=document.getElementById('status');try{const scope=new URL('./',location.href).href;if('serviceWorker'in navigator){for(const r of await navigator.serviceWorker.getRegistrations())if(r.scope===scope)await r.unregister();}s.textContent='Game shell registration reset. Close this tab, then reopen Battle of Power. Your saved assets have not been deleted.';}catch(e){s.textContent='Could not refresh shell: '+e.message;}};</script></html>"""
+
 def patch_engine(upstream):
     src=upstream/'engine/src';image=src/'image.go';s=image.read_text();start=s.index('func preloadSff(');end=s.index('func (s *Sff) loadPalettes',start)
     part=s[start:end];part=once(part,'f, err := OpenFile(filename)','f, err := bopOpenMenu(filename)','SFF preload reader');image.write_text(s[:start]+part+s[end:]);(src/'bop_menu.go').write_text(GO_MENU)
@@ -760,7 +874,7 @@ def simplify_title_menu(path):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    patch_engine(upstream);report=[];menus=[]
+    patch_engine(upstream);patch_texture_loader(upstream/'engine/src');texture_report=build_texture_plans(upstream);report=[];menus=[]
     for p in sorted((upstream/'content/chars').rglob('*')):
         if not p.is_file():continue
         if p.suffix.lower()=='.snd':report.append(modern_snd(p));print('Audio:',report[-1],flush=True)
@@ -771,7 +885,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -798,9 +912,9 @@ def verify_site(site):
         assert len(raw)==pack['bytes'] and hashlib.sha256(raw).hexdigest()==pack['sha'],key
         for e in pack['members']:
             assert hashlib.sha256(raw[e['offset']:e['offset']+e['bytes']]).hexdigest()==e['sha'],key
-    gz=(web/'ikemen.wasm.gz').read_bytes();assert hashlib.sha256(gz).hexdigest()==m['engine']['gzipSha']
+    gz=(blobs/(m['engine']['gzipSha']+'.bin')).read_bytes();assert len(gz)==m['engine']['gzipBytes'] and hashlib.sha256(gz).hexdigest()==m['engine']['gzipSha']
     wasm=gzip.decompress(gz);assert wasm[:4]==b'\0asm' and hashlib.sha256(wasm).hexdigest()==m['engine']['sha']
-    for required in ('index.html','sw.js','manifest.webmanifest','native/index.html','native/bop-assets.js','native/bop-worker.js'):
+    for required in ('index.html','recover.html','sw.js','manifest.webmanifest','native/index.html','native/bop-assets.js','native/bop-worker.js'):
         assert (site/required).is_file(),required
     assert not (web/'content.zip').exists() and not (web/'ikemen.wasm').exists()
     print('Validated',len(checked),'content hashes, ZIP checksums, core bundle and WASM')
@@ -823,7 +937,24 @@ def browser_smoke(site):
             page.set_default_timeout(180000)
             url=f'http://127.0.0.1:{server.server_port}/native/bop-ci-smoke.html'
             js="""async()=>{const a=BOPAssets,m=await a.manifest();const pack=Object.values(m.scriptpacks||{})[0];const scripts=pack?pack.members.slice(0,2).map(x=>m.entries.find(e=>e.sha===x.sha&&e.path.startsWith('chars/'))):[];const entries=[m.entries.find(e=>e.path.endsWith('.bopmenu')),...scripts,m.entries.find(e=>e.path.startsWith('chars/')&&e.path.endsWith('.snd')),m.entries.find(e=>e.path.startsWith('data/')&&e.bytes>0&&e.bytes<65536)].filter(Boolean);if(!entries.length)throw Error('No game assets');await a.warmEngine();for(const e of entries){const b=await a.decode(e,await a.read(e,e.path));if(b.length!==e.raw)throw Error(e.path);a.done(e.path);}const compressed=entries.find(e=>e.method===8);if(compressed){let rejected=false;try{await a.decode({...compressed,crc:(compressed.crc+1)>>>0},await a.read(compressed,compressed.path));}catch{rejected=true;}if(!rejected)throw Error('Bad CRC accepted');a.done(compressed.path);}return a.diagnostics().counters;}"""
-            page.goto(url); first=page.evaluate(js); page.reload(); second=page.evaluate(js)
+            # Regression for the V1.3 startup failure: inject two bad transfers
+            # (truncated, then exact length but bad digest) into the real browser.
+            # The third attempt must fetch and compile the real immutable engine.
+            m=json.loads((web/'bop-manifest.json').read_text()); sha=m['engine']['gzipSha']
+            gz=(web/'asset-blobs'/(sha+'.bin')).read_bytes(); assert len(gz)>300
+            wrong=bytearray(gz);wrong[len(wrong)//2]^=1;attempts=[]
+            pattern='**/asset-blobs/'+sha+'.bin'
+            def corrupt_twice(route):
+                attempts.append(route.request.url)
+                if len(attempts)==1:route.fulfill(status=200,content_type='application/octet-stream',body=gz[:-300])
+                elif len(attempts)==2:route.fulfill(status=200,content_type='application/octet-stream',body=bytes(wrong))
+                else:route.continue_()
+            page.route(pattern,corrupt_twice)
+            page.goto(url); first=page.evaluate(js)
+            assert len(attempts)==3,attempts
+            print('Engine transfer recovery passed: truncated data, wrong hash, verified retry')
+            page.unroute(pattern,corrupt_twice)
+            page.reload(); second=page.evaluate(js)
             assert first['network']>0 and second['network']==0,(first,second)
             print('Chromium cache smoke passed; first transfer',first['network'],'second transfer',second['network'],'decoded',second['decoded'])
             context.close(); b.close()
