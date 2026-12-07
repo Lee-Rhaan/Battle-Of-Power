@@ -1,4 +1,4 @@
-/* Battle of Power 1.1: shared launcher/game asset store and diagnostics. */
+/* Battle of Power 1.2: shared launcher/game asset store and diagnostics. */
 (()=>{'use strict';
 const base=new URL('./',document.currentScript.src), cacheName='battle-of-power-assets-v1:'+base.pathname;
 const active=new Map(), downloads=new Map(), persisted=new Set(), errors=[], samples=[];
@@ -40,10 +40,22 @@ const bypassCore=new Set();let corePackPromise,coreMembers;async function coreRe
  try{const raw=await corePackPromise;if(member.offset+member.bytes>raw.length||member.bytes!==e.bytes)throw Error('Invalid menu bundle index');const bytes=raw.slice(member.offset,member.offset+member.bytes);return bytes;}catch{return null;}}
 async function read(e,path,priority=1){if(e.bytes===0)return new Uint8Array();const m=await manifest();if(!bypassCore.has(e.sha)&&m.corepack&&e.path.toLowerCase().match(/^(data|font|external)\//)&&e.bytes<=65536){const b=await coreRead(e,path,priority);if(b)return b;}return shared(url(e),e.bytes,path,undefined,priority);}
 // Background transfer of only the fighter actually confirmed in the native selection screen.
-const selectedWork=new Set();async function selected(name){try{const m=await manifest(),path=String(name).replace(/\\/g,'/').toLowerCase(),g=m.groups.find(g=>g.kind==='fighter'&&(path.startsWith('chars/'+g.id+'/')||path.includes('/chars/'+g.id+'/')||path.startsWith(g.id+'/')));if(!g||selectedWork.has(g.id))return;selectedWork.add(g.id);const names=new Set(g.paths),list=m.entries.filter(e=>names.has(e.path)&&/\.(snd|sff)$/i.test(e.path));
- // Only saved transfers, not sprite decoding. Await each to bound memory and avoid blocking menus.
- for(const e of list){const p='Next fighter: '+g.name;try{const b=await read(e,p,0);rememberWarm(url(e),b);}finally{done(p);}}
- }catch(e){selectedWork.clear();console.warn('Battle prefetch deferred:',e.message);}finally{/* actual engine will retry on demand */}}
+const selectedWork=new Set(),quiet=new Set();let prewarmTail=Promise.resolve();
+const PREPARE_BUDGET=128*1024*1024;
+async function selected(name){try{
+ const m=await manifest(),path=String(name).replace(/\\/g,'/').toLowerCase().replace(/^\/?ikemen\//,'');
+ const stage=(m.stageDeps||{})[path]||(m.stageDeps||{})['stages/'+path];
+ const g=m.groups.find(g=>g.kind==='fighter'&&(path.startsWith('chars/'+g.id+'/')||path.includes('/chars/'+g.id+'/')||path.startsWith(g.id+'/')));
+ if(!g&&!stage)return;const key=g?'fighter:'+g.id:'stage:'+path;if(selectedWork.has(key))return;selectedWork.add(key);
+ const names=new Set(g?g.paths:stage),list=m.entries.filter(e=>names.has(e.path)&&/\.(snd|sff)$/i.test(e.path)).sort((a,b)=>a.path.endsWith('.sff')===b.path.endsWith('.sff')?0:a.path.endsWith('.sff')?-1:1);
+ // Serial, bounded background hydration. Engine opens share the same native VFS promise.
+ // The fallback keeps transfers working if the new hydration hook is not yet present.
+ prewarmTail=prewarmTail.catch(()=>{}).then(async()=>{try{for(const e of list){const p='/ikemen/'+e.path;quiet.add(p);try{
+   let prepared=false;if(typeof globalThis.__bopHydrateAsset==='function')prepared=await globalThis.__bopHydrateAsset(e.path,PREPARE_BUDGET);
+   if(!prepared){const label='Next fighter: '+(g?.name||'Stage');try{const bytes=await read(e,label,0);rememberWarm(url(e),bytes);}finally{done(label);}}
+ }finally{quiet.delete(p);}}}catch(e){console.warn('Battle prefetch deferred:',e.message);}finally{selectedWork.delete(key);}});
+ }catch(e){console.warn('Battle selection hint deferred:',e.message);}}
+const nativeLoads=new Map();function nativePhase(name,begin){const p=String(name).replace(/\\/g,'/');if(!/(^|\/)(chars|stages)\//i.test(p))return;if(begin){const prev=nativeLoads.get(p);nativeLoads.set(p,{since:prev?.since||performance.now(),count:(prev?.count||0)+1});}else{const prev=nativeLoads.get(p);if(prev&&prev.count>1)prev.count--;else nativeLoads.delete(p);}}
 let decodeTail=Promise.resolve();function decode(e,raw){if(e.raw<=32768)return decodeOne(e,raw);const job=decodeTail.then(()=>decodeOne(e,raw).catch(()=>decodeLocal(e,raw)));decodeTail=job.catch(()=>{});return job;}
 async function decodeOne(e,raw){const start=performance.now();try{
  if(e.raw<=32768||typeof Worker==='undefined')return await decodeLocal(e,raw);
@@ -57,9 +69,9 @@ async function engine(){const {engine:e}=await manifest(),path='Fighting engine'
 let compiledPromise;function warmEngine(){if(!compiledPromise){compiledPromise=(async()=>{const {engine:e}=await manifest();const key='wasm:'+e.sha;const cached=await dbOp('modules','readonly',s=>s.get(key));if(cached instanceof WebAssembly.Module){counters.hits++;return cached;}const response=await engine();let mod;if(typeof WebAssembly.compileStreaming==='function'){try{mod=await WebAssembly.compileStreaming(response.clone());}catch{mod=await WebAssembly.compile(await response.arrayBuffer());}}else{mod=await WebAssembly.compile(await response.arrayBuffer());}await dbOp('modules','readwrite',s=>s.put(mod,key));return mod;})();compiledPromise.catch(()=>{});}return compiledPromise;}
 async function instantiate(imports){try{const module=await warmEngine();return {module,instance:await WebAssembly.instantiate(module,imports)};}catch(err){report('Engine compilation',err);throw err;}}
 function ready(instance){started=true;wasmMemory=instance?.exports?.mem||instance?.exports?.memory||null;}
-function diagnostics(){return {release:'1.1',started,counters:{...counters},frameStats,canvas:document.getElementById('ikemen-canvas')?{width:document.getElementById('ikemen-canvas').width,height:document.getElementById('ikemen-canvas').height}:null,engineFps:Number.isFinite(globalThis.__ikemenFPS)?Math.round(globalThis.__ikemenFPS):null,wasmAllocatedBytes:wasmMemory?.buffer?.byteLength||null,fs:globalThis.__fsLazyStats||null,vfs:globalThis.__bopVfsStats?.()||null,cacheWarning,lastError,errors:[...errors],active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-60),userAgent:navigator.userAgent};}
+function diagnostics(){return {release:'1.2',started,counters:{...counters},frameStats,nativeLoads:[...nativeLoads.keys()],canvas:document.getElementById('ikemen-canvas')?{width:document.getElementById('ikemen-canvas').width,height:document.getElementById('ikemen-canvas').height}:null,engineFps:Number.isFinite(globalThis.__ikemenFPS)?Math.round(globalThis.__ikemenFPS):null,wasmAllocatedBytes:wasmMemory?.buffer?.byteLength||null,fs:globalThis.__fsLazyStats||null,vfs:globalThis.__bopVfsStats?.()||null,cacheWarning,lastError,errors:[...errors],active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-60),userAgent:navigator.userAgent};}
 window.addEventListener('pointerdown',()=>{navigator.storage?.persist?.().catch(()=>{});},{once:true});
-window.BOPAssets={manifest,read,decode,canReuse:e=>persisted.has(url(e)),engine,warmEngine,instantiate,selected,phase,done,report,evict,ready,diagnostics,active,mib};
+window.BOPAssets={manifest,read,decode,canReuse:e=>persisted.has(url(e)),engine,warmEngine,instantiate,selected,nativePhase,phase,done,report,evict,ready,diagnostics,active,mib};
 window.addEventListener('error',e=>{if(e.message)report('Browser',e.message);});window.addEventListener('unhandledrejection',e=>report('Runtime',e.reason));
 if(document.documentElement.dataset.bopLauncher!==undefined)return;
 let savedRender='balanced';try{savedRender=localStorage.getItem('bop-render')||'balanced';}catch{}const renderPreset=new URLSearchParams(location.search).get('render')||savedRender;const targetCanvas=document.getElementById('ikemen-canvas');if(targetCanvas&&renderPreset==='low'){targetCanvas.width=854;targetCanvas.height=480;}else if(targetCanvas&&renderPreset==='balanced'){targetCanvas.width=960;targetCanvas.height=540;}
@@ -71,5 +83,15 @@ const loading=el('div'),head=el('strong'),detail=el('small'),meter=el('progress'
 if('serviceWorker'in navigator){navigator.serviceWorker.register('../sw.js',{scope:'../'}).then(r=>{reg=r;}).catch(e=>{cacheWarning='Offline shell unavailable: '+e.message;});}
 const quality=el('select');for(const [v,n] of [['low','Performance · 480p'],['balanced','Balanced · 540p'],['high','Original · 720p']]){const o=el('option',n);o.value=v;quality.append(o);}quality.value=renderPreset||'balanced';quality.setAttribute('aria-label','Rendering quality');quality.onchange=()=>{if(confirm('Restart game to apply graphics setting?')){const u=new URL(location.href);u.searchParams.set('render',quality.value);try{localStorage.setItem('bop-render',quality.value);}catch{}location.href=u.href;}else quality.value=renderPreset||'balanced';};panel.append(quality);
 btn('Close',()=>panel.hidden=true);const link=el('a','Restart game');link.href='./';link.onclick=e=>{if(!confirm('End this game session and restart?'))e.preventDefault();};if(isDev)panel.append(link);const credits=el('a','Credits');credits.href='https://github.com/Nawaf-AlHussain/FightingGameEngine-Fiiight';credits.target='_blank';credits.rel='noopener';panel.append(credits);toggle.onclick=()=>panel.hidden=!panel.hidden;document.body.append(loading,toggle,panel,hud);
-setInterval(()=>{toggle.hidden=!started;toggle.textContent=lastError&&isDev?'⚙ !':'⚙';const visible=[...active].filter(([p,a])=>performance.now()-a.since>400&&a.source==='network'&&!p.startsWith('Next fighter:'));loading.hidden=!started||!panel.hidden||!visible.length;if(!loading.hidden){const [p,a]=visible[0];head.textContent='Preparing battle';detail.textContent='Loading the required game resources';meter.value=a.total?a.loaded/a.total:0;amount.textContent=mib(a.loaded)+' / '+mib(a.total)+' · '+visible.length+' active';}if(hud.hidden&&(!isDev||panel.hidden))return;const d=diagnostics(),f=frameStats;hud.textContent=`Game ${d.engineFps??'–'} FPS · Browser ${f.browserCallbacksPerSecond??'–'} Hz · p95 ${f.p95Ms??'–'}ms`;if(isDev&&!panel.hidden)stat.textContent=`Network ${mib(counters.network)} · Saved reads ${mib(counters.disk)} · ${counters.hits} hits · ${hud.textContent} · WASM allocated ${d.wasmAllocatedBytes?mib(d.wasmAllocatedBytes):'not exposed'} · VFS retained ${d.vfs?mib(d.vfs.bytes):'n/a'}${lastError?' · '+lastError:''}`;},500);
+// Display actual work, including cache reads, decompression and native sprite parsing.
+// No full-screen blocking overlay and no artificial loading delay.
+let lastLoadText='';setInterval(()=>{
+ toggle.hidden=!started;toggle.textContent=lastError&&isDev?'⚙ !':'⚙';
+ const now=performance.now(),native=[...nativeLoads].filter(([,a])=>now-a.since>200),visible=[...active].filter(([p,a])=>now-a.since>200&&!quiet.has(p)&&!p.startsWith('Next fighter:')&&(/(^|\/)(chars|stages)\//i.test(p)||p==='Fighting engine'));
+ loading.hidden=!started||!panel.hidden||(!visible.length&&!native.length);
+ if(!loading.hidden){const a=visible[0]?.[1];const text=a?(a.source==='network'?'Loading battle resources':a.text||'Preparing saved resources'):'Preparing sprites and textures';if(text!==lastLoadText){head.textContent='Preparing battle';detail.textContent=text;lastLoadText=text;}
+  if(a&&a.total>0&&a.loaded<a.total){meter.value=a.loaded/a.total;amount.textContent=mib(a.loaded)+' / '+mib(a.total);}else{meter.removeAttribute('value');amount.textContent='Preparing the fight…';}}
+ else lastLoadText='';
+ if(hud.hidden&&(!isDev||panel.hidden))return;const d=diagnostics(),f=frameStats;hud.textContent=`Game ${d.engineFps??'–'} FPS · Browser ${f.browserCallbacksPerSecond??'–'} Hz · p95 ${f.p95Ms??'–'}ms`;if(isDev&&!panel.hidden)stat.textContent=`Network ${mib(counters.network)} · Saved reads ${mib(counters.disk)} · ${counters.hits} hits · ${hud.textContent} · WASM allocated ${d.wasmAllocatedBytes?mib(d.wasmAllocatedBytes):'not exposed'} · VFS retained ${d.vfs?mib(d.vfs.bytes):'n/a'}${lastError?' · '+lastError:''}`;
+},200);
 })();
