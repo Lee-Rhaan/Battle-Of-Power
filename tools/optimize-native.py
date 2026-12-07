@@ -940,11 +940,41 @@ func bopReadSound(f io.ReadSeekCloser, size uint32, pool map[[32]byte]*Sound) (r
     part=once(part,'tmp, err := readSound(f, subFileLength)','tmp, err := bopReadSound(f, subFileLength,bopPool)','reuse sound validation')
     p.write_text(s[:a]+part+s[b:])
 
+def load_preoptimized(upstream):
+    """Verify exact build-time preoptimized inputs; all other packs take the normal V2.0 path."""
+    root=upstream/'content/chars'; ready={}
+    for marker in sorted(root.glob('*/bop-preoptimized.json')):
+        data=json.loads(marker.read_text(encoding='utf-8'))
+        if data.get('format')!='bop-v2.0-preoptimized-1':raise ValueError(f'Invalid preoptimized manifest {marker}')
+        for entry in data['assets']:
+            rel=PurePosixPath(entry['path'])
+            if rel.is_absolute() or '..' in rel.parts or rel.suffix.lower() not in ('.sff','.snd'):raise ValueError('Invalid optimized asset path')
+            p=marker.parent.joinpath(*rel.parts)
+            if p in ready or not p.is_file() or p.is_symlink():raise ValueError(f'Invalid preoptimized asset {p}')
+            with p.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+            if digest!=entry['sha256'] or p.stat().st_size!=entry['bytes']:raise ValueError(f'Preoptimized asset integrity failure: {p}')
+            if p.suffix.lower()=='.snd':list(snd_entries(p.read_bytes()))
+            else:
+                raw=p.read_bytes();assert raw[:12]==b'ElecbyteSpr\0',p
+                if raw[15]==2:
+                    so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',raw,36)
+                    assert 0<count<=100000 and so+28*count<=len(raw),p
+                    for i in range(count):
+                        _,_,w,h,_,_,_,fmt,depth,off,n,_,flags=struct.unpack_from('<7HBBIIHH',raw,so+28*i)
+                        if fmt==20 and n:
+                            a=(to if flags&1 else lo)+off;rec=raw[a:a+n]
+                            assert len(rec)==n and rec[:4]==b'BOP2' and depth==8 and 0<w*h<=16*1024**2 and len(zlib.decompress(rec[4:]))==w*h,p
+            ready[p]=entry.get('report',{})
+        print('Verified preoptimized inputs:',marker.parent.name,len(data['assets']),flush=True)
+    return ready
+
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[]
+    patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
+            if p in preoptimized:
+                fast_report.append(dict(preoptimized[p],file=str(p.relative_to(upstream)),preoptimized=True));continue
             original=p.read_bytes();converted,result=fast_indexed_archive(original)
             if result['converted']:
                 before=len(zlib.compress(original,6));after=len(zlib.compress(converted,6))
@@ -954,7 +984,8 @@ def prepare_v10(upstream):
     texture_report=build_texture_plans(upstream);report=[];menus=[]
     for p in sorted((upstream/'content/chars').rglob('*')):
         if not p.is_file():continue
-        if p.suffix.lower()=='.snd':report.append(modern_snd(p));print('Audio:',report[-1],flush=True)
+        if p.suffix.lower()=='.snd':
+            report.append(dict(preoptimized[p],file=str(p.relative_to(upstream)),preoptimized=True) if p in preoptimized else modern_snd(p));print('Audio:',report[-1],flush=True)
         elif p.suffix.lower()=='.sff':
             try:
                 original=p.read_bytes();pack=menu_pack(original)

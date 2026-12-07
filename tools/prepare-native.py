@@ -130,7 +130,7 @@ def install_split_roster(upstream, packs):
     (upstream/'roster-status.json').write_text(json.dumps(status,indent=2)+'\n')
     print(json.dumps(status)); return True
 
-def main(upstream, packs):
+def install_base(upstream, packs):
     if install_split_roster(upstream, packs): return
     content=upstream/'content'; dest=content/'chars'; dest.mkdir(parents=True,exist_ok=True)
     sources={k:next((p for p in [packs/(k+'.zip'),packs/k] if p.exists()),None) for k in ['luffy','zoro']}
@@ -147,4 +147,91 @@ def main(upstream, packs):
     status={'ready':len(roster)==2,'roster':roster,'engine':'Ikemen GO WebAssembly / fiiight','note':'Demo roster' if not roster else 'Archive-defined moves, forms and AI; runtime compatibility not guaranteed.'}
     (upstream/'roster-status.json').write_text(json.dumps(status,indent=2)+'\n')
     print(json.dumps(status))
+
+# Expansion archives are explicitly opted in via expansion.json. No network access.
+EXPANSION_IDS = (
+    'sanji','blackbeard','imu','shanks','mihawk','akainu','aokiji',
+    'dragon','whitebeard','roger','garp','loki','kaido','rayleigh',
+    'gaban','law','kid','saturn','mars','warcury','nusjuro','ju_peter'
+)
+
+def install_expansion(upstream, packs):
+    manifest_path = packs / 'expansion.json'
+    if not manifest_path.is_file():
+        print('No expansion manifest: keeping existing roster.')
+        return
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get('version') != 1 or not isinstance(manifest.get('fighters'), list):
+        raise ValueError('Invalid expansion manifest')
+    fighters = manifest['fighters']
+    ids = [row['id'] for row in fighters]
+    if len(ids) != len(set(ids)) or any(k not in EXPANSION_IDS for k in ids):
+        raise ValueError('Invalid or duplicate expansion fighter ID')
+    if not ids: return
+    status_path = upstream/'roster-status.json'
+    status = json.loads(status_path.read_text())
+    if not status.get('ready') or not status.get('roster'):
+        raise ValueError('Install the existing Battle of Power roster first')
+    if set(ids) & set(status['roster']): raise ValueError('Expansion would replace existing fighter')
+    content=upstream/'content'; dest=content/'chars'; sel=content/'data/select.def'
+    original=sel.read_text(encoding='latin-1')
+    match=re.search(r'(?im)^\s*randomselect\s*(?:;[^\n]*)?$', original)
+    if not match: raise ValueError('Expected existing randomselect entry')
+    # Stage everything in temporary storage before changing the native roster.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp=Path(tmp); staged=tmp/'chars'; staged.mkdir(); new={}; audit=[]
+        for row in fighters:
+            key=row['id']; parts=row['parts']; expected=row['sha256']
+            if not isinstance(parts,list) or not 1<=len(parts)<=50: raise ValueError(f'{key}: invalid part count')
+            archive=tmp/(key+'.zip'); h=hashlib.sha256()
+            with archive.open('wb') as out:
+                for i, part in enumerate(parts,1):
+                    name=f'{key}-{i:03d}.part'; path=packs/name
+                    if part['file']!=name or not path.is_file() or path.is_symlink():
+                        raise ValueError(f'{key}: missing or invalid {name}')
+                    n=path.stat().st_size
+                    if not 0<n<=20*1024**2 or n!=part['size']: raise ValueError(f'{name}: invalid size')
+                    data=path.read_bytes()
+                    if hashlib.sha256(data).hexdigest()!=part['sha256']: raise ValueError(f'{name}: hash mismatch')
+                    out.write(data);h.update(data)
+            if h.hexdigest()!=expected: raise ValueError(f'{key}: archive hash mismatch')
+            ref=install(archive,key,staged); target=staged/key
+            if not ref.isascii() or any(c in ref for c in ',;\r\n'): raise ValueError(f'{key}: invalid roster reference')
+            # Character packs are data, not native programs. Reject unexpected executables.
+            banned={'.exe','.dll','.so','.dylib','.bat','.cmd.exe','.msi','.apk','.com','.scr','.ps1','.sh','.jar'}
+            for f in target.rglob('*'):
+                if f.is_file() and f.suffix.lower() in banned: raise ValueError(f'{key}: unexpected executable {f.name}')
+            d=read_def(staged/ref); files=d['files']
+            for field in ('sprite','anim','cmd'):
+                if not find_relative((staged/ref).parent,files[field]).is_file(): raise ValueError(f'{key}: missing {field}')
+            with find_relative((staged/ref).parent,files['sprite']).open('rb') as f:
+                if f.read(12)!=b'ElecbyteSpr\0': raise ValueError(f'{key}: invalid SFF signature')
+            if files.get('sound'):
+                with find_relative((staged/ref).parent,files['sound']).open('rb') as f:
+                    if f.read(12)!=b'ElecbyteSnd\0': raise ValueError(f'{key}: invalid SND signature')
+            new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author','')})
+        # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
+        motif=content/'data/ikemen1/system.def'
+        if motif.is_file():
+            info=read_def(motif).get('select info',{})
+            # read_def may include inline comments, stripped by parser.
+            if 'rows' in info and 'columns' in info:
+                if int(info['rows'])*int(info['columns']) < len(status['roster'])+len(new)+1:
+                    raise ValueError('Character selection grid too small')
+        for key in new:
+            if (dest/key).exists(): raise ValueError(f'{key}: destination already exists')
+        for key in new: shutil.copytree(staged/key,dest/key)
+        entries=''.join(f'{ref}, stages/stage0-720.def\n' for ref in new.values())
+        # Retain stages, training dummy, options and existing fighter order.
+        start=match.start(); insert=start
+        while insert<len(original) and original[insert] in '\r\n': insert+=1
+        sel.write_text(original[:insert]+entries+original[insert:],encoding='latin-1')
+    status['roster'].update(new);status['expansion']=audit
+    status_path.write_text(json.dumps(status,indent=2)+'\n')
+    print(json.dumps({'expansionInstalled':len(new),'rosterSize':len(status['roster']),'audit':audit}))
+
+def main(upstream,packs):
+    install_base(upstream,packs)
+    install_expansion(upstream,packs)
+
 if __name__=='__main__': main(Path(sys.argv[1]),Path(sys.argv[2]))
