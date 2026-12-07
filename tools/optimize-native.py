@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Battle of Power browser performance patch. Run on CI, never on the uploads."""
-import argparse, hashlib, io, json, re, struct, wave, zipfile
+import argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 
@@ -75,6 +75,14 @@ def prepare(upstream):
             report.append(optimize_snd(path))
     (upstream/'bop-audio-report.json').write_text(json.dumps(report,indent=2))
     print('Audio optimization:',json.dumps(report))
+    # Remove the optional opening movie from the default motif, not from fighters or stages.
+    motif=upstream/'content/data/ikemen1/system.def'
+    if motif.is_file():
+        text=motif.read_bytes()
+        changed=re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',text)
+        if changed!=text:
+            motif.write_bytes(changed)
+            print('Optional logo storyboard disabled for faster startup')
 
 
 def stage_check(z, names):
@@ -114,13 +122,8 @@ def patch_shell(web):
                                 try {
                                         const raw = await globalThis.BOPAssets.read(l.asset, path);
                                         globalThis.BOPAssets.phase(path, "Decoding assets");
-                                        if (l.method === 0) data = raw.slice();
-                                        else if (l.method === 8) data = await inflateRaw(raw);
-                                        else throw new Error("Unsupported asset compression: " + path);
-                                        if (data.length !== l.size || crc32(data) !== l.crc) {
-                                                await globalThis.BOPAssets.evict(l.asset);
-                                                throw new Error("Asset checksum failed: " + path);
-                                        }
+                                        try { data = await globalThis.BOPAssets.decode(l.asset, raw); }
+                                        catch (err) { await globalThis.BOPAssets.evict(l.asset); throw err; }
                                 } catch (err) {
                                         globalThis.BOPAssets.report(path, err);
                                         throw err;
@@ -144,18 +147,101 @@ def patch_shell(web):
                 return { lazy: true, files, restored, total: manifest.total };
         };
         globalThis.mountZipIndex = mountZipIndex;''','manifest mount')
+    # Bound only immutable large character buffers; never discard open or modified nodes.
+    text=once(text,'const fds = new Map();','''const fds = new Map();
+        const bopIdle = new Map();
+        const bopBudget = 96 * 1024 * 1024;
+        let bopTimer;
+        function bopRemember(node, backing, path) {
+                if (!backing.asset || backing.size < 4 * 1024 * 1024 ||
+                    !/^\\/ikemen\\/chars\\/.*\\.(sff|snd)$/i.test(absPath(path)) || node.bopDirty) return;
+                node.bopBacking = backing;
+                bopIdle.set(node, Date.now());
+                bopSchedule();
+        }
+        function bopForget(node) {
+                node.bopDirty = true;
+                delete node.bopBacking;
+                bopIdle.delete(node);
+        }
+        function bopTrim(budget = bopBudget) {
+                const opened = new Set(Array.from(fds.values(), f => f.node));
+                let bytes = 0, released = 0;
+                for (const node of bopIdle.keys()) bytes += node.buf?.byteLength || 0;
+                for (const [node, time] of [...bopIdle].sort((a,b) => a[1]-b[1])) {
+                        if (bytes <= budget) break;
+                        if (opened.has(node) || node.lazyFetch || !node.bopBacking || !node.buf || !globalThis.BOPAssets.canReuse(node.bopBacking.asset)) continue;
+                        const n = node.buf.byteLength;
+                        node.lazy = node.bopBacking;
+                        node.buf = null;
+                        bopIdle.delete(node);
+                        delete node.bopBacking;
+                        lazyState.hydrated--;
+                        lazyState.hydratedBytes -= node.lazy.compSize;
+                        bytes -= n; released += n;
+                }
+                return released;
+        }
+        function bopSchedule() {
+                clearTimeout(bopTimer);
+                bopTimer = setTimeout(() => bopTrim(), 1200);
+        }
+        globalThis.__bopTrimVfs = bopTrim;
+        globalThis.__bopVfsStats = () => ({bytes:[...bopIdle.keys()].reduce((n,x)=>n+(x.buf?.byteLength||0),0),budget:bopBudget,files:bopIdle.size});''','idle buffer manager')
+    text=once(text,'node.buf = data;\n                                node.size = data.length;', 'node.buf = data;\n                                node.size = data.length;\n                                bopRemember(node, l, path);','remember backing')
+    text=once(text,'const fd = nextFd++;\n                                fds.set(fd, {\n                                        node,','if (accmode !== constants.O_RDONLY || (flags & constants.O_TRUNC)) bopForget(node);\n                                else if (bopIdle.has(node)) bopIdle.set(node, Date.now());\n                                const fd = nextFd++;\n                                fds.set(fd, {\n                                        node,','open tracking')
+    text=once(text,'if (!fds.delete(fd) && fd > 2) throw errnoError("EBADF", "fd " + fd);','const closed = fds.get(fd);\n                        if (!fds.delete(fd) && fd > 2) throw errnoError("EBADF", "fd " + fd);\n                        if (closed && bopIdle.has(closed.node)) { bopIdle.set(closed.node, Date.now()); bopSchedule(); }','close tracking')
+    text=once(text,'function truncateNode(node, length) {','function truncateNode(node, length) {\n                bopForget(node);','truncate tracking')
     fs.write_text(text)
     main=web/'main.js'; text=main.read_text()
     text=once(text,'mountZipIndex("content.zip", "/ikemen", { onProgress: dlProgress })','globalThis.mountBopAssets("/ikemen")','boot loader')
+    text=once(text,'["data/", "font/", "external/", "video/"]','["data/", "font/", "external/"]','skip video boot prefetch')
+    # Filter only explicit launcher selections; direct native access keeps the full roster.
+    text=once(text,'globalThis.process.chdir("/ikemen");','''const selectedRoster = globalThis.BOPAssets.configureRoster(await globalThis.BOPAssets.manifest());
+                if (selectedRoster !== null) globalThis.fs.writeFileSync("/ikemen/data/select.def", new TextEncoder().encode(selectedRoster));
+                globalThis.process.chdir("/ikemen");''','launcher roster')
+    text=once(text,'if (new URLSearchParams(location.search).get("eager") === "1") {','if (false) { /* Full archive intentionally not shipped in V0.9. */','remove full archive path')
     # Only the engine binary is intercepted, not arbitrary fetches or save data.
     if text.count('fetch("ikemen.wasm")') != 2: raise ValueError('Upstream changed: wasm fetch')
     text=text.replace('fetch("ikemen.wasm")','globalThis.BOPAssets.engine()')
-    text=once(text,'overlay.classList.add("hidden");','overlay.classList.add("hidden");\n                globalThis.BOPAssets.ready();','ready notification')
+    text=once(text,'overlay.classList.add("hidden");','overlay.classList.add("hidden");\n                globalThis.BOPAssets.ready(result.instance);','ready notification')
     main.write_text(text)
     html=web/'index.html'; text=html.read_text()
     text=once(text,'<script src="main.js"></script>','<script src="bop-assets.js"></script>\n<script src="main.js"></script>','script order')
     text=text.replace('<h1>IKEMEN GO</h1>','<h1>BATTLE OF POWER</h1>').replace('content="Ikemen GO"','content="Battle of Power"')
     html.write_text(text)
+
+
+def catalogue(z, entries, stages):
+    names={e['path'].casefold():e['path'] for e in entries}
+    select=z.read(names['data/select.def']).decode('latin-1')
+    if not select.isascii(): raise ValueError('Non-ASCII select.def needs explicit encoding support')
+    groups=[]; section=''; seen=set()
+    for line in select.splitlines():
+        code=line.split(';',1)[0].strip()
+        if code.startswith('['): section=code.lower(); continue
+        if section!='[characters]' or not code or 'exclude=1' in code.replace(' ','').lower(): continue
+        ref=code.split(',',1)[0].strip().replace('\\','/')
+        if ref.lower()=='randomselect': continue
+        ref=ref.removeprefix('chars/')
+        key=ref.split('/')[0].lower()
+        if key in seen: continue
+        prefix='chars/'+key+'/'
+        paths=[e['path'] for e in entries if e['path'].lower().startswith(prefix)]
+        if not paths: continue
+        name=key; expected=ref if '/' in ref else ref+'/'+ref+'.def'
+        d=names.get(('chars/'+expected).lower())
+        if d:
+            for ln in z.read(d).decode('latin-1').splitlines():
+                if re.match(r'^\s*displayname\s*=',ln,re.I): name=ln.split('=',1)[1].split(';',1)[0].strip().strip('"');break
+        groups.append({'id':key,'kind':'fighter','name':name,'paths':paths});seen.add(key)
+    groups.append({'id':'stages','kind':'stage','name':'Stages and music','paths':[e['path'] for e in entries if e['path'].lower().startswith(('stages/','sound/'))]})
+    groups.append({'id':'core','kind':'core','name':'Engine support files','paths':[e['path'] for e in entries if not e['path'].lower().startswith(('chars/','stages/','sound/','video/'))]})
+    groups.append({'id':'video','kind':'optional','name':'Video resources','paths':[e['path'] for e in entries if e['path'].lower().startswith('video/')]})
+    # Hidden training dummy can be loaded by Training mode.
+    groups.append({'id':'support','kind':'core','name':'Training resources','paths':[e['path'] for e in entries if e['path'].lower().startswith('chars/training/')]})
+    if not groups or not seen: raise ValueError('No selectable characters found')
+    return groups,select
 
 
 def package(web):
@@ -181,14 +267,48 @@ def package(web):
             sha=hashlib.sha256(raw).hexdigest(); target=blobs/(sha+'.bin')
             if not target.exists(): target.write_bytes(raw)
             entries.append({'path':path,'bytes':e.compress_size,'raw':e.file_size,'method':e.compress_type,'crc':e.CRC,'sha':sha})
-    wasm=web/'ikemen.wasm'; engine={'sha':hashlib.sha256(wasm.read_bytes()).hexdigest(),'bytes':wasm.stat().st_size}
-    manifest={'version':1,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages}
+        groups,select=catalogue(z,entries,stages)
+    wasm=web/'ikemen.wasm'; raw=wasm.read_bytes(); gz=gzip.compress(raw,compresslevel=6,mtime=0)
+    (web/'ikemen.wasm.gz').write_bytes(gz)
+    engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
+    manifest={'version':2,'entries':entries,'dirs':dirs,'total':sum(e['bytes'] for e in entries),'engine':engine,'stages':stages,'groups':groups,'select':select}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     patch_shell(web)
-    # The original ZIP is retained as an explicit ?eager=1 diagnostic fallback.
+    # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
+    (web/'content.zip').unlink(); wasm.unlink()
+    print(f'Engine transfer: {engine["bytes"]} -> {engine["gzipBytes"]} bytes; {len(groups)} content groups')
     print(f'Published {len(entries)} indexed files, {len(list(blobs.iterdir()))} unique blobs, {len(stages)} checked stages')
+
+def finalize(site):
+    native=site/'native'
+    # Precache only the launcher and browser shell, not the engine or character blobs.
+    # Old workers retain their own matching manifest and scripts until all old tabs close.
+    icons=[]
+    for n,size in [('ikemen-192.png',192),('ikemen-512.png',512)]:
+        if (native/'icons'/n).is_file(): icons.append({'src':'native/icons/'+n,'sizes':f'{size}x{size}','type':'image/png','purpose':'any'})
+    (site/'manifest.webmanifest').write_text(json.dumps({'id':'./','name':'Battle of Power','short_name':'Battle of Power','start_url':'./','scope':'./','display':'standalone','theme_color':'#11151e','background_color':'#0b0e16','icons':icons},separators=(',',':')))
+    files=['index.html','manifest.webmanifest','native/index.html','native/bop-manifest.json','native/bop-assets.js','native/bop-worker.js']
+    for f in sorted(native.rglob('*')):
+        if f.is_file() and 'asset-blobs' not in f.parts and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2'):
+            rel=f.relative_to(site).as_posix()
+            if rel not in files: files.append(rel)
+    for p in files:
+        if not (site/p).is_file(): raise ValueError('Missing shell file '+p)
+    release=hashlib.sha256(b''.join(hashlib.sha256((site/p).read_bytes()).digest() for p in files)).hexdigest()[:24]
+    sw='const RELEASE='+json.dumps(release)+';\nconst FILES='+json.dumps(files)+';\n'+'''const SCOPE=self.registration.scope;
+const PREFIX='bop-shell:'+new URL(SCOPE).pathname+':';
+const CACHE=PREFIX+RELEASE;
+const URLS=new Map(FILES.map(p=>[new URL(p,SCOPE).href,p]));
+self.addEventListener('install',event=>event.waitUntil((async()=>{const c=await caches.open(CACHE);await c.addAll(FILES.map(p=>new Request(new URL(p,SCOPE),{cache:'reload'})));})()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith(PREFIX)&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
+self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.origin!==location.origin||!u.href.startsWith(SCOPE))return;u.search='';u.hash='';if(u.href===SCOPE)u.href=new URL('index.html',SCOPE).href;if(u.href===new URL('native/',SCOPE).href)u.href=new URL('native/index.html',SCOPE).href;if(!URLS.has(u.href))return;event.respondWith((async()=>{const c=await caches.open(CACHE);return (await c.match(u.href))||fetch(r);})());});
+'''
+    (site/'sw.js').write_text(sw)
+    size=sum(f.stat().st_size for f in site.rglob('*') if f.is_file())
+    print(f'Pages release {release}: {len(files)} shell files, {size/1048576:.1f} MiB total')
+    if size>950*1024**2: raise ValueError('Site approaching GitHub Pages size limit. Move character blobs to an external asset host before adding more fighters.')
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package']); parser.add_argument('path',type=Path); args=parser.parse_args()
-    (prepare if args.action=='prepare' else package)(args.path)
+    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize']); parser.add_argument('path',type=Path); args=parser.parse_args()
+    {'prepare':prepare,'package':package,'finalize':finalize}[args.action](args.path)
