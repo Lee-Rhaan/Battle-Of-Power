@@ -1,4 +1,4 @@
-/* Battle of Power 1.5: shared launcher/game asset store and diagnostics. */
+/* Battle of Power 2.0: shared launcher/game asset store and diagnostics. */
 (()=>{'use strict';
 const base=new URL('./',document.currentScript.src), cacheName='battle-of-power-assets-v1:'+base.pathname;
 const active=new Map(), downloads=new Map(), persisted=new Set(), errors=[], samples=[];
@@ -62,17 +62,17 @@ async function scriptBundle(pack,priority=1){const key=pack.sha;if(scriptResiden
 async function scriptRead(m,e,path,priority){indexScripts(m);const id=e.path.toLowerCase().match(/^chars\/([^/]+)\//)?.[1];const hit=id&&scriptIndex.get(id+':'+e.sha);if(!hit||bypassCore.has(e.sha)||hit.member.bytes!==e.bytes)return null;try{if(!scriptResident.has(hit.pack.sha)&&!scriptInflight.has(hit.pack.sha)){const old=await stored(url(e),e.bytes,path);if(old)return old;}const b=await scriptBundle(hit.pack,priority);return b.slice(hit.member.offset,hit.member.offset+hit.member.bytes);}catch{return null;}}
 async function read(e,path,priority=1){if(e.bytes===0)return new Uint8Array();if(quiet.has(path))priority=0;const m=await manifest();if(e.path.toLowerCase().startsWith('chars/')&&e.bytes<=524288){const b=await scriptRead(m,e,path,priority);if(b)return b;}if(!bypassCore.has(e.sha)&&m.corepack&&e.path.toLowerCase().match(/^(data|font|external)\//)&&e.bytes<=65536){const b=await coreRead(e,path,priority);if(b)return b;}return shared(url(e),e.bytes,path,undefined,priority);}
 // Background transfer of only the fighter actually confirmed in the native selection screen.
-const selectedWork=new Set(),quiet=new Set();let prewarmTail=Promise.resolve();
+const selectedWork=new Set(),quiet=new Set(),recentSelections=new Map();let selectionSerial=0,prewarmTail=Promise.resolve();
 const PREPARE_BUDGET=Math.min(128*1024*1024,bufferBudget());
 async function selected(name){try{
  const m=await manifest(),path=String(name).replace(/\\/g,'/').toLowerCase().replace(/^\/?ikemen\//,'');
  const stage=(m.stageDeps||{})[path]||(m.stageDeps||{})['stages/'+path];
  const g=m.groups.find(g=>g.kind==='fighter'&&(path.startsWith('chars/'+g.id+'/')||path.includes('/chars/'+g.id+'/')||path.startsWith(g.id+'/')));
- if(!g&&!stage)return;const key=g?'fighter:'+g.id:'stage:'+path;if(selectedWork.has(key))return;selectedWork.add(key);
+ if(!g&&!stage)return;const key=g?'fighter:'+g.id:'stage:'+path;const ticket=++selectionSerial;recentSelections.delete(key);recentSelections.set(key,ticket);while(recentSelections.size>3)recentSelections.delete(recentSelections.keys().next().value);if(selectedWork.has(key))return;selectedWork.add(key);
  const names=new Set(g?g.paths:stage),list=m.entries.filter(e=>names.has(e.path)&&/\.(snd|sff)$/i.test(e.path)).sort((a,b)=>a.path.endsWith('.sff')===b.path.endsWith('.sff')?0:a.path.endsWith('.sff')?-1:1);
  // Serial, bounded background hydration. Engine opens share the same native VFS promise.
  // The fallback keeps transfers working if the new hydration hook is not yet present.
- prewarmTail=prewarmTail.catch(()=>{}).then(async()=>{try{for(const e of list){const p='/ikemen/'+e.path;quiet.add(p);try{
+ prewarmTail=prewarmTail.catch(()=>{}).then(async()=>{try{for(const e of list){if(!recentSelections.has(key)||document.hidden)break;const p='/ikemen/'+e.path;quiet.add(p);try{
    let prepared=false;if(typeof globalThis.__bopHydrateAsset==='function')prepared=await globalThis.__bopHydrateAsset(e.path,PREPARE_BUDGET);
    if(!prepared){const label='Next fighter: '+(g?.name||'Stage');try{const bytes=await read(e,label,0);rememberWarm(url(e),bytes);}finally{done(label);}}
  }finally{quiet.delete(p);}}}catch(e){console.warn('Battle prefetch deferred:',e.message);}finally{selectedWork.delete(key);}});
@@ -103,7 +103,7 @@ async function instantiate(imports){try{const module=await warmEngine();return {
 // Exact render-state suppression, scoped to the engine canvas/context.
 // Never reorder draws or cache mutable uniform values. Deletion and context loss
 // invalidate the relevant state. A browser that refuses wrapping uses native GL.
-const gpuStats={installed:false,skipped:0,forwarded:0,resets:0};
+const gpuStats={installed:false,skipped:0,forwarded:0,resets:0,textureCreates:0,textureDeletes:0};
 function installGpuStateCache(canvas){
  if(!canvas||new URLSearchParams(location.search).get('glcache')==='0')return;
  const get=canvas.getContext, seen=new WeakSet();if(typeof get!=='function')return;
@@ -120,11 +120,11 @@ function installGpuStateCache(canvas){
   let maxUnits=0;try{maxUnits=gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS)||0;}catch{}
   const targets=new Set([gl.TEXTURE_2D,gl.TEXTURE_CUBE_MAP,gl.TEXTURE_3D,gl.TEXTURE_2D_ARRAY].filter(Number.isFinite));
   const wrappers={
-   createTexture(){const v=pass('createTexture',[]);if(v&&typeof v==='object')textureTargets.set(v,0);return v;},
+   createTexture(){const v=pass('createTexture',[]);if(v&&typeof v==='object'){textureTargets.set(v,0);gpuStats.textureCreates++;}return v;},
    activeTexture(v){if(lost||!Number.isInteger(v)||v<gl.TEXTURE0||v>=gl.TEXTURE0+maxUnits){unit=null;return pass('activeTexture',[v]);}if(unit===v)return skip();const r=pass('activeTexture',[v]);unit=v;return r;},
    bindTexture(t,v){if(lost||unit===null||!targets.has(t)){bindings.clear();return pass('bindTexture',[t,v]);}const key=unit+':'+t;const known=v===null||typeof v==='object'&&v!==null&&textureTargets.has(v)&&(textureTargets.get(v)===0||textureTargets.get(v)===t);if(known&&bindings.has(key)&&bindings.get(key)===v)return skip();const r=pass('bindTexture',[t,v]);if(known){bindings.set(key,v);if(v!==null)textureTargets.set(v,t);}else bindings.delete(key);return r;},
    useProgram(v){if(!lost&&programKnown&&program===v)return skip();const r=pass('useProgram',[v]);programKnown=!lost&&v===null;if(!lost&&v&&typeof v==='object'){try{if(!linkedPrograms.has(v)&&gl.isProgram(v)&&gl.getProgramParameter(v,gl.LINK_STATUS))linkedPrograms.add(v);programKnown=linkedPrograms.has(v);}catch{programKnown=false;}}program=v;return r;},
-   deleteTexture(v){if(v&&typeof v==='object')textureTargets.delete(v);for(const [k,t] of bindings)if(t===v)bindings.delete(k);return pass('deleteTexture',[v]);},
+   deleteTexture(v){if(v&&typeof v==='object'&&textureTargets.has(v)){textureTargets.delete(v);gpuStats.textureDeletes++;}for(const [k,t] of bindings)if(t===v)bindings.delete(k);return pass('deleteTexture',[v]);},
    deleteProgram(v){if(v&&typeof v==='object')linkedPrograms.delete(v);programKnown=false;program=null;return pass('deleteProgram',[v]);},
    linkProgram(v){if(v&&typeof v==='object')linkedPrograms.delete(v);programKnown=false;return pass('linkProgram',[v]);}
   };
@@ -138,11 +138,12 @@ function installGpuStateCache(canvas){
 function bufferBudget(){const n=Number(navigator.deviceMemory);return (n>0&&n<=4?96:160)*1024*1024;}
 
 function ready(instance){started=true;wasmMemory=instance?.exports?.mem||instance?.exports?.memory||null;}
-function diagnostics(){return {release:'1.5',started,gpuState:{...gpuStats},bufferBudget:bufferBudget(),counters:{...counters},frameStats,nativeLoads:[...nativeLoads.keys()],canvas:document.getElementById('ikemen-canvas')?{width:document.getElementById('ikemen-canvas').width,height:document.getElementById('ikemen-canvas').height}:null,engineFps:Number.isFinite(globalThis.__ikemenFPS)?Math.round(globalThis.__ikemenFPS):null,wasmAllocatedBytes:wasmMemory?.buffer?.byteLength||null,fs:globalThis.__fsLazyStats||null,vfs:globalThis.__bopVfsStats?.()||null,cacheWarning,lastError,errors:[...errors],active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-60),userAgent:navigator.userAgent};}
+function diagnostics(){return {release:'2.0',started,gpuState:{...gpuStats},bufferBudget:bufferBudget(),counters:{...counters},frameStats,nativeLoads:[...nativeLoads.keys()],canvas:document.getElementById('ikemen-canvas')?{width:document.getElementById('ikemen-canvas').width,height:document.getElementById('ikemen-canvas').height}:null,engineFps:Number.isFinite(globalThis.__ikemenFPS)?Math.round(globalThis.__ikemenFPS):null,wasmAllocatedBytes:wasmMemory?.buffer?.byteLength||null,fs:globalThis.__fsLazyStats||null,vfs:globalThis.__bopVfsStats?.()||null,cacheWarning,lastError,errors:[...errors],active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-60),userAgent:navigator.userAgent};}
 window.addEventListener('pointerdown',()=>{navigator.storage?.persist?.().catch(()=>{});},{once:true});
 window.BOPAssets={manifest,read,decode,canReuse:e=>persisted.has(url(e)),engine,warmEngine,instantiate,selected,nativePhase,phase,done,report,evict,ready,diagnostics,active,mib,bufferBudget,installGpuStateCache};
 window.addEventListener('error',e=>{if(e.message)report('Browser',e.message);});window.addEventListener('unhandledrejection',e=>report('Runtime',e.reason));
 if(document.documentElement.dataset.bopLauncher!==undefined)return;
+document.addEventListener('visibilitychange',()=>{if(document.hidden){warm.clear();warmBytes=0;clearTimeout(warmTimer);scriptResident.clear();globalThis.__bopTrimVfs?.();}});
 let savedRender=bufferBudget()<128*1024*1024?'low':'balanced';try{savedRender=localStorage.getItem('bop-render')||savedRender;}catch{}const renderPreset=new URLSearchParams(location.search).get('render')||savedRender;const targetCanvas=document.getElementById('ikemen-canvas');installGpuStateCache(targetCanvas);if(targetCanvas&&renderPreset==='low'){targetCanvas.width=854;targetCanvas.height=480;}else if(targetCanvas&&renderPreset==='balanced'){targetCanvas.width=960;targetCanvas.height=540;}
 // Measure browser animation callback timing, not game simulation FPS.
 let prev=0,windowStart=performance.now();function frame(t){if(document.hidden){prev=0;samples.length=0;windowStart=t;}else if(prev){samples.push(t-prev);if(t-windowStart>=2000){const a=samples.slice().sort((x,y)=>x-y),sum=a.reduce((s,v)=>s+v,0);frameStats={browserCallbacksPerSecond:Math.round(1000*a.length/sum),p95Ms:+(a[Math.floor((a.length-1)*.95)]||0).toFixed(1),over50ms:a.filter(v=>v>50).length};samples.length=0;windowStart=t;}}prev=t;requestAnimationFrame(frame);}if(new URLSearchParams(location.search).get('dev')==='1')requestAnimationFrame(frame);
@@ -155,7 +156,7 @@ btn('Close',()=>panel.hidden=true);const link=el('a','Restart game');link.href='
 // Display actual work, including cache reads, decompression and native sprite parsing.
 // No full-screen blocking overlay and no artificial loading delay.
 let lastLoadText='';setInterval(()=>{
- toggle.hidden=!started;toggle.textContent=lastError&&isDev?'⚙ !':'⚙';
+ if(document.hidden)return;toggle.hidden=!started;const label=lastError&&isDev?'⚙ !':'⚙';if(toggle.textContent!==label)toggle.textContent=label;
  const now=performance.now(),native=[...nativeLoads],visible=[...active].filter(([p,a])=>now-a.since>200&&!quiet.has(p)&&!p.startsWith('Next fighter:')&&(/(^|\/)(chars|stages)\//i.test(p)||p==='Fighting engine'));
  loading.hidden=!started||!panel.hidden||(!visible.length&&!native.length);
  if(!loading.hidden){const a=visible[0]?.[1];const text=a?(a.source==='network'?'Loading battle resources':a.text||'Preparing saved resources'):'Preparing sprites and textures';if(text!==lastLoadText){head.textContent='ENTER THE ARENA';detail.textContent=text;lastLoadText=text;}
