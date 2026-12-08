@@ -412,9 +412,9 @@ def package(web):
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
     (blobs/(engine['gzipSha']+'.bin')).write_bytes(gz)
     (web/'ikemen.wasm.gz').unlink(missing_ok=True)
-    manifest={'version':2,'release':'2.5','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
+    manifest={'version':2,'release':'2.7','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
-    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.5','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
+    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.7','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
     (web/'content.zip').unlink(); wasm.unlink()
@@ -509,7 +509,7 @@ def menu_pack(data):
             start=(to if flags&1 else lo)+off
             sprites.append((g,n,link,start,start+size,size))
     else:raise ValueError('SFF version')
-    wanted={i for i,(g,n,*_) in enumerate(sprites) if g==9000 or (g==0 and n==0)}
+    wanted={i for i,(g,n,*_) in enumerate(sprites) if (g==9000 and n in (0,1,2,1010)) or (g==0 and n==0)}
     wanted.add(0)
     # Preserve linked source images as well.
     for i in list(wanted):
@@ -723,7 +723,7 @@ def title_art(motif,art):
             sec,n=re.subn(pat,k+b' = '+v,sec)
             if not n:sec+=b'\n'+k+b' = '+v+b'\n'
         return text[:m.end()]+sec+text[end:]
-    text=section_edit(text,b'Title Info',{b'menu.pos':b'72,337',b'menu.item.font':b'7,0,1,201,205,216',b'menu.item.active.font':b'7,0,1,255,211,139',b'menu.item.scale':b'1.05,1.05',b'menu.item.active.scale':b'1.05,1.05',b'menu.item.spacing':b'0,52',b'menu.window.visibleitems':b'5',b'menu.boxcursor.visible':b'0',b'footer.title.font':b'-1,0,0',b'footer.info.font':b'-1,0,0',b'footer.version.font':b'-1,0,0'})
+    text=section_edit(text,b'Title Info',{b'menu.pos':b'72,322',b'menu.item.font':b'7,0,1,201,205,216',b'menu.item.active.font':b'7,0,1,255,221,145',b'menu.item.scale':b'1.05,1.05',b'menu.item.active.scale':b'1.05,1.05',b'menu.item.spacing':b'0,58',b'menu.window.visibleitems':b'5',b'menu.boxcursor.visible':b'0',b'footer.title.font':b'-1,0,0',b'footer.info.font':b'-1,0,0',b'footer.version.font':b'-1,0,0'})
     sff.write_bytes(updated);motif.write_bytes(text)
     print('Native crossover title background installed; original screenpack sprites preserved')
     return True
@@ -1079,7 +1079,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);patch_cup(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);patch_cup(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -1102,7 +1102,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'release':'2.5'},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'v27':v27_report,'release':'2.7'},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -1599,7 +1599,7 @@ def selection_background(layout):
 
 
 def redesign_select(motif,roster):
-    layout=selection_layout(roster)
+    layout=bop27_layout(roster)
     layout['random']=bool(re.search(r'(?im)^\s*randomselect\s*(?:;[^\n]*)?$',roster.read_text(encoding='latin-1')))
     text=motif.read_bytes()
     info=re.search(rb'(?im)^\[Info\][^\r\n]*',text)
@@ -1615,15 +1615,15 @@ def redesign_select(motif,roster):
     # individual secondary portrait 3D transforms, including loading/random.
     sec=re.sub(rb'(?im)^[ \t]*cell\.[^=\r\n]*-[^=\r\n]*\.[^=\r\n]+=[^\r\n]*(?:\r?\n|$)',b'',sec)
     sec=re.sub(rb'(?im)^[ \t]*p[1-4]\.(?:face2|teammenu)\.[^=\r\n]*?(?:projection|xangle|yangle|focallength)[ \t]*=[^\r\n]*(?:\r?\n|$)',b'',sec)
-    cell=layout['cell'];scale=f'{cell/96:.5f},{cell/96:.5f}'
-    vals={'rows':str(layout['rows']),'columns':str(layout['cols']),'wrapping':'1','pos':f"{layout['x']},{layout['y']}",'showemptyboxes':'0','moveoveremptyboxes':'0','cell.size':f'{cell},{cell}','cell.spacing':f"{layout['gap']},{layout['gap']}",'cell.bg.scale':scale,'cell.random.scale':scale,'portrait.scale':scale,'portrait.loading.scale':scale,'cell.slot.scale':scale,'title.offset':'640,56','title.font':'7,0,0,234,237,244','title.scale':'1.0,1.0','title.freebattle.text':'FIGHT','title.watch.text':'SPECTATE','title.training.text':'TRAINING','stage.pos':'640,699','stage.font':'7,0,0,221,227,237','stage.active.font':'7,0,0,240,204,139','stage.active2.font':'7,0,0,240,204,139','stage.done.font':'7,0,0,221,227,237','paletteselect':'0'}
+    cell=layout['cellw'];cellh=layout['cellh'];scale=f'{cell/96:.5f},{cellh/96:.5f}'
+    vals={'rows':str(layout['rows']),'columns':str(layout['cols']),'wrapping':'1','pos':f"{layout['x']},{layout['y']}",'showemptyboxes':'0','moveoveremptyboxes':'0','cell.size':f'{cell},{cellh}','cell.spacing':f"{layout['gap']},{layout['gap']}",'cell.bg.scale':'0.001,0.001','cell.random.scale':'0.001,0.001','portrait.scale':'0.001,0.001','portrait.loading.scale':'0.001,0.001','cell.slot.scale':'0.001,0.001','title.offset':'640,77','title.font':'7,0,0,234,237,244','title.scale':'0.65,0.65','title.freebattle.text':'FIGHT','title.watch.text':'SPECTATE','title.training.text':'TRAINING','stage.pos':'640,699','stage.font':'7,0,0,221,227,237','stage.active.font':'7,0,0,240,204,139','stage.active2.font':'7,0,0,240,204,139','stage.done.font':'7,0,0,221,227,237','paletteselect':'0'}
     for n in range(1,5):
         p=f'p{n}.'
         vals.update({p+'cursor.startcell':f'0,{0 if n%2 else min(layout["cols"]-1,layout["slots"]-1)}',p+'cursor.active.scale':scale,p+'cursor.done.scale':scale,p+'cursor.tween.factor':'1,1'})
     for n in (1,2):
         p=f'p{n}.';left=n==1;anchor=1 if left else -1
-        window='12,150,354,574' if left else '926,150,1268,574'
-        vals.update({p+'face.offset':f'{182 if left else 1098},562',p+'face.scale':'1.2,1.2',p+'face.window':window,p+'face2.offset':f'{26 if left else 1254},154',p+'face2.scale':'0.58,0.58',p+'face2.window':window,p+'face2.projection':'orthographic',p+'face2.yangle':'0',p+'face2.random.scale':'2,2',p+'face2.random.offset':f'{26 if left else 1254},154',p+'face2.random.window':window,p+'face2.loading.offset':f'{26 if left else 1254},154',p+'face2.loading.window':window,p+'face.random.offset':f'{182 if left else 1098},350',p+'face.loading.offset':f'{182 if left else 1098},350',p+'name.offset':f'{24 if left else 1256},615',p+'name.font':f'7,0,{anchor},235,239,246',p+'name.scale':'0.9,0.9'})
+        window='10,138,255,609' if left else '1025,138,1270,609'
+        vals.update({p+'face.offset':f'{133 if left else 1147},562',p+'face.scale':'0.85,0.85',p+'face.window':window,p+'face2.offset':f'{26 if left else 1254},154',p+'face2.scale':'0.58,0.58',p+'face2.window':window,p+'face2.projection':'orthographic',p+'face2.yangle':'0',p+'face2.random.scale':'2,2',p+'face2.random.offset':f'{26 if left else 1254},154',p+'face2.random.window':window,p+'face2.loading.offset':f'{26 if left else 1254},154',p+'face2.loading.window':window,p+'face.random.offset':f'{133 if left else 1147},350',p+'face.loading.offset':f'{133 if left else 1147},350',p+'name.offset':f'{24 if left else 1256},615',p+'name.font':f'7,0,{anchor},235,239,246',p+'name.scale':'0.70,0.70'})
     # Native selection remains in charge of all input, teams and stage choices.
     for key,value in vals.items():
         k=key.encode();v=value.encode();rx=rb'(?im)^[ \t]*'+re.escape(k)+rb'[ \t]*=[^\r\n]*'
@@ -1637,10 +1637,10 @@ def redesign_select(motif,roster):
     end=next((bg.end()+m.start() for m in headers if not m.group(1).lower().startswith(b'selectbg ')),len(text))
     new=b'[SelectBGdef]\nbgclearcolor = 8,12,20\n\n[SelectBG Battle of Power]\ntype = normal\nspriteno = 29999,2\nlayerno = 0\nstart = -640,0\nmask = 0\n\n'
     text=text[:bg.start()]+new+text[end:]
-    sff=motif.parent/'system.sff';png=selection_background(layout)
+    sff=motif.parent/'system.sff';png=bop27_select_art(layout)
     updated=append_title_sprite(sff.read_bytes(),png,sprite_number=2)
     sff.write_bytes(updated);motif.write_bytes(text)
-    print('V2.4 native select layout:',layout,flush=True)
+    print('V2.7 native select layout:',layout,flush=True)
     return layout
 
 
@@ -1873,6 +1873,250 @@ value = '''+str(retreat)+'\nctrl = 0\n\n'
         report.setdefault('defense',[]).append(key)
     print('V2.5 fairness:',json.dumps(report),flush=True)
     return report
+
+# V2.7: installed-copy tuning. Original package files and full combat assets are not modified.
+BOP27_NAMES={'luffy':'LUFFY','zoro':'ZORO · DR','zoro_d':'ZORO · V2','sanji':'SANJI','mihawk':'MIHAWK','whitebeard':'WHITEBEARD','kaido':'KAIDO','rayleigh':'RAYLEIGH','law':'LAW','kakashi':'KAKASHI','pain':'PAIN','guy':'MIGHT GUY','obito':'OBITO','itachi':'ITACHI','minato':'MINATO','madara':'MADARA','naruto':'NARUTO','sasuke':'SASUKE','randomselect':'RANDOM'}
+BOP27_ONEPIECE={'luffy','zoro','zoro_d','sanji','mihawk','whitebeard','kaido','rayleigh','law'}
+
+def bop27_def(directory):
+    p=directory/(directory.name+'.def')
+    if not p.is_file():return None
+    out={};sec=''
+    for line in p.read_text(encoding='latin1').splitlines():
+        line=line.split(';',1)[0].strip()
+        if line.startswith('['):sec=line.strip('[]').lower();continue
+        if sec=='files' and '=' in line:
+            k,v=line.split('=',1);out[k.strip().lower()]=v.strip().strip('"').replace('\\','/')
+    return out
+
+def bop27_path(directory,ref):
+    path=directory
+    for part in PurePosixPath(ref).parts:
+        if part in ('..','/'):raise ValueError('Invalid fighter file ref')
+        exact=path/part
+        if exact.exists():path=exact;continue
+        path=next(p for p in path.iterdir() if p.name.casefold()==part.casefold())
+    return path
+
+def bop27_data(path,changes):
+    raw=path.read_bytes().decode('latin1');m=re.search(r'(?im)^\s*\[data\][^\r\n]*',raw)
+    if not m:raise ValueError('Missing fighter data '+str(path))
+    n=re.search(r'(?m)^\s*\[',raw[m.end():]);end=m.end()+n.start() if n else len(raw)
+    sec=raw[m.end():end];report={}
+    for field,fn in changes.items():
+        rx=re.compile(r'(?im)^([ \t]*'+re.escape(field)+r'[ \t]*=[ \t]*)(\d+)(?=[ \t]*(?:;|\r?$))')
+        hit=rx.search(sec)
+        if not hit:raise ValueError('No numeric '+field+' in '+str(path))
+        old=int(hit[2]);new=fn(old) if callable(fn) else fn
+        sec=rx.sub(lambda m:m[1]+str(new),sec,count=1);report[field]=[old,new]
+    path.write_bytes((raw[:m.end()]+sec+raw[end:]).encode('latin1'));return report
+
+def apply_bop27(upstream):
+    chars=upstream/'content/chars';report={}
+    for directory in sorted(chars.iterdir()):
+        key=directory.name;refs=bop27_def(directory) if directory.is_dir() else None
+        if key=='training' or not refs or not refs.get('cns'):continue
+        changes={'life':lambda old:(old*3+1)//2}
+        if key=='sanji':changes.update(attack=92,airjuggle=8)
+        if key=='guy':changes.update(attack=82,defence=100,airjuggle=9)
+        if key=='madara':changes.update(airjuggle=10)
+        r={'stats':bop27_data(bop27_path(directory,refs['cns']),changes),'guard':0,'guardRelease':0,'attackCap':0,'power':0,'bossFlags':0,'pressure':0,'aiCommit':0,'regen':0,'punish':0}
+        scripts=_bop25_scripts(directory)
+        for p in scripts:
+            def change(n,kind,h,b):
+                if kind!='state':
+                    # Ordinary aerial attacks need to consume a finite juggle budget.
+                    if key in ('guy','sanji','madara') and kind=='statedef' and _bop25_normal(n) and _bop25_field(b,'movetype').upper()=='A' and _bop25_field(b,'juggle') in ('','0','1'):
+                        b=_bop25_set(b,'juggle','3');r['pressure']+=1
+                    return b
+                t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');flags=[_bop25_field(b,f).lower() for f in ('flag','flag2','flag3')];neg=n is not None and n<0
+                # Upgrade existing injected defensive controller, not duplicate it.
+                if 'bop25 tactical guard' in h.lower() or 'bop26 tactical guard' in h.lower():
+                    b=b.replace('GameTime % 7 = 0','GameTime % 5 = 0').replace('Random < 65 + AILevel * 25','Random < 110 + AILevel * 40').replace('InGuardDist && P2MoveType = A','InGuardDist && (P2MoveType = A || (enemynear, NumProj) > 0)')
+                    # Guard low attacks by crouching when already crouched; preserve native guard state.
+                    b=_bop25_set(b,'value','ifelse(StateType = C,131,130)');r['guard']+=1
+                if t=='changestate' and n in (130,131,132) and v=='140':
+                    rx=re.compile(r'(?im)^([ \t]*trigger1[ \t]*=[ \t]*)(command[ \t]*!=[ \t]*"holdback")([ \t]*)(?=;|\r?$)')
+                    if rx.search(b) and re.search(r'(?im)^\s*trigger2\s*=\s*!inguarddist',b):
+                        b=rx.sub(lambda m:m[1]+'AILevel = 0 && '+m[2]+m[3],b,count=1);r['guardRelease']+=1
+                # Existing AI-only neutral normal attacks: prefer a safe punish window,
+                # never force a state or alter human controls or special combos.
+                if key not in ('sanji','guy','madara') and neg and t in ('changestate','selfstate') and v.isdigit() and 200<=int(v)<500 and re.search(r'(?im)^\s*triggerall\s*=.*\bctrl\b',b) and re.search(r'(?im)^\s*triggerall\s*=.*\bailevel\b',b):
+                    rx=re.compile(r'(?im)^([ \t]*trigger\w*[ \t]*=[ \t]*random[ \t]*<[ \t]*)(\(ailevel[ \t]*\*[ \t]*\d+\)(?:[ \t]*/[ \t]*[1-9]\d*)?)([ \t]*)(?=;|\r?$)')
+                    hit=rx.search(b)
+                    if hit:
+                        b=rx.sub(lambda m:m[1]+'ifelse(P2MoveType = I && !(enemynear,Ctrl) && ('+m[2]+') < 850,('+m[2]+') + 100,('+m[2]+'))'+m[3],b,count=1);r['punish']+=1
+                if key not in ('sanji','guy','madara'):return b
+                if t=='hitdef':
+                    d=_bop25_field(b,'damage');m=re.fullmatch(r'(\d+)\s*(?:,\s*(\d+))?',d)
+                    if m:
+                        base=int(m[1]);guard=int(m[2]) if m[2] else None
+                        cap=75 if _bop25_normal(n) else {'sanji':165,'guy':170,'madara':165}[key]
+                        scaled= min(cap, round(base*({'sanji':.84,'guy':.78,'madara':.78}[key]))) if base>0 else 0
+                        chip=min(guard,12) if guard is not None else None
+                        if scaled!=base or chip!=guard:
+                            b=_bop25_set(b,'damage',str(scaled)+(','+str(chip) if chip is not None else ''));r['attackCap']+=1
+                    if not _bop25_field(b,'p2stateno') and not _bop25_field(b,'p1stateno') and (_bop25_normal(n) or key=='sanji' and n is not None and 1000<=n<3000):
+                        if _bop25_field(b,'fall.recover')=='0':
+                            b=_bop25_set(b,'fall.recover','1');b=_bop25_set(b,'fall.recovertime','14');r['pressure']+=1
+                        if key=='sanji':b=_bop25_gate(b,'cond(IsHelper, !(root,AILevel) || (root,var(56)) = 0, !AILevel || var(56) = 0)')
+                    power=_bop25_field(b,'getpower');m=re.fullmatch(r'(\d+)\s*(?:,\s*(\d+))?',power)
+                    if m and int(m[1])>100:b=_bop25_set(b,'getpower','100,20');r['power']+=1
+                if t=='attackmulset':
+                    # Clamp transformation damage multipliers instead of removing the forms.
+                    if v and not re.fullmatch(r'0(?:\.0+)?',v):
+                        b=_bop25_set(b,'value','ifelse(('+v+') > 1.15,1.15,('+v+'))');r['attackCap']+=1
+                if key=='guy' and neg and p.name=='IA.cns':
+                    # Remove unconditional no-KO, no-juggle and unblockable flags. Keep animations and scripted supers.
+                    if t=='assertspecial' and set(flags)&{'noko','nojugglecheck','unguardable','nostandguard','nocrouchguard','noairguard'}:
+                        b=_bop25_set(b,'type','Null');r['bossFlags']+=1
+                    if t=='nothitby' and re.search(r'(?im)^\s*trigger2\s*=\s*p2movetype\s*=\s*H',b):
+                        b=re.sub(r'(?im)^([ \t]*trigger2[ \t]*=)[^\r\n]*',r'\1 0',b);r['bossFlags']+=1
+                    if t=='lifeset' and v=='1':b=_bop25_set(b,'type','Null');r['bossFlags']+=1
+                    if t=='powerset' and v.lower()=='powermax':b=_bop25_set(b,'value','0');r['power']+=1
+                    if t=='poweradd' and v=='100':b=_bop25_set(b,'value','25');r['power']+=1
+                    if t=='poweradd' and v=='3':b=_bop25_gate(b,'GameTime % 6 = 0');r['power']+=1
+                    # The custom rush opener teleports directly to the enemy. Require a viable opening.
+                    if t=='selfstate' and '15800 *' in v:
+                        b=_bop25_gate(b,'P2MoveType != H && P2StateType != L && P2BodyDist X < 105 && GameTime % 7 = 0');r['aiCommit']+=1
+                    if t=='selfstate' and 'var(43)' in v:
+                        b=re.sub(r'(?im)^([ \t]*trigger2[ \t]*=[ \t]*)(ctrl \|\| stateno = 60 \|\| stateno = 21 \|\| stateno = 49)[^\r\n]*',lambda m:m[1]+'('+m[2]+') && P2StateType != L && P2MoveType != H && GameTime % 4 = 0',b);r['aiCommit']+=1
+                    if t=='targetstate' and '70000' in v:
+                        # Preserve custom hit reactions for actual cinematic moves only.
+                        b=_bop25_gate(b,'StateNo >= 3000 && StateNo != [15000,15999]');r['pressure']+=1
+                if key=='guy' and t=='targetlifeadd' and 'target,lifemax' in v.replace(' ','').lower():
+                    b=_bop25_set(b,'value','-floor((target,lifemax) * 0.16)');r['attackCap']+=1
+                if key=='guy' and t=='targetlifeadd' and '-var(4)' in v:
+                    b=_bop25_set(b,'value','-ifelse(var(4)>140,140,var(4)) + 0 * (var(4):= 0)');r['attackCap']+=1
+                if key=='madara' and neg and p.name=='IA.cns' and 'var(20) = 1' in b:
+                    if t=='nothitby':b=_bop25_set(b,'type','Null');r['bossFlags']+=1
+                    if t=='lifeadd' and v=='1':b=_bop25_gate(b,'GameTime % 90 = 0');r['regen']+=1
+                    if t=='poweradd' and v=='5':b=_bop25_gate(b,'GameTime % 8 = 0');r['power']+=1
+                if key=='sanji':
+                    if 'BOP25 disengage' in h:
+                        b=b.replace('var(55) >= 105','var(55) >= 65').replace('>= 12','>= 7');b=_bop25_set(b,'value','70');r['pressure']+=1
+                    if t=='poweradd' and neg and v=='150':b=_bop25_set(b,'value','45');r['power']+=1
+                    if t in ('changestate','selfstate') and neg and _bop25_attack_dest(v) and 'ailevel' in b.lower():
+                        b=_bop25_gate(b,'!AILevel || (var(56) = 0 && P2StateType != L && GameTime % 5 = 0)');r['aiCommit']+=1
+                    if t in ('hitdef','projectile') and n is not None and 1000<=n<3000 and not _bop25_field(b,'p2stateno'):
+                        b=_bop25_gate(b,'cond(IsHelper, !(root,AILevel) || (root,var(56)) = 0, !AILevel || var(56) = 0)');r['pressure']+=1
+                return b
+            _bop25_modify(p,change)
+        report[key]=r
+    print('V2.7 tuning:',json.dumps(report),flush=True);return report
+
+# Native roster cards are baked into the menu-only background: no new character SFF
+# files, no combat hash changes and no external artwork requests at runtime.
+def bop27_roster(roster):
+    result=[];section=''
+    for line in roster.read_text(encoding='latin1').splitlines():
+        line=line.split(';',1)[0].strip()
+        if not line:continue
+        if line.startswith('['):section=line.lower();continue
+        if section!='[characters]' or re.search(r'(?i)(?:^|,)\s*exclude\s*=\s*1(?:\s*,|\s*$)',line):continue
+        ref=line.split(',',1)[0].strip().replace('\\','/').removeprefix('chars/');key=ref.split('/')[0].lower();result.append(key)
+    return result
+
+def bop27_portrait(data):
+    from PIL import Image,ImageFile
+    if data[:12]!=b'ElecbyteSpr\0':raise ValueError('bad portrait archive')
+    if data[15]==1:
+        count,off=struct.unpack_from('<II',data,20)
+        for i in range(count):
+            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,off)
+            if g==9000 and n==1 and size:
+                oldflag=ImageFile.LOAD_TRUNCATED_IMAGES
+                try:
+                    ImageFile.LOAD_TRUNCATED_IMAGES=True
+                    with Image.open(io.BytesIO(data[off+32:nxt or off+32+size])) as im:
+                        im.load();out=im.convert('RGBA')
+                        if im.mode=='P':out.putalpha(im.point([0]+[255]*255,'L'))
+                        return out
+                finally:ImageFile.LOAD_TRUNCATED_IMAGES=oldflag
+            off=nxt
+            if not off:break
+    elif data[15]==2:
+        so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
+        for i in range(count):
+            g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,so+28*i)
+            if g!=9000 or n not in (1,1010) or not size:continue
+            start=(to if flags&1 else lo)+off;raw=data[start:start+size]
+            if fmt in (10,11,12):
+                with Image.open(io.BytesIO(raw[4:])) as im:
+                    im.load()
+                    if im.mode!='P':return im.convert('RGBA')
+                    indices=im.tobytes()
+            elif fmt==20:indices=zlib.decompress(raw[4:])
+            elif fmt==0:indices=raw
+            elif fmt==2:
+                indices=bytearray();pos=4
+                while pos<len(raw):
+                    a=raw[pos];pos+=1
+                    if a&0xc0==0x40:
+                        if pos>=len(raw):raise ValueError('RLE portrait truncated')
+                        indices.extend([raw[pos]]*(a&0x3f));pos+=1
+                    else:indices.append(a)
+            else:raise ValueError('Unsupported portrait format '+str(fmt))
+            if len(indices)!=w*h:raise ValueError('portrait dimension mismatch')
+            for _ in range(12):
+                if pal>=pc:raise ValueError('invalid palette')
+                _,_,colors,link,off,size=struct.unpack_from('<4HII',data,po+pal*16)
+                if size:break
+                pal=link
+            else:raise ValueError('palette link cycle')
+            colors=data[lo+off:lo+off+size];rgb=[]
+            for j in range(256):rgb.extend(colors[j*4:j*4+3] if j*4+3<=len(colors) else b'\0\0\0')
+            im=Image.frombytes('P',(w,h),bytes(indices));im.putpalette(rgb);im.info['transparency']=0;return im.convert('RGBA')
+    raise ValueError('Large portrait missing')
+
+def bop27_layout(roster):
+    keys=bop27_roster(roster);slots=len(keys)
+    if slots<1:raise ValueError('No roster')
+    cols=5 if slots<=25 else 8 if slots<=64 else 10;rows=math.ceil(slots/cols);gap=9 if slots<=25 else 5
+    cellw=min(136,(730-(cols-1)*gap)//cols);cellh=min(130,(475-(rows-1)*gap)//rows)
+    if min(cellw,cellh)<22:raise ValueError('Roster requires paging')
+    width=cols*cellw+(cols-1)*gap;height=rows*cellh+(rows-1)*gap
+    return dict(keys=keys,slots=slots,cols=cols,rows=rows,cell=cellw,cellw=cellw,cellh=cellh,gap=gap,x=(1280-width)//2,y=123+(475-height)//2,width=width,height=height,roster=roster)
+
+def bop27_select_art(layout):
+    from PIL import Image,ImageDraw,ImageFont,ImageOps,ImageEnhance,ImageFilter
+    im=Image.new('RGB',(1280,720),(9,13,23));d=ImageDraw.Draw(im)
+    for y in range(720):
+        t=y/720;d.line((0,y,1279,y),fill=(int(8+14*t),int(14+10*t),int(25+15*t)))
+    # Modern graphic panels, angular silhouettes, cool/warm player accents.
+    d.polygon([(0,87),(265,87),(239,606),(0,606)],fill=(16,32,49),outline=(44,111,157),width=2)
+    d.polygon([(1015,87),(1280,87),(1280,606),(1041,606)],fill=(44,22,32),outline=(151,61,77),width=2)
+    d.rectangle((0,0,1280,83),fill=(5,10,17));d.line((0,83,1280,83),fill=(225,184,114),width=2)
+    d.rectangle((0,621,1280,719),fill=(5,10,17));d.line((0,621,1280,621),fill=(63,76,97),width=1)
+    def f(s,b=True):return ImageFont.truetype('DejaVuSans-Bold.ttf' if b else 'DejaVuSans.ttf',s)
+    d.text((30,20),'BATTLE OF POWER',font=f(28),fill=(240,205,146));d.text((1250,25),'CHOOSE YOUR FIGHTER',font=f(22),fill=(224,231,242),anchor='ra')
+    d.text((25,100),'PLAYER 01',font=f(20),fill=(113,211,255));d.text((1255,100),'PLAYER 02',font=f(20),fill=(255,136,148),anchor='ra')
+    d.text((640,102),'SELECT ROSTER  /  '+str(layout['slots']-('randomselect' in layout['keys']))+' FIGHTERS',font=f(15),fill=(157,175,201),anchor='mm')
+    chars=layout['roster'].parent.parent/'chars';w=layout['cellw'];h=layout['cellh'];loaded=[]
+    for i,key in enumerate(layout['keys']):
+        x=layout['x']+(i%layout['cols'])*(w+layout['gap']);y=layout['y']+(i//layout['cols'])*(h+layout['gap']);name=BOP27_NAMES.get(key,key.replace('_',' ').upper());accent=(87,185,247) if key in BOP27_ONEPIECE else (249,153,88) if key!='randomselect' else (222,193,123)
+        d.rounded_rectangle((x,y,x+w-1,y+h-1),radius=6,fill=(23,34,52),outline=accent,width=2)
+        labelh=24 if h>=90 else max(12,h//4);iw=w-6;ih=h-labelh-5
+        try:
+            if key=='randomselect':raise ValueError('Random slot')
+            directory=chars/key;refs=bop27_def(directory);art=bop27_portrait(bop27_path(directory,refs['sprite']).read_bytes())
+            if key=='kaido':
+                menu=Path(__file__).resolve().parents[1]/'menu-background.png'
+                if not menu.is_file():menu=Path(__file__).with_name('menu-background.png')
+                if menu.is_file():
+                    with Image.open(menu) as original:art=original.crop((560,0,742,160)).convert('RGBA')
+            # Crop the high-resolution native face instead of magnifying 25px thumbnails.
+            art=ImageOps.fit(art,(iw,ih),method=Image.Resampling.LANCZOS,centering=(.5,.32));base=Image.new('RGBA',art.size,(29,43,65,255));base.alpha_composite(art);im.paste(base.convert('RGB'),(x+3,y+3));loaded.append(key)
+        except (ValueError,OSError,KeyError,StopIteration,struct.error,zlib.error,TypeError) as e:
+            if key!='randomselect':print('V2.7 portrait fallback',key,str(e))
+            d.text((x+w//2,y+ih//2),'?' if key=='randomselect' else name[:2],font=f(max(12,min(36,ih//2))),fill=accent,anchor='mm')
+        d.rectangle((x+2,y+h-labelh-1,x+w-3,y+h-3),fill=(7,12,22));size=min(17,max(9,labelh-6))
+        while size>8 and d.textlength(name,font=f(size))>w-8:size-=1
+        d.text((x+w//2,y+h-labelh//2-2),name,font=f(size),fill=(244,247,252),anchor='mm');d.line((x+3,y+2,x+w-4,y+2),fill=accent,width=2)
+    d.text((640,646),'D-PAD  MOVE    /    A  CONFIRM    /    ESC  BACK',font=f(17),fill=(197,209,226),anchor='mm')
+    d.text((640,677),'ONE PIECE  •  NARUTO',font=f(13),fill=(133,153,181),anchor='mm')
+    print('V2.7 portrait cards:',len(loaded),'/',layout['slots']-('randomselect' in layout['keys']),flush=True)
+    buf=io.BytesIO();im.save(buf,format='PNG',optimize=True);return buf.getvalue()
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke','selftest']); parser.add_argument('path',type=Path); args=parser.parse_args()
