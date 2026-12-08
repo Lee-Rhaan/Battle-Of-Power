@@ -1,0 +1,100 @@
+name: Combat source audit (no deployment)
+on:
+  workflow_dispatch:
+    inputs:
+      include_patched:
+        description: Include scripts after the current game optimizer runs
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Nawaf-AlHussain/FightingGameEngine-Fiiight
+          ref: main
+          path: _fiiight
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up read-only source collector
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p _combat_audit/project
+          git rev-parse HEAD > _combat_audit/project/repository-commit.txt
+          git -C _fiiight rev-parse HEAD > _combat_audit/project/upstream-commit.txt
+          cp -a tools _combat_audit/project/
+          cp bop-assets.js _combat_audit/project/
+          cp -a .github/workflows _combat_audit/project/
+          cat > /tmp/bop_collect.py <<'PY'
+          import hashlib, json, shutil, sys
+          from pathlib import Path
+          root = Path('_fiiight')
+          dest = Path('_combat_audit') / sys.argv[1]
+          dest.mkdir(parents=True, exist_ok=True)
+          status = json.loads((root/'roster-status.json').read_text())
+          records = []
+          roster = status.get('roster', {})
+          if not roster:
+              raise SystemExit('No installed roster found')
+          def copy(p):
+              if p.is_symlink() or not p.is_file(): return
+              rel = p.relative_to(root)
+              if p.stat().st_size > 32 * 1024**2: return
+              data = p.read_bytes()
+              if b'\0' in data or (data and sum(c < 32 and c not in (9,10,12,13,26) for c in data) > len(data)*.025): return
+              out = dest/rel
+              out.parent.mkdir(parents=True, exist_ok=True)
+              out.write_bytes(data)
+              records.append({'path':rel.as_posix(),'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()})
+          for key,ref in sorted(roster.items()):
+              folder = root/'content/chars'/key
+              if not folder.is_dir(): raise SystemExit('Missing installed fighter: '+key)
+              for p in sorted(folder.rglob('*')):
+                  if p.suffix.lower() in {'.sff','.snd','.act','.png','.jpg','.jpeg','.gif','.webp','.ogg','.wav','.mp3','.zip','.rar','.7z','.part','.exe','.dll','.ttf','.otf','.fnt'}: continue
+                  copy(p)
+          for folder in ('engine/src','engine/data','content/data','content/script'):
+              for p in sorted((root/folder).rglob('*')):
+                  if p.suffix.lower() in {'.go','.lua','.def','.cns','.cmd','.st','.zss','.txt','.json','.air'}: copy(p)
+          for name in ('roster-status.json','bop-audio-report.json'):
+              copy(root/name)
+          (dest/'source-index.json').write_text(json.dumps({'stage':sys.argv[1],'roster':roster,'files':records},indent=2))
+          print(f'{sys.argv[1]}: {len(roster)} fighters, {len(records)} text files')
+          PY
+      - name: Install exact character archives
+        run: python3 tools/prepare-native.py _fiiight mugen-packs
+      - name: Capture installed source before any combat patches
+        run: python3 /tmp/bop_collect.py original
+      - name: Run current optimizer for comparison (no WASM build)
+        if: ${{ inputs.include_patched }}
+        shell: bash
+        run: |
+          set -o pipefail
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          python3 -m pip install Pillow==11.3.0
+          python3 tools/optimize-native.py prepare _fiiight 2>&1 | tee _combat_audit/project/optimizer.log
+      - name: Capture resulting combat scripts, including partial output on failure
+        if: ${{ always() && inputs.include_patched }}
+        shell: bash
+        run: |
+          if [ -f _fiiight/roster-status.json ] && [ -f /tmp/bop_collect.py ]; then
+            python3 /tmp/bop_collect.py patched
+          fi
+      - name: Upload audit ZIP
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bop-combat-source-audit
+          path: _combat_audit/
+          if-no-files-found: error
+          retention-days: 7
