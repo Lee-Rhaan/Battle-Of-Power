@@ -3,8 +3,8 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
-GAME_VERSION = "3.3.0"
-GAME_TITLE = "Awakening & Recovery"
+GAME_VERSION = "4.0.0"
+GAME_TITLE = "Ascension Engine"
 
 
 def snd_entries(data):
@@ -506,7 +506,7 @@ def package(web):
     if report_path.is_file():
         ability_report=json.loads(report_path.read_text()).get('v28',{})
         # Publish only compact state classifications, not raw expressions, with the release.
-        compact={key:{'personality':r.get('personality','Adaptive'),'counts':{kind:sum(x['kind']==kind for x in r.get('catalog',[])) for kind in BOP30_KINDS+('attack','unclassified')},'abilities':[{'state':x['state'],'kind':x['kind'],'candidate':x['candidate'],'enabled':x['state'] in r.get(x['kind'],[]),'requirements':x.get('requirements',[]),'nativeAI':x.get('nativeAI',False),'command':x.get('command',False),'costEvidence':x.get('costEvidence',0)} for x in r.get('catalog',[])], 'skipped':r.get('skipped',[]),'routes':{k:r.get(k,[]) for k in BOP30_KINDS}} for key,r in ability_report.items()}
+        compact={key:{'personality':r.get('personality','Adaptive'),'counts':{kind:sum(x['kind']==kind for x in r.get('catalog',[])) for kind in BOP30_KINDS+('attack','unclassified')},'abilities':[{'state':x['state'],'kind':x['kind'],'candidate':x['candidate'],'enabled':x['state'] in r.get(x['kind'],[]),'requirements':x.get('requirements',[]),'nativeAI':x.get('nativeAI',False),'command':x.get('command',False),'costEvidence':x.get('costEvidence',0)} for x in r.get('catalog',[])], 'skipped':r.get('skipped',[]),'routes':{k:r.get(k,[]) for k in BOP30_KINDS},'objectiveCosts':r.get('objectiveCosts',{}),'formGraph':r.get('formGraph',{}),'nativeGuards':r.get('nativeGuards',0),'comboRoutes':r.get('comboRoutes',[])} for key,r in ability_report.items()}
         (web/'bop-ability-catalog.json').write_text(json.dumps({'version':GAME_VERSION,'fighters':compact},separators=(',',':')),encoding='utf-8')
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     (web/'bop-network-report.json').write_text(json.dumps({'release':GAME_VERSION,'ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
@@ -1638,6 +1638,7 @@ def native_selftest(upstream):
     bop30_path_selftest()
     bop32_selftest()
     bop33_selftest()
+    bop40_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
     # Also compile its WebAssembly finalizer path. This is not a full match test.
     import tempfile
@@ -2499,10 +2500,11 @@ def bop28_clone(key,kind,num,body,manual=False,strict_manual=False):
         else:groups.setdefault(k,[]).append(v)
     g=bop298_gate_parts(glob,manual)
     if g is None:return None
-    common,global_commands=g;viable=[]
+    common,global_commands=g;viable=[];combo_flags=[]
     for conditions in groups.values():
         # Neutral decisions must not bypass combo-cancel, helper, hit or contact gates.
-        if any(re.search(r'\bmovehit\b|\bmovecontact\b|\bmoveguarded\b|\bnumhelper\(700\)',v,re.I) for v in conditions):continue
+        combo=bop40_combo_group(common+conditions) and kind in ('super','special','counter')
+        if not combo and any(re.search(r'\bmovehit\b|\bmovecontact\b|\bmoveguarded\b|\bnumhelper\(700\)',v,re.I) for v in conditions):continue
         choice=bop298_gate_parts(conditions,manual)
         if choice is None:continue
         kept,commands=choice
@@ -2516,7 +2518,7 @@ def bop28_clone(key,kind,num,body,manual=False,strict_manual=False):
             # In particular an unreviewed super must have a native power threshold.
             required=r'\bpower\s*(?:>=|>)' if kind=='super' else r'\b(?:power|life|var|fvar|map|numhelper)\b'
             if not re.search(required,' '.join(common+kept),re.I):continue
-        viable.append(kept)
+        viable.append(kept);combo_flags.append(combo)
     if not viable:return None
     if kind=='charge':
         # Preserve the existing safe downed-opponent charge opening.
@@ -2552,7 +2554,8 @@ def bop28_clone(key,kind,num,body,manual=False,strict_manual=False):
     common_air=any(airgate(v) for v in common)
     airborne=common_air or any(airgate(v) for group in viable for v in group)
     if airborne and not common_air:viable=[group if any(airgate(v) for v in group) else group+['StateType != A'] for group in viable]
-    neutral=['!IsHelper','AILevel > 0','RoundState = 2','Alive','Ctrl','MoveType = I','StateType != L','NumEnemy > 0','StateNo != '+str(num)]
+    neutral=['!IsHelper','AILevel > 0','RoundState = 2','Alive','StateType != L','NumEnemy > 0','StateNo != '+str(num)]
+    viable=[group+(['MoveType = A'] if combo else ['Ctrl','MoveType = I']) for group,combo in zip(viable,combo_flags)]
     if not airborne:neutral.append('StateType != A')
     return ('\n[State -2, BOP28 '+kind+' '+str(num)+']\ntype = '+_bop25_field(body,'type')+'\n'+
       '\n'.join('triggerall = '+v for v in neutral+common+tactical)+'\n'+
@@ -2741,6 +2744,9 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
   if !m.bop30Known {return}
   if c.mapArray==nil {c.mapArray=make(map[string]float32)}
   m.bop30Strategy=bop30NextStrategy();m.bop30Until=make(map[int32]int32);m.bop30Power=c.getPower()
+  m.bop40Tried=make(map[int32]int32);m.bop40Eligible=make(map[int32]bool);m.bop40Ready=make(map[int32]bool)
+  c.mapArray["bop40_goal"]=0;c.mapArray["bop33_save"]=0;c.mapArray["bop40_clock"]=0
+  for _,r:=range bop33Routes[bop30Key(c)] {c.mapArray[r.eligible]=0;c.mapArray[r.ready]=0;c.mapArray[r.key]=0}
   m.bop31Start=tick;m.bop31Phase=-1;m.bop31LastEntry=-1;m.bop31Form=-1;m.bop31Counts=make(map[int32]int32)
   for _,a:=range m.bop30Profile.abilities {c.mapArray[a.cdKey]=0;c.mapArray[a.seenKey]=0}
   if c.getAILevel()>0 {bop29Event("strategy",c.gi().displayname,c.teamside+1,int32(m.bop30Strategy))}
@@ -2749,6 +2755,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  if c.mapArray==nil {c.mapArray=make(map[string]float32)}
  own:=c.ss.sb.playerNo==c.playerNo
  c.mapArray["bop33_own"]=0;if own {c.mapArray["bop33_own"]=1}
+ c.mapArray["bop40_clock"]=float32(tick+1)
  if own {
   if a,ok:=profile.abilities[c.ss.no];ok {
    // Start the recovery window after the active ability finishes, not while it is still animating.
@@ -2824,6 +2831,208 @@ def patch_bop31_audio(src):
 
 # V3.3: one bounded native decision scan. All eligible routes compete on rank,
 # rather than the first matching controller winning. Only generated routes change.
+# V4.0: preserve native cancel conditions and keep all modifications confined to
+# root CPU entry controllers. No implicit state jumps, synthetic form flags or costs.
+def bop40_combo_group(values):
+    # Require an actual current-state whitelist AND an explicit contact/time
+    # condition. A state buried in an unrelated OR is not a safe cancel gate.
+    def unwrap(v):
+        v=v.strip()
+        while v.startswith('(') and v.endswith(')'):
+            depth=0;whole=True
+            for i,ch in enumerate(v):
+                if ch=='(':depth+=1
+                elif ch==')':depth-=1
+                if depth==0 and i<len(v)-1:whole=False;break
+            if not whole:break
+            v=v[1:-1].strip()
+        return v
+    def split(v):
+        v=unwrap(v);parts=bop298_input_parts(v)
+        if parts and len(parts)>1:return [q for part in parts for q in split(part)]
+        return [v]
+    parts=[q for v in values for q in split(v)]
+    def state_list(v):
+        choices=v.split('||')
+        return all((m:=re.fullmatch(r'(?i)stateno\s*=\s*(\d+)',unwrap(x))) and int(m[1])>=200 for x in choices)
+    contact=r'(?i)(?:helper\(\s*\d+\s*\)\s*,\s*)?(?:movecontact|movehit|moveguarded)(?:\s*(?:=\s*1|>\s*0|>=\s*1))?'
+    timing=r'(?i)time\s*(?:>=|>|=)\s*\d+'
+    return any(state_list(q) for q in parts) and any(re.fullmatch(contact,q) or re.fullmatch(timing,q) for q in parts) and not any(':=' in q for q in parts)
+
+def bop40_merge_combo(clone,alt):
+    # Native alternatives are combined as DNF only if identical execution fields.
+    b=clone; a=alt
+    if any(_bop25_field(a,f)!=_bop25_field(b,f) for f in ('type','value','ctrl','anim','persistent')):return b
+    def parts(t):
+        common=[];groups={}
+        for k,v in bop28_triggers(t):
+            if k=='triggerall':common.append(v)
+            else:groups.setdefault(k,[]).append(v)
+        return common,list(groups.values())
+    bc,bg=parts(b);ac,ag=parts(a)
+    # Merging heterogeneous globals can move a native condition into a different
+    # branch. Preserve it verbatim inside that branch; common tactical gates stay global.
+    ag=[g for g in ag if 'MoveType = A' in g]
+    if not ag:return b
+    shared=[v for v in bc if v in ac];bg=[[v for v in bc if v not in shared]+g for g in bg];ag=[[v for v in ac if v not in shared]+g for g in ag]
+    for g in ag:
+        if g not in bg:bg.append(g)
+    first=b[:b.index('\ntype')];out=first+'\ntype = '+_bop25_field(b,'type')+'\n'
+    out+=''.join('triggerall = '+v+'\n' for v in shared)
+    out+=''.join(''.join(f'trigger{i} = {v}\n' for v in g) for i,g in enumerate(bg,1))
+    for f in ('value','ctrl','anim','persistent'):
+        v=_bop25_field(b,f)
+        if v:out+=f+' = '+v+'\n'
+    return out+'\n'
+
+def bop40_native_guards(raw,r):
+    kinds={n:k for k in BOP30_KINDS for n in r.get(k,[]) if k!='charge'}
+    paid=set()
+    for a in r.get('catalog',[]):
+        if a.get('kind') in ('attack','unclassified') and a.get('costEvidence',0)>0 and (a.get('nativeAI') or a.get('command')) and a['state']>=200:paid.add(a['state'])
+        if a.get('kind') in BOP30_KINDS and a['kind']!='charge' and (a.get('candidate') or a.get('source')=='profile'):
+            kinds.setdefault(a['state'],a['kind'])
+    parts=[];pos=0;count=0
+    for a,z,n,k,h,b in _bop25_blocks(raw):
+        parts.append(raw[pos:a]);pos=z
+        v=_bop25_field(b,'value');tr=bop28_triggers(b)
+        if (k=='state' and n in (-1,-2,-3) and v.isdigit() and (int(v) in kinds or int(v) in paid) and 'BOP28 ' not in h and not re.search(r'(?i)debug|cheat|testmode|:=',h+b) and _bop25_field(b,'type').lower() in ('changestate','selfstate') and any(re.search(r'(?i)\bailevel\b|\bcommand\b',x) for _,x in tr)):
+            # Scope to neutral root CPU initiation only. Human input, custom states,
+            # and active combo continuations are not touched. Compatibility mode bypasses new gates.
+            kind=kinds.get(int(v),'paid');guard='Map(bop30_cd_'+v+') <= 0' if kind!='paid' else '1'
+            if kind in ('super','special','form','paid'):
+                guard+=' && (Map(bop33_save) <= 0 || Map(bop40_goal) = '+v+' || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)'
+            b=_bop25_gate(b,'!AILevel || IsHelper || !Ctrl || MoveType != I || RoundState != 2 || Map(bop33_own) <= 0 || Map(bop33_safe) > 0 || ('+guard+')');count+=1
+        parts.append(h+b)
+    parts.append(raw[pos:]);r['nativeGuards']=r.get('nativeGuards',0)+count
+    return ''.join(parts)
+
+def bop40_strip_power(v):
+    # Split only unambiguous conjunctions. An OR involving meter or a comparison
+    # inside a function is never weakened. Return the unchanged predicate if unsure.
+    t=v.strip()
+    if re.fullmatch(r'(?i)power\s*(?:>=|=|>)\s*\d+',t):
+        m=re.fullmatch(r'(?i)power\s*(>=|=|>)\s*(\d+)',t);return '1',int(m[2])+(m[1]=='>')
+    if t.startswith('(') and t.endswith(')'):
+        depth=0;whole=True
+        for i,ch in enumerate(t):
+            if ch=='(':depth+=1
+            elif ch==')':depth-=1
+            if depth==0 and i<len(t)-1:whole=False;break
+        if whole:
+            new,cost=bop40_strip_power(t[1:-1]);return ('('+new+')',cost) if cost else (v,0)
+    parts=bop298_input_parts(t)
+    if parts and len(parts)>1:
+        xs=[bop40_strip_power(x) for x in parts];cost=max(c for _,c in xs)
+        if cost:return ' && '.join('('+x+')' for x,_ in xs),cost
+    return v,0
+
+def bop40_form_graph(files,r):
+    # Static hints only: direct literal writes by a form state may unlock routes
+    # with matching literal var gates. Never assume that a write has executed.
+    forms=set(r.get('form',[]));writes={n:{} for n in forms}
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')):
+            if n not in forms or k!='state' or _bop25_field(b,'type').lower()!='varset':continue
+            v=_bop25_field(b,'v');val=_bop25_field(b,'value');pairs=[]
+            if v.isdigit() and re.fullmatch(r'-?\d+',val):pairs.append((int(v),int(val)))
+            pairs.extend((int(x),int(y)) for x,y in re.findall(r'(?im)^\s*var\s*\(\s*(\d+)\s*\)\s*=\s*(-?\d+)\s*(?:;[^\r\n]*)?$',b))
+            for x,y in pairs:writes[n].setdefault(x,set()).add(y)
+    graph={}
+    for n,ws in writes.items():
+        direct={x:next(iter(ys)) for x,ys in ws.items() if len(ys)==1};unlock=[]
+        for a in r.get('catalog',[]):
+            if a['state']==n or a['state'] not in r.get(a['kind'],[]):continue
+            if any((m:=re.fullmatch(r'(?i)var\(\s*(\d+)\s*\)\s*=\s*(-?\d+)',q)) and direct.get(int(m[1]))==int(m[2]) for q in a.get('requirements',[])):unlock.append(a['state'])
+        graph[n]={'possibleWrites':direct,'possibleUnlocks':sorted(set(unlock))}
+    r['formGraph']=graph
+
+def bop40_rank_block(raw,r):
+    routes=[]
+    def lines(seq):return ''.join(k+' = '+v+'\n' for k,v in seq)
+    for a,z,n,k,h,b in _bop25_blocks(raw):
+        m=re.search(r'\bBOP28 (form|super|charge|counter|mobility|special) (\d+)\]',h)
+        if n!=-2 or k!='state' or not m:continue
+        kind,num=m[1],int(m[2]);tr=bop28_triggers(b)
+        # The synthetic random gate is replaced by one shared scan; remaining
+        # native RNG is evaluated exactly once, in the eligibility controller.
+        gates=[(g,v) for g,v in tr if not (g=='triggerall' and re.match(r'(?i)Random\s*<',v) and 'bop30_'+kind+'_bias' in v)]
+        if len(gates)==len(tr):continue
+        rank=f'Map(bop33_rank_{num})';elig=f'Map(bop40_eligible_{num})';clock='Map(bop40_clock)';stamp='(GameTime + 1)'
+        common=['!IsHelper','AILevel > 0','RoundState = 2','Alive','GameTime % 4 = 0','Map(bop33_scan) > 0','Map(bop33_safe) = 0','Map(bop33_own) > 0',clock+' > 0',rank+' > 0']
+        if kind in ('form','special','super'):common+=['(Map(bop33_save) <= 0 || Map(bop40_goal) = '+str(num)+' || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)']
+        if kind=='form':gates=[(g,'('+v+' || (P2MoveType = I && !InGuardDist))' if g=='triggerall' and v.startswith('(P2BodyDist X >= 45 || P2MoveType = H') else v) for g,v in gates]
+        first=lines([('triggerall',v) for v in common]);base=lines(gates)
+        probe=f'\n[State -2, BOP40 eligible {kind} {num}]\ntype = MapSet\n'+first+base+f'map = "bop40_eligible_{num}"\nvalue = {stamp}\n\n'
+        choose=f'\n[State -2, BOP40 rank {kind} {num}]\ntype = MapSet\n'+first+f'triggerall = {elig} = {stamp}\ntrigger1 = {rank} > Map(bop33_pick)\nmap = "bop33_pick"\nvalue = {rank}\n\n'
+        # No intervening state-changing controllers between eligibility and commit.
+        # The unique rank selects exactly one of the same-pass eligible entries.
+        execute=f'\n[State -2, BOP40 execute {kind} {num}]\ntype = '+_bop25_field(b,'type')+'\n'+first+f'triggerall = {elig} = {stamp}\ntrigger1 = Map(bop33_pick) = {rank}\nvalue = {num}\n'
+        for f in ('anim','ctrl','persistent'):
+            v=_bop25_field(b,f)
+            if v:execute+=f+' = '+v+'\n'
+        # Objective readiness is checked without only the separable positive meter
+        # threshold. All remaining native requirements, including form vars, remain.
+        ready='';cost=0
+        if kind in ('form','super'):
+            groups={};glob=[]
+            for g,v in gates:
+                if g=='triggerall':glob.append(v)
+                else:groups.setdefault(g,[]).append(v)
+            neutral=[group for group in groups.values() if 'MoveType = A' not in group]
+            if neutral:
+                # Strip generated cooldown and situational range gates only from
+                # planning? Keep them, as readiness is a safe observed opening.
+                global_pairs=[bop40_strip_power(v) for v in glob]
+                group_pairs=[[bop40_strip_power(v) for v in group] for group in neutral]
+                cost=max([c for _,c in global_pairs]+[c for group in group_pairs for _,c in group],default=0)
+                if cost>0:
+                    # Ignore mixed zero-cost alternatives for this expensive goal.
+                    gp=max((c for _,c in global_pairs),default=0)
+                    group_pairs=[x for x in group_pairs if max([gp]+[c for _,c in x])>0]
+                    if group_pairs:
+                        r.setdefault('objectiveCosts',{})[num]=cost
+                        ready=f'\n[State -2, BOP40 ready {kind} {num}]\ntype = MapSet\ntriggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive && Ctrl && MoveType = I\ntriggerall = GameTime % 12 = 0 && Map(bop33_safe) = 0 && Map(bop33_own) > 0 && {clock} > 0\n'+lines([('triggerall',v) for v,_ in global_pairs])+lines([(f'trigger{i}',v) for i,group in enumerate(group_pairs,1) for v,_ in group])+f'map = "bop40_ready_{num}"\nvalue = {clock}\n\n'
+        if any(g!='triggerall' and v=='MoveType = A' for g,v in gates):r.setdefault('comboRoutes',[]).append(num)
+        routes.append((a,z,ready+probe,choose,execute+'\n'))
+    if not routes:return raw,0
+    prefix='''
+[State -2, BOP40 reset ranking]
+type = MapSet
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+trigger1 = GameTime % 4 = 0
+map = "bop33_pick"
+value = 0
+
+[State -2, BOP40 scan]
+type = MapSet
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+trigger1 = GameTime % 4 = 0
+map = "bop33_scan"
+value = ifelse(((Ctrl && MoveType = I) || MoveType = A) && Random < ifelse(Map(bop40_goal) > 0 || Power >= PowerMax * 0.75,920,780),1,0)
+
+'''
+    out=[];pos=0
+    for i,(a,z,*_) in enumerate(routes):
+        out.append(raw[pos:a]);pos=z
+        if i==0:out.append(prefix+''.join(x[2] for x in routes)+''.join(x[3] for x in routes)+''.join(x[4] for x in routes))
+    out.append(raw[pos:]);return ''.join(out),len(routes)
+
+def bop40_selftest():
+    b='type=ChangeState\ntriggerall=Power >= 3000\ntriggerall=var(2)=0\ntrigger1=command="ultimate"\ntrigger1=Random < 700\ntrigger2=command="ultimate"\ntrigger2=stateno = 200 && movecontact\nvalue=900\n'
+    c=bop28_clone('fixture','super',900,b,True,True);assert c and 'MoveType = A' in c and 'stateno = 200 && movecontact' in c
+    out,n=bop40_rank_block('[Statedef -2]\n'+bop30_tune_clone(c,'super',900),r:={});assert n==1 and 900 in r['comboRoutes'] and r['objectiveCosts'][900]==3000
+    assert 'BOP40 eligible' in out and 'BOP40 execute' in out and 'var(2)=0' in out
+    assert 'var(2)=0' not in out.split('BOP40 execute')[1] and 'Map(bop40_eligible_900) = (GameTime + 1)' in out
+    assert bop40_strip_power('((power >= 3000) && (var(2) = 1))')[1]==3000
+    assert bop40_strip_power('power >= 3000 || var(2)=1')[1]==0
+    assert bop40_combo_group(['movecontact && (stateno = 200||stateno=210)'])
+    assert not bop40_combo_group(['stateno=200 || time>=15'])
+    assert not bop40_combo_group(['stateno=200 && !movecontact'])
+    orig='[Statedef -1]\n[State -1, native]\n'+b
+    guarded=bop40_native_guards(orig,{'super':[900]});assert 'Map(bop30_cd_900)' in guarded and '!Ctrl || MoveType != I' in guarded and 'stateno = 200 && movecontact' in guarded
+    print('V4.0 native cancel, eligibility snapshot, objective parsing and guard tests passed',flush=True)
+
 def bop33_rank_block(raw):
     blocks=_bop25_blocks(raw); routes=[]
     for a,z,n,k,h,b in blocks:
@@ -2878,38 +3087,55 @@ value = ifelse(Ctrl && MoveType = I && Random < ifelse(Power >= PowerMax * 0.75 
 
 BOP33_GO=r'''
 // The actual state controller evaluates prerequisites. These maps only rank choices.
-type bop33Route struct {kind int; cost, ordinal int32; key string}
+type bop33Route struct {kind int; cost, ordinal, unlocks int32; key,eligible,ready string}
 var bop33KeyCache=map[string]string{}
 func bop33Key(def string) string {
  if k,ok:=bop33KeyCache[def];ok{return k}
  k:=strings.ToLower(strings.TrimSuffix(path.Base(strings.ReplaceAll(def,"\\","/")),".def"))
  if len(bop33KeyCache)<256 {bop33KeyCache[def]=k};return k
 }
+// Persistent, bounded objective selection. Only native non-energy readiness probes
+// nominate objectives; no stats, command predicates or form variables are changed.
 func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  if m.state==-999 {c.mapArray["bop33_safe"]=0;if bop33Safe(){c.mapArray["bop33_safe"]=1}}
  if tick%12!=0 && m.state!=-999{return}
  routes:=bop33Routes[bop30Key(c)];if len(routes)==0{return}
  power:=c.getPower();maxPower:=c.powerMax
- age:=Max(int32(0),tick-m.bop31Start)
- // Bounded saving window: only if an unused full-meter form exists. Never grants power.
- save:=false
- if maxPower>0 && age>=240 && age%960<420 && power<maxPower && c.life*5>c.lifeMax {
-  for n,r:=range routes {if r.kind==0 && r.cost>=maxPower*9/10 && r.cost<=maxPower && m.bop31Counts[n]==0 {save=true;break}}
+ for n,r:=range routes {
+  el:=int32(c.mapArray[r.eligible]);if el>0 && !m.bop40Eligible[n] {m.bop40Eligible[n]=true;bop29Event("eligibleRoute","",c.teamside+1,n)}
+  rd:=int32(c.mapArray[r.ready]);if rd>0 && !m.bop40Ready[n] {m.bop40Ready[n]=true;bop29Event("readyRoute","",c.teamside+1,n)}
  }
- c.mapArray["bop33_save"]=0;if save {c.mapArray["bop33_save"]=1}
+ // Release a goal when entered, interrupted by danger, or its deadline expires.
+ if m.bop40Goal>0 && (m.bop31Counts[m.bop40Goal]>0 || tick>=m.bop40Deadline || c.life*5<c.lifeMax || c.mapArray["bop33_safe"]>0) {
+  if m.bop31Counts[m.bop40Goal]>0 {bop29Event("objectiveReached","",c.teamside+1,m.bop40Goal)} else {bop29Event("objectiveEnd","",c.teamside+1,m.bop40Goal)};m.bop40Tried[m.bop40Goal]=tick+540;m.bop40Goal=0;m.bop40RestUntil=tick+120
+ }
+ if m.bop40Goal==0 && tick>=m.bop40RestUntil && maxPower>0 && c.life*5>=c.lifeMax && c.mapArray["bop33_safe"]==0 {
+  var best int32=-1;var goal int32
+  for n,r:=range routes {
+   if (r.kind!=0 && r.kind!=1) || r.cost<=0 || r.cost>maxPower || m.bop31Counts[n]>0 || tick<m.bop40Tried[n] {continue}
+   ready:=int32(c.mapArray[r.ready]);if ready<=0 || tick+1-ready>180 {continue}
+   score:=int32(100)+int32(w[r.kind])+r.unlocks*3
+   if r.kind==0 {score+=180};if power>=r.cost {score+=60}
+   if score>best || (score==best && n<goal) {best=score;goal=n}
+  }
+  if goal>0 {m.bop40Goal=goal;m.bop40Deadline=tick+660;bop29Event("objectiveStart","",c.teamside+1,goal)}
+ }
+ c.mapArray["bop40_goal"]=float32(m.bop40Goal)
+ reserve:=m.bop40Goal>0 && c.life*5>=c.lifeMax
+ save:=reserve && power<routes[m.bop40Goal].cost
+ c.mapArray["bop33_save"]=0;if reserve {c.mapArray["bop33_save"]=1}
  for n,r:=range routes {
   used:=m.bop31Counts[n]
-  score:=int32(w[r.kind])+70
-  if used==0 {score+=65;if r.kind==0 {score+=100};if r.kind==1 {score+=40}} else {score-=Min(used, int32(8))*24}
-  if r.kind==0 && m.bop31Form>=0 && n!=m.bop31Form {score+=55}
-  if r.kind==2 {score-=30;if save {score+=230}}
-  if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=45}
-  if tick<m.bop31FollowUntil && (r.kind==1 || r.kind==5) {score+=35}
-  // Randomized but deterministic for this short planning epoch; order independent.
+  score:=int32(w[r.kind])+100
+  if used==0 {score+=90;if r.kind==0 {score+=135+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=55}} else {score-=Min(used,int32(8))*38}
+  if r.kind==0 && m.bop31Form>=0 && n!=m.bop31Form && used==0 {score+=90}
+  if n==m.bop40Goal && !save {score+=380}
+  if r.kind==2 {score-=40;if save {score+=300}}
+  if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=55}
+  if tick<m.bop31FollowUntil && (r.kind==1 || r.kind==5) {score+=45}
   v:=uint32(n)*2654435761 ^ uint32(tick/12)*2246822519 ^ uint32(c.id)*3266489917 ^ uint32(m.bop30Strategy+1)*668265263
   v^=v>>16;v*=2246822519;v^=v>>13
-  score+=int32(v%121)
-  // Rank is exactly representable in float32, unique within the fighter.
+  score+=int32(v%97)
   rank:=Max(int32(1),score)*1024+r.ordinal
   c.mapArray[r.key]=float32(rank)
  }
@@ -2936,9 +3162,11 @@ def patch_bop33(upstream,profiles):
         issues=[];files=bop28_scripts(directory,bop27_def(directory),issues)
         if issues:continue
         count=0
+        bop40_form_graph(files,r)
         for p in files:
-            raw=p.read_bytes().decode('latin1');out,n=bop33_rank_block(raw)
-            if n:p.write_bytes(out.encode('latin1'));count+=n
+            raw=p.read_bytes().decode('latin1');guarded=bop40_native_guards(raw,r);out,n=bop40_rank_block(guarded,r)
+            if out!=raw:p.write_bytes(out.encode('latin1'))
+            count+=n
         r['rankedRoutes']=count
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
     # Cache path normalization in the hot director path.
@@ -2952,7 +3180,9 @@ def patch_bop33(upstream,profiles):
         routes={n:i for i,k in enumerate(BOP30_KINDS) for n in r.get(k,[])}
         for i,(n,kind) in enumerate(sorted(routes.items()),1):
             a=catalog.get(n,{});cost=max([a.get('costEvidence',0)]+[int(m[1]) for x in a.get('requirements',[]) if (m:=re.fullmatch(r'(?i)power\s*(?:>=|=)\s*(\d+)',x))])
-            entries.append(f'{n}:{{{kind},{cost},{i},"bop33_rank_{n}"}}')
+            cost=r.get('objectiveCosts',{}).get(n,0)
+            unlocks=len(r.get('formGraph',{}).get(n,{}).get('possibleUnlocks',[]))
+            entries.append(f'{n}:{{{kind},{cost},{i},{unlocks},"bop33_rank_{n}","bop40_eligible_{n}","bop40_ready_{n}"}}')
         lines.append(json.dumps(key)+':{'+','.join(entries)+'},')
     s+='\n'+BOP33_GO+'\nvar bop33Routes=map[string]map[int32]bop33Route{\n'+'\n'.join(lines)+'\n}\n';p.write_text(s)
     for suffix,fn in [('js','func bop33Safe() bool {v:=js.Global().Get("BOP33SafeMode");return v.Type()==js.TypeBoolean && v.Bool()}'),('native','func bop33Safe() bool {return false}')]:
@@ -3014,7 +3244,11 @@ def patch_bop30(upstream,profiles):
  bop31LastKind,bop31FollowKind string
  bop31Settled,bop31Damaged bool
  bop31Counts map[int32]int32
- bop32FollowState,bop32StunRun,bop32StunPeak int32''','V3.0 strategy memory')
+ bop32FollowState,bop32StunRun,bop32StunPeak int32
+ bop40Goal,bop40Deadline,bop40RestUntil int32
+ bop40Tried map[int32]int32
+ bop40Eligible map[int32]bool
+ bop40Ready map[int32]bool''','V3.0 strategy memory')
     # After existing recovery timers but before the director updates last state/life.
     anchor='  if c.ss.no!=m.state {\n   kind:=bop29Kind(c)'
     s=once(s,anchor,'  bop30Tick(c,m,s.matchTime)\n'+anchor,'V3.0 decision tick')
@@ -3088,6 +3322,12 @@ def apply_bop28(upstream):
                         clone=bop28_clone(key,kind,num,body,True,strict_manual=num not in known.get(kind,[]) or kind in ('counter','mobility','special'))
                         if clone:used_command=True;break
                 if clone:
+                    # Recover legitimate human-command cancel groups even when a native neutral clone exists.
+                    for path,h,body in candidates.get(num,[]):
+                        if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I) or not re.search(r'\bcommand\b',body,re.I):continue
+                        if key=='sanji' and num==3000 and 'hell memories' not in h.lower():continue
+                        alt=bop28_clone(key,kind,num,body,True,strict_manual=True)
+                        if alt:clone=bop40_merge_combo(clone,alt)
                     new.append(bop30_tune_clone(clone,kind,num));r[kind].append(num)
                     if used_command:r['commandFallback'].append([kind,num])
                 else:r['skipped'].append([kind,num,'no safe neutral entry'])
