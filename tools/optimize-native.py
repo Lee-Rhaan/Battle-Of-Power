@@ -3,6 +3,9 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
+GAME_VERSION = "2.8.1"
+GAME_TITLE = "Legendary Intelligence"
+
 
 def snd_entries(data):
     if data[:11] != b'ElecbyteSnd' or len(data) < 24:
@@ -412,19 +415,24 @@ def package(web):
     engine={'sha':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'gzipSha':hashlib.sha256(gz).hexdigest(),'gzipBytes':len(gz)}
     (blobs/(engine['gzipSha']+'.bin')).write_bytes(gz)
     (web/'ikemen.wasm.gz').unlink(missing_ok=True)
-    manifest={'version':2,'release':'2.7','entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
+    manifest={'version':2,'release':GAME_VERSION,'entries':entries,'dirs':list(dict.fromkeys(dirs)),'total':sum(e['bytes'] for e in {x['sha']:x for x in entries if not x.get('ranges')}.values()),'engine':engine,'stages':stages,'groups':groups,'select':select,'corepack':corepack,'stageDeps':stage_deps,'scriptpacks':scriptpacks}
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
-    (web/'bop-network-report.json').write_text(json.dumps({'release':'2.7','ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
+    (web/'bop-network-report.json').write_text(json.dumps({'release':GAME_VERSION,'ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
     patch_shell(web)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
     (web/'content.zip').unlink(); wasm.unlink()
     print(f'Engine transfer: {engine["bytes"]} -> {engine["gzipBytes"]} bytes; {len(groups)} content groups')
     print(f'Published {len(entries)} indexed files, {len(list(blobs.iterdir()))} unique blobs, {len(stages)} checked stages')
 
+VERSION_BOOT_JS = "(()=>{'use strict';\nconst installed=__BOP_BUILD__, scope=new URL('../',location.href), sw=navigator.serviceWorker;\nlet status='Checking version…',latest=null,busy=false,subs=new Set();\nconst delay=ms=>new Promise(r=>setTimeout(r,ms));\nconst label=b=>`V${b.version}${b.run?' · build #'+b.run+(b.attempt>1?'.'+b.attempt:''):''} · ${b.id.slice(0,8)}`;\nfunction snapshot(){return {installed,latest,status,busy,label:label(installed),latestLabel:latest?label(latest):'Not checked'};}\nfunction publish(text){status=text;for(const f of subs)try{f(snapshot());}catch{}}\nfunction bounded(p,ms,message){let t;return Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error(message)),ms);})]).finally(()=>clearTimeout(t));}\nasync function remote(){const u=new URL('build.json',scope);u.searchParams.set('bop-live','1');u.searchParams.set('t',String(Date.now()));const abort=new AbortController();const t=setTimeout(()=>abort.abort(),4500);try{const r=await fetch(u,{cache:'no-store',signal:abort.signal});if(!r.ok)throw Error('Build check HTTP '+r.status);const b=await r.json();if(!/^[a-f0-9]{24}$/.test(b.id)||typeof b.version!=='string')throw Error('Invalid build information');return b;}finally{clearTimeout(t);}}\nfunction ask(worker,data,ms=1400){if(!worker)return Promise.resolve(null);return new Promise(resolve=>{const ch=new MessageChannel();let timer;const finish=v=>{clearTimeout(timer);ch.port1.close();resolve(v);};ch.port1.onmessage=e=>finish(e.data);timer=setTimeout(()=>finish(null),ms);try{worker.postMessage(data,[ch.port2]);}catch{finish(null);}});}\nconst identity=w=>ask(w,{type:'BOP_BUILD_INFO'});\nfunction navigate(target){const u=new URL(location.href);if(u.searchParams.get('bop-build')===target.id){publish('Restart did not switch builds. Use Repair startup.');return false;}u.searchParams.delete('bop-live');u.searchParams.set('bop-build',target.id);location.replace(u.href);return true;}\nasync function registration(){if(!sw)throw Error('This browser does not support service workers');return bounded(sw.register(new URL('sw.js',scope).href,{scope:scope.href,updateViaCache:'none'}),10000,'Update registration timed out');}\nasync function waitTarget(reg,target){const until=Date.now()+45000;while(Date.now()<until){const active=await identity(reg.active);if(active?.id===target.id)return {worker:reg.active,active:true};if(reg.waiting){const waiting=await identity(reg.waiting);if(waiting?.id===target.id)return {worker:reg.waiting,active:false};}await delay(300);}throw Error('The new shell is not verified yet. Try Refresh version again after deployment settles.');}\nasync function activate(reg,target,candidate){if(!candidate.active){const reply=await ask(candidate.worker,{type:'BOP_ACTIVATE_UPDATE',id:target.id},5000);if(!reply?.ok)throw Error(reply?.reason||'The update was not activated. Try again.');}const until=Date.now()+12000;while(Date.now()<until){const info=await identity(sw.controller);if(info?.id===target.id)return;await delay(250);}throw Error('The verified shell is ready but not controlling this tab yet. Reopen the game.');}\nasync function refresh(startup=false){if(busy)return false;busy=true;publish('Checking deployed version…');let current=null;try{\n  if(sw)current=await identity(sw.controller);\n  try{latest=await remote();}catch(e){publish('Could not check online. Using the installed build.');if(startup&&current?.id&&current.id!==installed.id)return (navigate(current),false);return !startup||!sw?.controller||current?.id===installed.id;}\n  if(!sw){publish(latest.id===installed.id?'Latest version · browser cache only':'New version available · service worker unavailable');return !startup||latest.id===installed.id;}\n  if(current?.id===latest.id){if(latest.id!==installed.id){if(!startup&&!confirm('Restart to use '+label(latest)+'? This ends the current fight or tournament.')){publish('Update ready · restart when convenient');return true;}return (navigate(latest),false);}publish('Up to date');return true;}\n  if(!startup&&latest.id!==installed.id&&!confirm('Update to '+label(latest)+'? This restarts the current game session, but keeps downloaded characters and saved statistics.')){publish('Update available · deferred');return true;}\n  publish('Verifying latest game shell…');const reg=await registration();\n  // update() forces a script revalidation even when registration already exists.\n  if(!reg.installing&&!reg.waiting)await bounded(reg.update(),12000,'Update check timed out').catch(()=>{});\n  const candidate=await waitTarget(reg,latest);await activate(reg,latest,candidate);\n  if(installed.id!==latest.id||(startup&&current?.id!==latest.id)){publish('Verified update · restarting…');return (navigate(latest),false);}\n  publish('Up to date');return true;\n}catch(e){publish(e.message||String(e));if(!startup)return true;\n  // Do not launch a new page against an old worker. An older verified shell may\n  // still be played when an update failed or another game tab is active.\n  const info=await identity(sw?.controller);return info?.id===installed.id||(!sw?.controller&&latest?.id===installed.id);\n}finally{busy=false;publish(status);}}\nwindow.BOPVersion={installed,label,snapshot,subscribe(f){subs.add(f);f(snapshot());return()=>subs.delete(f);},refresh:()=>refresh(false),start:()=>refresh(true)};\n})();\n"
+VERSION_START_HTML = "<script>(async()=>{const n=document.createElement('div');n.id='bop-version-start';n.style.cssText='position:fixed;z-index:99999;left:50%;top:8px;transform:translateX(-50%);padding:8px 12px;border:1px solid #8c724f;background:#111722;color:#f3d49a;border-radius:8px;font:12px system-ui;text-align:center;max-width:90vw';document.body.append(n);const stop=BOPVersion.subscribe(s=>{n.textContent=s.label+' · '+s.status;});let go=false;try{go=await BOPVersion.start();}catch(e){n.textContent='Version check failed: '+e.message;}if(go){stop();n.remove();const script=document.createElement('script');script.src='main.js';script.onerror=()=>{n.textContent='Game startup failed. Use Repair startup.';document.body.append(n);};document.body.append(script);}else{stop();const a=document.createElement('a');a.href='../recover.html';a.textContent=' · Repair startup';a.style.color='#fff';n.append(a);}})();</script>"
+
+VERSION_RECOVERY_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Battle of Power — Refresh version</title><style>body{background:#111722;color:#fff;font:16px system-ui;max-width:34rem;margin:10vh auto;padding:20px}button,a{font:inherit;color:#111722;background:#f0bc70;padding:12px 18px;border:0;border-radius:8px;display:inline-block;text-decoration:none;margin:4px 0}button:disabled{opacity:.5}p{line-height:1.5}</style></head><body><h1>Refresh Battle of Power</h1><p>Close other game tabs and installed game windows before continuing. This verifies and activates the latest game shell without clearing downloaded fighters or saved statistics.</p><button id="repair">Refresh version &amp; open game</button><p id="status" role="status"></p><a href="native/">Open game without refreshing</a><script>__RECOVERY_BOOT__</script><script>const b=document.getElementById(\'repair\'),s=document.getElementById(\'status\');BOPVersion.subscribe(v=>{s.textContent=v.label+\' · \'+v.status;b.disabled=v.busy;});b.onclick=async()=>{await BOPVersion.refresh();if(BOPVersion.snapshot().status===\'Up to date\'){location.replace(new URL(\'native/\',location.href).href);}};</script></body></html>'
+
 def finalize(site):
     native=site/'native'
     # Precache only the launcher and browser shell, not the engine or character blobs.
-    # Old workers retain their own matching manifest and scripts until all old tabs close.
+    # Build identity is embedded in the native page and worker.
     icons=[]
     for n,size in [('ikemen-192.png',192),('ikemen-512.png',512)]:
         if (native/'icons'/n).is_file(): icons.append({'src':'native/icons/'+n,'sizes':f'{size}x{size}','type':'image/png','purpose':'any'})
@@ -436,9 +444,26 @@ def finalize(site):
             if rel not in files: files.append(rel)
     for p in files:
         if not (site/p).is_file(): raise ValueError('Missing shell file '+p)
+    import datetime
+    initial={p:hashlib.sha256((site/p).read_bytes()).hexdigest() for p in files}
+    meta={'version':GAME_VERSION,'title':GAME_TITLE,'run':os.environ.get('GITHUB_RUN_NUMBER',''),
+          'runId':os.environ.get('GITHUB_RUN_ID',''),'attempt':int(os.environ.get('GITHUB_RUN_ATTEMPT','1')),
+          'commit':os.environ.get('GITHUB_SHA',''),'builtAt':datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}
+    meta['id']=hashlib.sha256(json.dumps([initial,meta],sort_keys=True).encode()).hexdigest()[:24]
+    (site/'build.json').write_text(json.dumps(meta,separators=(',',':')),encoding='utf-8')
+    manifest_path=native/'bop-manifest.json'
+    manifest=json.loads(manifest_path.read_text());manifest['buildId']=meta['id']
+    manifest_path.write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
+    page=native/'index.html'; html=page.read_text()
+    update_js=VERSION_BOOT_JS.replace('__BOP_BUILD__',json.dumps(meta,separators=(',',':')))
+    # Inline the checker before any native engine execution. Main starts only after
+    # the current document and controlling worker agree (or verified offline fallback).
+    html=once(html,'<script src="bop-assets.js"></script>','<script>'+update_js+'</script>\n<script src="bop-assets.js"></script>','version bootstrap')
+    html=once(html,'<script src="main.js"></script>',VERSION_START_HTML,'version startup gate')
+    page.write_text(html)
     hashes={p:hashlib.sha256((site/p).read_bytes()).hexdigest() for p in files}
-    release=hashlib.sha256(b''.join(bytes.fromhex(hashes[p]) for p in files)).hexdigest()[:24]
-    sw='const RELEASE='+json.dumps(release)+';\nconst FILES='+json.dumps(files)+';\nconst HASHES='+json.dumps(hashes)+';\n'+'''const SCOPE=self.registration.scope;
+    release=meta['id']
+    sw='const RELEASE='+json.dumps(release)+';\nconst BUILD='+json.dumps(meta)+';\nconst FILES='+json.dumps(files)+';\nconst HASHES='+json.dumps(hashes)+';\n'+'''const SCOPE=self.registration.scope;
 const PREFIX='bop-shell:'+new URL(SCOPE).pathname+':';
 const CACHE=PREFIX+RELEASE;
 const URLS=new Map(FILES.map(p=>[new URL(p,SCOPE).href,p]));
@@ -458,14 +483,22 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
  try{for(let i=0;i<FILES.length;i+=4){const batch=await Promise.all(FILES.slice(i,i+4).map(verifiedShell));for(const [u,r] of batch)await c.put(u,r);}}
  catch(e){if(!existed)await caches.delete(CACHE);throw e;}
 })()));
-self.addEventListener('message',event=>{if(event.data==='BOP_ACTIVATE_UPDATE')self.skipWaiting();});
+self.addEventListener('message',event=>{const d=event.data,port=event.ports[0];
+ if(d?.type==='BOP_BUILD_INFO'){port?.postMessage(BUILD);return;}
+ if(d?.type!=='BOP_ACTIVATE_UPDATE'||d.id!==RELEASE)return;
+ event.waitUntil((async()=>{
+  const others=(await self.clients.matchAll({type:'window',includeUncontrolled:true})).filter(c=>c.id!==event.source?.id&&c.url.startsWith(new URL('native/',SCOPE).href));
+  if(others.length){port?.postMessage({ok:false,reason:'Another Battle of Power window is open. Close it before refreshing the version.'});return;}
+  port?.postMessage({ok:true});await self.skipWaiting();
+ })());
+});
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith(PREFIX)&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
-self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.searchParams.has('bop-live'))return;if(u.origin!==location.origin||!u.href.startsWith(SCOPE))return;u.search='';u.hash='';if(u.href===SCOPE)u.href=new URL('index.html',SCOPE).href;if(u.href===new URL('native/',SCOPE).href)u.href=new URL('native/index.html',SCOPE).href;if(!URLS.has(u.href))return;event.respondWith((async()=>{const c=await caches.open(CACHE);return (await c.match(u.href))||fetch(r);})());});
+self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.searchParams.has('bop-live')||u.pathname===new URL('build.json',SCOPE).pathname)return;if(u.origin!==location.origin||!u.href.startsWith(SCOPE))return;u.search='';u.hash='';if(u.href===SCOPE)u.href=new URL('index.html',SCOPE).href;if(u.href===new URL('native/',SCOPE).href)u.href=new URL('native/index.html',SCOPE).href;if(!URLS.has(u.href))return;event.respondWith((async()=>{const c=await caches.open(CACHE);const saved=await c.match(u.href);if(saved)return saved;try{const [key,response]=await verifiedShell(URLS.get(u.href));await c.put(key,response.clone());return response;}catch(e){return new Response('Verified shell unavailable. Refresh the game version.',{status:503,headers:{'Content-Type':'text/plain'}});}})());});
 '''
     (site/'sw.js').write_text(sw)
-    # Old workers may still serve the previous boot shell until its last tab closes.
-    # This uncached recovery route unregisters only this site's exact scope, keeping assets.
-    (site/'recover.html').write_text(RECOVERY_HTML,encoding='utf-8')
+    # Uncached migration route works even when a pre-2.8.1 shell is still controlling the game.
+    recovery_boot=update_js.replace("new URL('../',location.href)","new URL('./',location.href)")
+    (site/'recover.html').write_text(VERSION_RECOVERY_HTML.replace('__RECOVERY_BOOT__',recovery_boot),encoding='utf-8')
     size=sum(f.stat().st_size for f in site.rglob('*') if f.is_file())
     print(f'Pages release {release}: {len(files)} shell files, {size/1048576:.1f} MiB total')
     if size>950*1024**2: raise ValueError('Site approaching GitHub Pages size limit. Move character blobs to an external asset host before adding more fighters.')
@@ -1102,7 +1135,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'v27':v27_report,'v28':v28_report,'release':'2.8'},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'v27':v27_report,'v28':v28_report,'release':GAME_VERSION},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -1151,8 +1184,10 @@ def verify_site(site):
             assert hashlib.sha256(raw[e['offset']:e['offset']+e['bytes']]).hexdigest()==e['sha'],key
     gz=(blobs/(m['engine']['gzipSha']+'.bin')).read_bytes();assert len(gz)==m['engine']['gzipBytes'] and hashlib.sha256(gz).hexdigest()==m['engine']['gzipSha']
     wasm=gzip.decompress(gz);assert wasm[:4]==b'\0asm' and hashlib.sha256(wasm).hexdigest()==m['engine']['sha']
-    for required in ('index.html','recover.html','sw.js','manifest.webmanifest','native/index.html','native/bop-assets.js','native/bop-worker.js'):
+    for required in ('index.html','recover.html','build.json','sw.js','manifest.webmanifest','native/index.html','native/bop-assets.js','native/bop-worker.js'):
         assert (site/required).is_file(),required
+    build=json.loads((site/'build.json').read_text())
+    assert build['version']==m['release']==GAME_VERSION and build['id']==m['buildId'] and build['id'] in (site/'sw.js').read_text() and build['id'] in (web/'index.html').read_text(), 'Build identity mismatch'
     assert not (web/'content.zip').exists() and not (web/'ikemen.wasm').exists()
     motif_entry=next((e for e in m['entries'] if e['path'].lower()=='data/ikemen1/system.def'),None)
     if motif_entry:
@@ -1180,7 +1215,54 @@ def verify_site(site):
         assert b'BOPCupUI' in (web/'bop-assets.js').read_bytes(), 'Tournament browser UI missing'
     print('Validated',len(checked),'content hashes, ZIP checksums, core bundle and WASM')
 
+def version_update_smoke():
+    # Exercise the production version bootstrap and service worker, independently of
+    # the expensive native engine. A/B are small fixture shells, not actual matches.
+    from playwright.sync_api import sync_playwright
+    import tempfile, http.server, threading, functools
+    with tempfile.TemporaryDirectory(prefix='bop-update-test-') as tmp:
+        root=Path(tmp); served=root/'site'; versions=[]
+        for tag in ('A','B'):
+            fixture=root/tag; native=fixture/'native';native.mkdir(parents=True)
+            (fixture/'index.html').write_text('<script>location.replace("native/")</script>')
+            (native/'index.html').write_text('<!doctype html><html><body><script src="bop-assets.js"></script><script src="main.js"></script></body></html>')
+            (native/'bop-manifest.json').write_text(json.dumps({'release':GAME_VERSION,'version':2,'fixture':tag}))
+            (native/'bop-assets.js').write_text('window.assetVersion='+json.dumps(tag)+';')
+            (native/'bop-worker.js').write_text('// version test fixture')
+            (native/'main.js').write_text('window.engineVersion='+json.dumps(tag)+';')
+            finalize(fixture);versions.append(fixture)
+        shutil.copytree(versions[0],served)
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def end_headers(self):
+                self.send_header('Cache-Control','no-store');super().end_headers()
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(served)))
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:
+            with sync_playwright() as p:
+                args={'headless':True,'args':['--no-sandbox']}
+                if os.environ.get('BOP_CHROMIUM'):args['executable_path']=os.environ['BOP_CHROMIUM']
+                browser=p.chromium.launch(**args);context=browser.new_context();page=context.new_page()
+                url=f'http://127.0.0.1:{server.server_port}/native/'
+                page.goto(url);page.wait_for_function('window.engineVersion === "A" && window.assetVersion === "A"',timeout=80000)
+                page.evaluate("""async()=>{localStorage.setItem('bop-cup-stats-v28','test-history');const c=await caches.open('battle-of-power-assets-v1:/native/');await c.put('/native/asset-blobs/test.bin',new Response('saved-fighter'));}""")
+                # Another native tab blocks activation. A failed check must not destroy A.
+                other=context.new_page();other.goto(url);other.wait_for_function('window.engineVersion === "A"',timeout=30000)
+                shutil.copytree(versions[1],served,dirs_exist_ok=True)
+                page.on('dialog',lambda d:d.accept())
+                page.evaluate('BOPVersion.refresh()');assert page.evaluate("BOPVersion.snapshot().status.includes('Another Battle of Power window')")
+                assert page.evaluate('window.engineVersion')=='A'
+                other.close()
+                page.reload();page.wait_for_function('window.engineVersion === "B" && window.assetVersion === "B"',timeout=80000)
+                assert page.evaluate("localStorage.getItem('bop-cup-stats-v28')")=='test-history'
+                assert page.evaluate("""async()=>{const c=await caches.open('battle-of-power-assets-v1:/native/');return (await c.match('/native/asset-blobs/test.bin')).text();}""")=='saved-fighter'
+                context.set_offline(True);page.reload();page.wait_for_function('window.engineVersion === "B"',timeout=30000)
+                browser.close()
+        finally:server.shutdown();server.server_close()
+    print('Verified real browser startup, two-release update, other-tab protection, saved resources and offline fallback')
+
 def browser_smoke(site):
+    version_update_smoke()
     # Real browser asset path; no game rendering or fake gameplay assertions.
     from playwright.sync_api import sync_playwright
     import http.server, threading, functools
