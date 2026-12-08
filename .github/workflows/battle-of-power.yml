@@ -125,11 +125,18 @@ jobs:
           node --check _site/native/main.js
           node --check _site/sw.js
           python3 tools/optimize-native.py verify _site
+      - name: Save reusable asset compression cache
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.range_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .bop-range-cache
+          key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-${{ steps.keys.outputs.native }}
       - name: Test actual packaged assets in Chromium before deploy
         run: |
           python3 -m pip install playwright
-          # Tests use headless Chromium only, not the full desktop browser.
-          python3 -m playwright install --with-deps --only-shell chromium
+          # Full Chromium in its modern headless mode for service-worker lifecycle tests.
+          python3 -m playwright install --with-deps --no-shell chromium
           python3 tools/optimize-native.py smoke _site
       - name: Save validated reusable native build
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
@@ -138,13 +145,6 @@ jobs:
         with:
           path: _bop-native
           key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
-      - name: Save reusable asset compression cache
-        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.range_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: .bop-range-cache
-          key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-${{ steps.keys.outputs.native }}
       - name: Build summary
         run: |
           {
