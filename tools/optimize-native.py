@@ -3,8 +3,8 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
-GAME_VERSION = "3.2.0"
-GAME_TITLE = "Combat Mastery"
+GAME_VERSION = "3.3.0"
+GAME_TITLE = "Awakening & Recovery"
 
 
 def snd_entries(data):
@@ -1209,7 +1209,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -1637,6 +1637,7 @@ def native_selftest(upstream):
     bop30_selftest()
     bop30_path_selftest()
     bop32_selftest()
+    bop33_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
     # Also compile its WebAssembly finalizer path. This is not a full match test.
     import tempfile
@@ -2599,6 +2600,22 @@ def bop30_discover(directory,files,known):
       'mobility':r'\b(?:teleport(?:ation)?|evade|evasion|dodge|substitution|shunshin|flash[ -]?step)\b',
       'special':r'\b(?:special[ -]?(?:attack|move)|special)\b',
     }
+    # Bounded static search of explicitly referenced helper/continuation states.
+    # No inference from arbitrary state numbers; helper attacks must reach actual hit logic.
+    def indirect_attack(n):
+        seen={n}; frontier=[n]
+        for depth in range(3):
+            nxt=[]
+            for state in frontier:
+                for _,body in blocks.get(state,[]):
+                    typ=_bop25_field(body,'type').lower()
+                    if typ in ('hitdef','projectile','reversaldef'):return True
+                    dest=_bop25_field(body,'stateno' if typ=='helper' else 'value') if typ in ('helper','changestate') else ''
+                    if dest.isdigit() and int(dest)>=200 and int(dest) not in seen and len(seen)<48:
+                        seen.add(int(dest));nxt.append(int(dest))
+            frontier=nxt
+            if not frontier:break
+        return False
     # Do not infer that a random state is a form just from its number or artwork.
     for n,rr in sorted(routes.items()):
         if n not in defs:continue
@@ -2628,6 +2645,8 @@ def bop30_discover(directory,files,known):
             v=_bop25_field(b,'value')
             if _bop25_field(b,'type').lower()=='poweradd' and re.fullmatch(r'-[1-9]\d*',v):costs.append(-int(v))
         paid=min(max(thresholds,default=0),max(costs,default=0))
+        if not attack and paid>=100 and text and not re.search(patterns['form'],text,re.I):
+            attack=indirect_attack(n)
         kind=known_kind
         if not kind:
             if not attack and re.search(patterns['form'],text,re.I):kind='form'
@@ -2700,7 +2719,7 @@ def bop30_tune_clone(clone,kind,num):
     # Own per-state recency, not just the previous ability of a given class.
     # All generated routes share the same cooldown table with observed native routes.
     clone=_bop25_gate(clone,'Map(bop30_cd_'+str(num)+') <= 0')
-    if kind=='charge':clone=_bop25_gate(clone,'Power < PowerMax * 0.75')
+    if kind=='charge':clone=_bop25_gate(clone,'Power < PowerMax && (Power < PowerMax * 0.75 || Map(bop33_save) > 0)')
     return re.sub(r'(?im)(^[ \t]*triggerall[ \t]*=[ \t]*Random[ \t]*<[ \t]*)([^;\r\n]+)',lambda m:m[1]+'('+m[2].strip()+') + Map(bop30_'+kind+'_bias) - 18 * Map(bop30_seen_'+str(num)+')'+(' + 24 * Map(bop32_open)' if kind in ('super','special','counter','mobility','form') else ''),clone,count=1)
 
 # No direct hitpoint, energy, damage, collision or winner modifications.
@@ -2729,6 +2748,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  if !m.bop30Known {return};profile:=m.bop30Profile
  if c.mapArray==nil {c.mapArray=make(map[string]float32)}
  own:=c.ss.sb.playerNo==c.playerNo
+ c.mapArray["bop33_own"]=0;if own {c.mapArray["bop33_own"]=1}
  if own {
   if a,ok:=profile.abilities[c.ss.no];ok {
    // Start the recovery window after the active ability finishes, not while it is still animating.
@@ -2801,6 +2821,184 @@ def patch_bop31_audio(src):
         print(f'WARNING: V3.1 native BGM ducking unavailable; expected 2 music paths, found {hits}',flush=True)
     (src/'bop31_audio.go').write_text('package main\nimport ("sync/atomic"; "time"; "github.com/gopxl/beep/v2")\nvar bop31DuckUntil atomic.Int64\nfunc bop31Ducking(kind string) {\n var ms int64\n switch kind {case "form":ms=650;case "super":ms=470;case "clash":ms=550;case "ko":ms=1000;default:return}\n deadline:=time.Now().UnixMilli()+ms\n for {old:=bop31DuckUntil.Load();if old>=deadline || bop31DuckUntil.CompareAndSwap(old,deadline) {return}}\n}\ntype bop31BgmDucker struct {source beep.Streamer; gain float64}\nfunc (d *bop31BgmDucker) Stream(samples [][2]float64)(int,bool) {\n n,ok:=d.source.Stream(samples)\n target:=1.0;if time.Now().UnixMilli()<bop31DuckUntil.Load(){target=.60}\n // Smooth transition over a short block; no per-sample clock, no locks or extra buffers.\n for i:=0;i<n;i++ {d.gain+=(target-d.gain)*.0015;samples[i][0]*=d.gain;samples[i][1]*=d.gain}\n return n,ok\n}\nfunc (d *bop31BgmDucker) Err() error {return d.source.Err()}\n')
 
+
+# V3.3: one bounded native decision scan. All eligible routes compete on rank,
+# rather than the first matching controller winning. Only generated routes change.
+def bop33_rank_block(raw):
+    blocks=_bop25_blocks(raw); routes=[]
+    for a,z,n,k,h,b in blocks:
+        m=re.search(r'\bBOP28 (form|super|charge|counter|mobility|special) (\d+)\]',h)
+        if n!=-2 or k!='state' or not m:continue
+        kind,num=m[1],int(m[2]);tr=bop28_triggers(b)
+        # Remove just the generated probability line, not original native random predicates.
+        gates=[(g,v) for g,v in tr if not (g=='triggerall' and re.match(r'(?i)Random\s*<',v) and 'bop30_'+kind+'_bias' in v)]
+        if len(gates)==len(tr):continue
+        rank='Map(bop33_rank_'+str(num)+')'
+        common=['GameTime % 3 = 0','Map(bop33_scan) > 0','Map(bop33_safe) = 0','Map(bop33_own) > 0',rank+' > 0']
+        if kind in ('special','super'):
+            common+=['(Map(bop33_save) <= 0 || Power >= PowerMax || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)']
+        if kind=='form':
+            # Keep all native form predicates, only the extra synthetic distance gate
+            # is relaxed when the opponent is idle and outside immediate guard range.
+            gates=[(g,'('+v+' || (P2MoveType = I && !InGuardDist))' if g=='triggerall' and v.startswith('(P2BodyDist X >= 45 || P2MoveType = H') else v) for g,v in gates]
+        def trigger_lines(seq):return ''.join(g+' = '+v+'\n' for g,v in seq)
+        original=trigger_lines(gates)
+        first=trigger_lines([('triggerall',v) for v in common])
+        probe='\n[State -2, BOP33 rank '+kind+' '+str(num)+']\ntype = MapSet\n'+first+'triggerall = '+rank+' > Map(bop33_pick)\n'+original+'map = "bop33_pick"\nvalue = '+rank+'\n\n'
+        # Re-evaluate all original native predicates at execution, including power,
+        # controller prerequisites and exact state/animation restrictions.
+        execute='\n[State -2, BOP33 execute '+kind+' '+str(num)+']\ntype = '+_bop25_field(b,'type')+'\n'+first+'triggerall = Map(bop33_pick) = '+rank+'\n'+original+'value = '+str(num)+'\n'
+        for field in ('anim','ctrl','persistent'):
+            v=_bop25_field(b,field)
+            if v:execute+=field+' = '+v+'\n'
+        routes.append((a,z,probe,execute+'\n',num))
+    if not routes:return raw,0
+    # A single shared random scan gives the native normal AI room to play.
+    prefix='''
+[State -2, BOP33 reset ranking]
+type = MapSet
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+trigger1 = GameTime % 3 = 0
+map = "bop33_pick"
+value = 0
+
+[State -2, BOP33 scan window]
+type = MapSet
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+trigger1 = GameTime % 3 = 0
+map = "bop33_scan"
+value = ifelse(Ctrl && MoveType = I && Random < ifelse(Power >= PowerMax * 0.75 || Map(bop33_save) > 0,850,650),1,0)
+
+'''
+    result=[];pos=0
+    for i,(a,z,probe,exe,num) in enumerate(routes):
+        result.append(raw[pos:a]);pos=z
+        if i==0:result.append(prefix+''.join(x[2] for x in routes)+''.join(x[3] for x in routes))
+    result.append(raw[pos:]);return ''.join(result),len(routes)
+
+BOP33_GO=r'''
+// The actual state controller evaluates prerequisites. These maps only rank choices.
+type bop33Route struct {kind int; cost, ordinal int32; key string}
+var bop33KeyCache=map[string]string{}
+func bop33Key(def string) string {
+ if k,ok:=bop33KeyCache[def];ok{return k}
+ k:=strings.ToLower(strings.TrimSuffix(path.Base(strings.ReplaceAll(def,"\\","/")),".def"))
+ if len(bop33KeyCache)<256 {bop33KeyCache[def]=k};return k
+}
+func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
+ if m.state==-999 {c.mapArray["bop33_safe"]=0;if bop33Safe(){c.mapArray["bop33_safe"]=1}}
+ if tick%12!=0 && m.state!=-999{return}
+ routes:=bop33Routes[bop30Key(c)];if len(routes)==0{return}
+ power:=c.getPower();maxPower:=c.powerMax
+ age:=Max(int32(0),tick-m.bop31Start)
+ // Bounded saving window: only if an unused full-meter form exists. Never grants power.
+ save:=false
+ if maxPower>0 && age>=240 && age%960<420 && power<maxPower && c.life*5>c.lifeMax {
+  for n,r:=range routes {if r.kind==0 && r.cost>=maxPower*9/10 && r.cost<=maxPower && m.bop31Counts[n]==0 {save=true;break}}
+ }
+ c.mapArray["bop33_save"]=0;if save {c.mapArray["bop33_save"]=1}
+ for n,r:=range routes {
+  used:=m.bop31Counts[n]
+  score:=int32(w[r.kind])+70
+  if used==0 {score+=65;if r.kind==0 {score+=100};if r.kind==1 {score+=40}} else {score-=Min(used, int32(8))*24}
+  if r.kind==0 && m.bop31Form>=0 && n!=m.bop31Form {score+=55}
+  if r.kind==2 {score-=30;if save {score+=230}}
+  if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=45}
+  if tick<m.bop31FollowUntil && (r.kind==1 || r.kind==5) {score+=35}
+  // Randomized but deterministic for this short planning epoch; order independent.
+  v:=uint32(n)*2654435761 ^ uint32(tick/12)*2246822519 ^ uint32(c.id)*3266489917 ^ uint32(m.bop30Strategy+1)*668265263
+  v^=v>>16;v*=2246822519;v^=v>>13
+  score+=int32(v%121)
+  // Rank is exactly representable in float32, unique within the fighter.
+  rank:=Max(int32(1),score)*1024+r.ordinal
+  c.mapArray[r.key]=float32(rank)
+ }
+}
+func bop33Frame(s *System) {
+ bop29Event("flightPause","",0,int32(s.supertime))
+ for _,group:=range s.chars {
+  if len(group)==0 || group[0]==nil {continue};c:=group[0]
+  if c.teamside<0 || c.teamside>1 || !c.activelyFighting(){continue}
+  side:=c.teamside+1
+  bop29Event("flightState","",side,c.ss.no)
+  bop29Event("flightLife","",side,c.life)
+  bop29Event("flightPower","",side,c.getPower())
+  bop29Event("flightHelpers","",side,int32(len(group)-1))
+  own:=int32(0);if c.ss.sb.playerNo==c.playerNo {own=1};bop29Event("flightOwn","",side,own)
+ }
+}
+'''
+
+def patch_bop33(upstream,profiles):
+    for directory in bop30_playable_dirs(upstream):
+        r=profiles.get(directory.name)
+        if not r:continue
+        issues=[];files=bop28_scripts(directory,bop27_def(directory),issues)
+        if issues:continue
+        count=0
+        for p in files:
+            raw=p.read_bytes().decode('latin1');out,n=bop33_rank_block(raw)
+            if n:p.write_bytes(out.encode('latin1'));count+=n
+        r['rankedRoutes']=count
+    p=upstream/'engine/src/bop29_director.go';s=p.read_text()
+    # Cache path normalization in the hot director path.
+    s=re.sub(r'func bop29Profile\(def string,n int32\) string \{[^\n]*\}', 'func bop29Profile(def string,n int32) string {return bop29Profiles[bop33Key(def)][n]}',s,count=1)
+    s=re.sub(r'func bop30Key\(c \*Char\) string \{[^\n]*\}', 'func bop30Key(c *Char) string {return bop33Key(c.gi().def)}',s,count=1)
+    s=once(s,' bop31Preferences(c,m,e,tick,&w)',' bop31Preferences(c,m,e,tick,&w)\n bop33Rank(c,m,tick,w)','V3.3 rank tick')
+    s=once(s,'if bop296Frames%45==0 {bop29Event("heartbeat","",int(state),s.matchTime)}','if bop296Frames%45==0 {bop29Event("heartbeat","",int(state),s.matchTime)}\n if bop296Frames%90==0 {bop33Frame(s)}','V3.3 flight snapshot')
+    lines=[]
+    for key,r in sorted(profiles.items()):
+        catalog={a['state']:a for a in r.get('catalog',[])};entries=[]
+        routes={n:i for i,k in enumerate(BOP30_KINDS) for n in r.get(k,[])}
+        for i,(n,kind) in enumerate(sorted(routes.items()),1):
+            a=catalog.get(n,{});cost=max([a.get('costEvidence',0)]+[int(m[1]) for x in a.get('requirements',[]) if (m:=re.fullmatch(r'(?i)power\s*(?:>=|=)\s*(\d+)',x))])
+            entries.append(f'{n}:{{{kind},{cost},{i},"bop33_rank_{n}"}}')
+        lines.append(json.dumps(key)+':{'+','.join(entries)+'},')
+    s+='\n'+BOP33_GO+'\nvar bop33Routes=map[string]map[int32]bop33Route{\n'+'\n'.join(lines)+'\n}\n';p.write_text(s)
+    for suffix,fn in [('js','func bop33Safe() bool {v:=js.Global().Get("BOP33SafeMode");return v.Type()==js.TypeBoolean && v.Bool()}'),('native','func bop33Safe() bool {return false}')]:
+        p=upstream/('engine/src/bop29_event_'+suffix+'.go');p.write_text(p.read_text()+'\n'+fn+'\n')
+    patch_bop33_cup(upstream)
+    print('V3.3 ranked routes:',{k:v.get('rankedRoutes',0) for k,v in profiles.items()},flush=True)
+
+def patch_bop33_cup(upstream):
+    p=upstream/'engine/external/script/main.lua';s=p.read_text()
+    s=once(s,"    ui('begin',table.concat(players,','))",'''    -- Checkpoint replay: only previously recorded winners for the exact bracket pair.
+    local replay={}
+    for row in ui('resumeHistory'):gmatch('[^;]+') do
+        local r,a,b,w=row:match('^(%d+),(%d+),(%d+),(%d+)$')
+        if r then replay[#replay+1]={tonumber(r),tonumber(a),tonumber(b),tonumber(w)} end
+    end
+    ui('begin',table.concat(players,','))''','V3.3 replay checkpoint')
+    s=once(s,'            local winner=nil\n            local attempt=0', '''            local winner=nil
+            local saved=replay[completed+1]
+            local restored=false
+            if saved and saved[1]==round and saved[2]==left and saved[3]==right and (saved[4]==left or saved[4]==right) then
+                winner=saved[4];restored=true
+            elseif saved then
+                replay={}
+                ui('resumeReject','Saved result did not match the current bracket. Remaining fixtures will be played.')
+            end
+            local attempt=0''','V3.3 validate saved winner')
+    s=once(s,"            ui('result',table.concat({round,left,right,winner,completed,total},','))\n            if not waitBetween(132) then finish('abort','Tournament cancelled.'); return end",'''            if restored then
+                ui('replay',table.concat({round,left,right,winner,completed,total},','))
+            else
+                ui('result',table.concat({round,left,right,winner,completed,total},','))
+                if not waitBetween(132) then finish('abort','Tournament cancelled.'); return end
+            end''','V3.3 restore only completed fixtures')
+    p.write_text(s)
+
+def bop33_selftest():
+    b='type=ChangeState\ntriggerall=Power >= 3000\ntriggerall=var(2)=0\ntrigger1=AILevel > 0\nvalue=900\n'
+    c=bop28_clone('fixture','form',900,b);assert c
+    d=bop30_tune_clone(c,'form',900)
+    raw='[Statedef -2]\n'+d+'[State -2, native]\ntype=Null\ntrigger1=1\n'
+    out,n=bop33_rank_block(raw);assert n==1 and out.count('Power >= 3000')==2 and out.count('var(2)=0')==2
+    assert 'Map(bop33_pick) = Map(bop33_rank_900)' in out and 'Map(bop33_safe) = 0' in out
+    assert out.index('BOP33 rank form')<out.index('BOP33 execute form')<out.index('State -2, native')
+    assert 'Map(bop30_form_bias)' not in out and 'type=Null' in out
+    print('V3.3 native ranking and prerequisite selftest passed',flush=True)
+
+
 def patch_bop30(upstream,profiles):
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
     s=once(s,'import ("path"; "strings")','import ("path"; "strings"; "time")','V3.0 strategy RNG')
@@ -2851,7 +3049,7 @@ def apply_bop28(upstream):
         catalog=bop30_discover(directory,files,known)
         profile={kind:list(known.get(kind,[])) for kind in BOP30_KINDS}
         for n,item in catalog.items():
-            if item['candidate'] and n not in profile[item['kind']] and len(profile[item['kind']])<32:profile[item['kind']].append(n)
+            if item['candidate'] and n not in profile[item['kind']] and len(profile[item['kind']])<96:profile[item['kind']].append(n)
         states=set(); candidates={}; insertion=None
         for path in files:
             raw=path.read_bytes().decode('latin1')
