@@ -566,7 +566,7 @@ async function verifiedShell(path){
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const existed=(await caches.keys()).includes(CACHE),c=await caches.open(CACHE);
  try{for(let i=0;i<FILES.length;i+=4){const batch=await Promise.all(FILES.slice(i,i+4).map(verifiedShell));for(const [u,r] of batch)await c.put(u,r);}}
- catch(e){if(!existed)await caches.delete(CACHE);throw e;}
+ catch(e){console.error('BOP shell installation failed:',String(e));if(!existed)await caches.delete(CACHE);throw e;}
 })()));
 self.addEventListener('message',event=>{const d=event.data,port=event.ports[0];
  if(d?.type==='BOP_BUILD_INFO'){port?.postMessage(BUILD);return;}
@@ -1333,22 +1333,68 @@ def version_update_smoke():
             with sync_playwright() as p:
                 args={'headless':True,'args':['--no-sandbox']}
                 if os.environ.get('BOP_CHROMIUM'):args['executable_path']=os.environ['BOP_CHROMIUM']
-                browser=p.chromium.launch(**args);context=browser.new_context();page=context.new_page()
-                url=f'http://127.0.0.1:{server.server_port}/native/'
-                page.goto(url);page.wait_for_function('window.engineVersion === "A" && window.assetVersion === "A"',timeout=80000)
+                else:args['channel']='chromium'
+                browser=p.chromium.launch(**args);context=browser.new_context()
+                from playwright.sync_api import Error as BrowserError
+                import time
+                errors=[]
+                def new_page():
+                    pg=context.new_page()
+                    pg.on('pageerror',lambda e:errors.append(str(e)))
+                    pg.on('console',lambda msg:errors.append(msg.text) if msg.type=='error' else None)
+                    pg.on('requestfailed',lambda req:errors.append(f'{req.url}: {req.failure}'))
+                    return pg
+                def snapshot(pg):
+                    try:
+                        return pg.evaluate("""async()=>{
+                          const reg=await navigator.serviceWorker.getRegistration();
+                          return {url:location.href,version:window.BOPVersion?.snapshot(),
+                            startup:document.getElementById('bop-version-start')?.textContent,
+                            engine:window.engineVersion,asset:window.assetVersion,
+                            controller:navigator.serviceWorker.controller?.state,
+                            active:reg?.active?.state,waiting:reg?.waiting?.state,installing:reg?.installing?.state};
+                        }""")
+                    except BrowserError as exc:return {'snapshotError':str(exc)}
+                def wait_build(pg,tag,phase,seconds=80):
+                    # Poll through document replacement and background-tab throttling.
+                    # No success unless BOTH the actual scripts and controlling worker match.
+                    expected=json.loads((versions[0 if tag=='A' else 1]/'build.json').read_text())['id']
+                    deadline=time.monotonic()+seconds;last=None
+                    print(f'Version smoke: {phase}, expecting {tag} ({expected})',flush=True)
+                    while time.monotonic()<deadline:
+                        try:
+                            ok=pg.evaluate("""async ([tag,id])=>{
+                              if(window.engineVersion!==tag || window.assetVersion!==tag || window.BOPVersion?.installed?.id!==id)return false;
+                              const w=navigator.serviceWorker.controller;if(!w)return false;
+                              return await new Promise(resolve=>{const c=new MessageChannel();const t=setTimeout(()=>{c.port1.close();resolve(false)},700);c.port1.onmessage=e=>{clearTimeout(t);c.port1.close();resolve(e.data?.id===id)};try{w.postMessage({type:'BOP_BUILD_INFO'},[c.port2])}catch{clearTimeout(t);resolve(false)}});
+                            }""",[tag,expected])
+                            if ok:print(f'Version smoke: {phase} passed',flush=True);return
+                        except BrowserError as exc:last=str(exc)
+                        pg.wait_for_timeout(200)
+                    raise AssertionError(f'{phase} failed: {snapshot(pg)!r}; browser errors={errors[-12:]!r}; last poll={last!r}')
+                page=new_page();url=f'http://127.0.0.1:{server.server_port}/native/'
+                page.goto(url,wait_until='domcontentloaded');wait_build(page,'A','cold startup')
                 page.evaluate("""async()=>{localStorage.setItem('bop-cup-stats-v28','test-history');const c=await caches.open('battle-of-power-assets-v1:/native/');await c.put('/native/asset-blobs/test.bin',new Response('saved-fighter'));}""")
-                # Another native tab blocks activation. A failed check must not destroy A.
-                other=context.new_page();other.goto(url);other.wait_for_function('window.engineVersion === "A"',timeout=30000)
+                # Another native tab must block activation. Explicitly foreground the
+                # test page before calling refresh so timers are not background-throttled.
+                other=new_page();other.goto(url,wait_until='domcontentloaded');wait_build(other,'A','second tab',30)
+                page.bring_to_front()
                 shutil.copytree(versions[1],served,dirs_exist_ok=True)
                 page.on('dialog',lambda d:d.accept())
-                page.evaluate('BOPVersion.refresh()');assert page.evaluate("BOPVersion.snapshot().status.includes('Another Battle of Power window')")
+                page.evaluate('BOPVersion.refresh()')
+                assert page.evaluate("BOPVersion.snapshot().status.includes('Another Battle of Power window')"),snapshot(page)
                 assert page.evaluate('window.engineVersion')=='A'
-                other.close()
-                page.reload();page.wait_for_function('window.engineVersion === "B" && window.assetVersion === "B"',timeout=80000)
+                print('Version smoke: other-tab protection passed',flush=True)
+                other.close();page.bring_to_front()
+                # Exercise startup update after closing the other browsing context.
+                # A cache-busting navigation is still handled by the production SW; it
+                # is not a bypass of integrity or activation checks.
+                page.goto(url+'?bop-test-reopen=1',wait_until='domcontentloaded')
+                wait_build(page,'B','automatic A-to-B startup update')
                 assert page.evaluate("localStorage.getItem('bop-cup-stats-v28')")=='test-history'
                 assert page.evaluate("""async()=>{const c=await caches.open('battle-of-power-assets-v1:/native/');return (await c.match('/native/asset-blobs/test.bin')).text();}""")=='saved-fighter'
-                context.set_offline(True);page.reload();page.wait_for_function('window.engineVersion === "B"',timeout=30000)
-                browser.close()
+                context.set_offline(True);page.reload(wait_until='domcontentloaded');wait_build(page,'B','offline fallback',30)
+                context.close();browser.close()
         finally:server.shutdown();server.server_close()
     print('Verified real browser startup, two-release update, other-tab protection, saved resources and offline fallback')
 
@@ -1367,6 +1413,7 @@ def browser_smoke(site):
         with sync_playwright() as p:
             args={'headless':True,'args':['--no-sandbox']}
             if os.environ.get('BOP_CHROMIUM'): args['executable_path']=os.environ['BOP_CHROMIUM']
+            else: args['channel']='chromium'
             b=p.chromium.launch(**args); context=b.new_context(); page=context.new_page()
             page.set_default_timeout(180000)
             url=f'http://127.0.0.1:{server.server_port}/native/bop-ci-smoke.html'
