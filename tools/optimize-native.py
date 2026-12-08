@@ -3,8 +3,8 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
-GAME_VERSION = "2.9"
-GAME_TITLE = "Battle Evolution"
+GAME_VERSION = "2.9.1"
+GAME_TITLE = "Battle Evolution • Arena Interface"
 
 
 def snd_entries(data):
@@ -328,6 +328,8 @@ def decoded_blob(blobs,e):
     return raw
 
 def package(web):
+    ui=Path(__file__).resolve().parents[1]/'_fiiight'/'bop-ui'
+    if ui.is_dir(): shutil.copytree(ui,web/'bop-ui',dirs_exist_ok=True)
     blobs=web/'asset-blobs'; blobs.mkdir(exist_ok=True)
     entries=[]; dirs=[]; seen=set(); range_report=[]
     with zipfile.ZipFile(web/'content.zip') as z, (web/'content.zip').open('rb') as source:
@@ -439,7 +441,7 @@ def finalize(site):
     (site/'manifest.webmanifest').write_text(json.dumps({'id':'./','name':'Battle of Power','short_name':'Battle of Power','start_url':'./native/','scope':'./','display':'standalone','theme_color':'#11151e','background_color':'#0b0e16','icons':icons},separators=(',',':')))
     files=['index.html','manifest.webmanifest','native/index.html','native/bop-manifest.json','native/bop-assets.js','native/bop-worker.js']
     for f in sorted(native.rglob('*')):
-        if f.is_file() and 'asset-blobs' not in f.parts and f.name not in ('bop-audio-report.json','bop-network-report.json','loader.js','assets-cdn.js') and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2'):
+        if f.is_file() and 'asset-blobs' not in f.parts and f.name not in ('bop-audio-report.json','bop-network-report.json','loader.js','assets-cdn.js') and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2','.webp'):
             rel=f.relative_to(site).as_posix()
             if rel not in files: files.append(rel)
     for p in files:
@@ -732,6 +734,7 @@ def title_art(motif,art):
     if not art.is_file():raise ValueError('Upload menu-background.png into repository root')
     png=art.read_bytes()
     if png[:8]!=b'\x89PNG\r\n\x1a\n' or struct.unpack_from('>II',png,16)!=(1280,720):raise ValueError('Expected 1280x720 PNG title artwork')
+    png=arena_title_cards(png,motif.parents[3]/'bop-ui')
     sff=motif.parent/'system.sff';data=sff.read_bytes()
     text=motif.read_bytes()
     # Use a native screenpack sprite, not a CSS image over the game canvas.
@@ -1140,6 +1143,7 @@ def prepare_v10(upstream):
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
     simplify_title_menu(motif)
+    build_arena_ui(upstream)
     if not title_art(motif,Path(__file__).resolve().parents[1]/"menu-background.png"):
         raise ValueError("Native title art not installed; retaining previous deployment")
     versus_art(motif,Path(__file__).resolve().parents[1]/"versus-background.png")
@@ -1209,6 +1213,9 @@ def verify_site(site):
         assert {(29999,0),(29999,1),(29999,2)}<=ids,'Native artwork sprites missing'
         assert b'spriteno = 29999,2' in motif and b'moveoveremptyboxes = 0' in motif and b'showemptyboxes = 0' in motif, 'Native selection redesign missing'
         assert not re.search(rb'(?im)^[ \t]*cell\.[^=\r\n]*-[^=\r\n]*\.projection[ \t]*=',motif), 'Perspective grid remains'
+        ui=web/'bop-ui'; catalog=json.loads((ui/'portraits.json').read_text())
+        assert (ui/'arena.webp').is_file() and (ui/'versus.webp').is_file(), 'Arena UI backgrounds missing'
+        assert all((ui/(key+'.webp')).is_file() for key in catalog['available']), 'Arena portrait missing'
         print('Verified native title, selection and VS artwork in packaged archive')
         script_entry=next((e for e in m['entries'] if e['path'].lower()=='external/script/main.lua'),None)
         assert script_entry and b'bopCupRun' in entry_bytes(script_entry), 'Tournament native controller missing'
@@ -2166,10 +2173,14 @@ def bop27_select_art(layout):
     im=Image.new('RGB',(1280,720),(9,13,23));d=ImageDraw.Draw(im)
     for y in range(720):
         t=y/720;d.line((0,y,1279,y),fill=(int(8+14*t),int(14+10*t),int(25+15*t)))
+    # Arena-style diagonal light trails; static artwork, no runtime GPU cost.
+    for j in range(17):
+        x=j*91-260
+        d.line((x,720,x+360,0),fill=(18+j%3*3,28+j%4*2,44+j%5*2),width=2 if j%4 else 5)
     # Modern graphic panels, angular silhouettes, cool/warm player accents.
     d.polygon([(0,87),(265,87),(239,606),(0,606)],fill=(16,32,49),outline=(44,111,157),width=2)
     d.polygon([(1015,87),(1280,87),(1280,606),(1041,606)],fill=(44,22,32),outline=(151,61,77),width=2)
-    d.rectangle((0,0,1280,83),fill=(5,10,17));d.line((0,83,1280,83),fill=(225,184,114),width=2)
+    d.rectangle((0,0,1280,83),fill=(5,10,17));d.polygon([(0,0),(445,0),(402,83),(0,83)],fill=(23,35,51));d.line((0,83,1280,83),fill=(225,184,114),width=2)
     d.rectangle((0,621,1280,719),fill=(5,10,17));d.line((0,621,1280,621),fill=(63,76,97),width=1)
     def f(s,b=True):return ImageFont.truetype('DejaVuSans-Bold.ttf' if b else 'DejaVuSans.ttf',s)
     d.text((30,20),'BATTLE OF POWER',font=f(28),fill=(240,205,146));d.text((1250,25),'CHOOSE YOUR FIGHTER',font=f(22),fill=(224,231,242),anchor='ra')
@@ -2178,7 +2189,8 @@ def bop27_select_art(layout):
     chars=layout['roster'].parent.parent/'chars';w=layout['cellw'];h=layout['cellh'];loaded=[]
     for i,key in enumerate(layout['keys']):
         x=layout['x']+(i%layout['cols'])*(w+layout['gap']);y=layout['y']+(i//layout['cols'])*(h+layout['gap']);name=BOP27_NAMES.get(key,key.replace('_',' ').upper());accent=(87,185,247) if key in BOP27_ONEPIECE else (249,153,88) if key!='randomselect' else (222,193,123)
-        d.rounded_rectangle((x,y,x+w-1,y+h-1),radius=6,fill=(23,34,52),outline=accent,width=2)
+        d.rounded_rectangle((x,y,x+w-1,y+h-1),radius=5,fill=(23,34,52),outline=accent,width=2)
+        d.polygon([(x,y),(x+25,y),(x,y+25)],fill=accent)
         labelh=24 if h>=90 else max(12,h//4);iw=w-6;ih=h-labelh-5
         try:
             if key=='randomselect':raise ValueError('Random slot')
@@ -2454,12 +2466,64 @@ func bop29Event(kind,name string,side int,value int32) {}
     main=upstream/'engine/external/script/main.lua';s=main.read_text()
     table='{'+','.join('['+json.dumps(k)+']='+json.dumps(v,ensure_ascii=False) for k,v in sorted(bop29_universes(upstream).items()))+'}'
     s=once(s,'local roster, valid, names = {}, {}, {}','local roster, valid, names, universes = {}, {}, {}, {}\n    local universeById='+table,'V2.9 universe metadata')
-    s=once(s,"roster[#roster+1] = tostring(ref)..'\\t'..name","local key=path:match('([^/]+)%.def$') or path:match('([^/]+)$') or path\n            universes[ref]=universeById[key] or 'Unassigned'\n            roster[#roster+1] = tostring(ref)..'\\t'..name..'\\t'..universes[ref]",'V2.9 roster data')
+    s=once(s,"roster[#roster+1] = tostring(ref)..'\\t'..name","local key=path:match('([^/]+)%.def$') or path:match('([^/]+)$') or path\n            universes[ref]=universeById[key] or 'Unassigned'\n            roster[#roster+1] = tostring(ref)..'\\t'..name..'\\t'..universes[ref]..'\\t'..key",'V2.9 roster data')
     s=once(s,"    if #roster < 2 then finish",BOP29_LUA+'\n    if #roster < 2 then finish','V2.9 native competition')
     anchor="local wins, seconds, level, seed, ids = cmd:match('^start|(%d+)|(%d+)|(%d+)|(%a+)|([%d,]+)$')"
     s=once(s,anchor,"local mode, extraWins, extraSeconds, repeats, extraIds = cmd:match('^extra|(%a+)|(%d+)|(%d+)|(%d+)|([%d,]+)$')\n    "+anchor+"\n    if mode then wins,seconds,level,seed,ids=extraWins,extraSeconds,8,'manual',extraIds end",'V2.9 competition parser')
     s=once(s,"    if seed=='random' then main.f_tableShuffle(players) end","    if mode then\n        repeats=tonumber(repeats)\n        if (mode~='power' and mode~='wars' and mode~='lab') or not repeats or repeats<1 or repeats>4 then finish('extraAbort','Invalid competition.');return end\n        if mode=='power' and #players<4 then finish('extraAbort','At least four participants are required.');return end\n        if mode=='lab' and repeats~=2 and repeats~=4 then finish('extraAbort','Choose two or four repeats.');return end\n        if mode=='wars' then for _,id in ipairs(players) do if universes[id]=='Unassigned' then finish('extraAbort','Assign every selected fighter to a universe first.');return end end end\n        if mode=='power' then main.f_tableShuffle(players) end\n        runExtra(mode,players,wins,seconds,repeats);return\n    end\n    if seed=='random' then main.f_tableShuffle(players) end",'V2.9 dispatch')
     main.write_text(s)
+
+
+
+def arena_title_cards(png,ui):
+    """Paint behind native title entries; native navigation and active label remain live."""
+    from PIL import Image,ImageDraw,ImageOps
+    with Image.open(io.BytesIO(png)) as src: im=src.convert('RGBA')
+    cards=Image.new('RGBA',im.size);d=ImageDraw.Draw(cards)
+    # Existing native title menu at 72,322 with 58-pixel row spacing.
+    for i,key in enumerate(('luffy','guy','madara','naruto','law')):
+        y=300+i*58
+        points=[(42,y),(418,y),(442,y+25),(418,y+52),(42,y+52)]
+        d.polygon(points,fill=(10,19,33,235),outline=(83,104,138,230),width=1)
+        d.line((42,y+1,42,y+51),fill=(242,186,102,255),width=4)
+        path=ui/(key+'.webp')
+        if path.is_file():
+            with Image.open(path) as src: art=src.convert('RGBA')
+            art=ImageOps.contain(art,(91,65),Image.Resampling.LANCZOS)
+            # Stay inside the row and leave the native text area clear.
+            layer=Image.new('RGBA',(100,50));layer.alpha_composite(art,(max(0,(100-art.width)//2),0))
+            cards.alpha_composite(layer,(318,y+1))
+    im.alpha_composite(cards);b=io.BytesIO();im.convert('RGB').save(b,format='PNG',optimize=True);return b.getvalue()
+
+def build_arena_ui(upstream):
+    from PIL import Image, ImageOps, ImageDraw
+    root=upstream/'bop-ui'; root.mkdir(exist_ok=True)
+    keys=bop27_roster(upstream/'content/data/select.def')
+    found=[]; missing=[]
+    for key in dict.fromkeys(keys):
+        if key=='randomselect' or not re.fullmatch(r'[a-z0-9_-]+',key): continue
+        folder=upstream/'content/chars'/key
+        try:
+            refs=bop27_def(folder)
+            if not refs or 'sprite' not in refs: raise ValueError('Missing sprite definition')
+            art=bop27_portrait(bop27_path(folder,refs['sprite']).read_bytes())
+            # Keep transparency and full artwork; CSS handles cinematic crops.
+            art.thumbnail((512,512),Image.Resampling.LANCZOS)
+            art.save(root/(key+'.webp'),'WEBP',quality=87,method=5)
+            found.append(key)
+        except (ValueError,OSError,KeyError,StopIteration,struct.error,zlib.error,TypeError) as e:
+            fallback=Path(__file__).resolve().parents[1]/'menu-background.png'
+            if key=='kaido' and fallback.is_file():
+                with Image.open(fallback) as src: art=src.crop((560,0,742,160)).convert('RGBA')
+                art.save(root/(key+'.webp'),'WEBP',quality=87,method=5);found.append(key)
+            else: missing.append(key);print('Arena portrait unavailable:',key,str(e))
+    for name,src in [('arena','menu-background.png'),('versus','versus-background.png')]:
+        path=Path(__file__).resolve().parents[1]/src
+        if path.is_file():
+            with Image.open(path) as im:
+                im=im.convert('RGB');im.thumbnail((1280,720));im.save(root/(name+'.webp'),'WEBP',quality=79,method=5)
+    (root/'portraits.json').write_text(json.dumps({'available':found,'missing':missing},separators=(',',':')))
+    print('Arena UI:',len(found),'real portraits;',len(missing),'fallbacks;',sum(x.stat().st_size for x in root.iterdir()),'bytes')
 
 
 if __name__=='__main__':
