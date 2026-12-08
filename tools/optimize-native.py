@@ -3,8 +3,8 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
-GAME_VERSION = "2.9.2"
-GAME_TITLE = "Battle Evolution • Arena Interface"
+GAME_VERSION = "2.9.3"
+GAME_TITLE = "Battle Evolution • Arena Home"
 
 
 def snd_entries(data):
@@ -1201,7 +1201,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);patch_home_ui(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -1301,12 +1301,14 @@ def verify_site(site):
         assert not re.search(rb'(?im)^[ \t]*cell\.[^=\r\n]*-[^=\r\n]*\.projection[ \t]*=',motif), 'Perspective grid remains'
         ui=web/'bop-ui'; catalog=json.loads((ui/'portraits.json').read_text())
         assert (ui/'arena.webp').is_file() and (ui/'versus.webp').is_file(), 'Arena UI backgrounds missing'
+        assert (ui/'home-hero.webp').is_file(), 'Responsive home artwork missing'
         assert all((ui/(key+'.webp')).is_file() for key in catalog['available']), 'Arena portrait missing'
         print('Verified native title, selection and VS artwork in packaged archive')
         script_entry=next((e for e in m['entries'] if e['path'].lower()=='external/script/main.lua'),None)
         assert script_entry and b'bopCupRun' in entry_bytes(script_entry), 'Tournament native controller missing'
         assert b'BOPCupUI' in (web/'bop-assets.js').read_bytes(), 'Tournament browser UI missing'
         assert b'runExtra' in entry_bytes(script_entry) and b'BOP29Event' in (web/'bop-assets.js').read_bytes(), 'Battle Evolution competition hooks missing'
+        assert b'bopHomeChoice' in entry_bytes(script_entry) and b'homeOpen' in (web/'bop-assets.js').read_bytes(), 'Responsive native home bridge missing'
     print('Validated',len(checked),'content hashes, ZIP checksums, core bundle and WASM')
 
 def version_update_smoke():
@@ -1472,6 +1474,9 @@ def browser_smoke(site):
             # Test browser Cup protocol without claiming native combat has been simulated.
             page.evaluate("""()=>{const ui=BOPCupUI;ui('setup','0\\tLuffy\\n1\\tZoro\\n2\\tKaido');const panel=document.querySelector('#bop-cup-ui');const find=t=>[...panel.querySelectorAll('button')].find(b=>b.textContent===t);if(!find('Start Battle of Power Cup').disabled)throw Error('Cup accepts empty roster');if([...panel.querySelectorAll('label')].some(x=>x.textContent.includes('CPU level')))throw Error('CPU selector still visible');find('Select all').click();find('Start Battle of Power Cup').click();if(!/^start\\|2\\|99\\|8\\|random\\|0,1,2$/.test(ui('poll')))throw Error('Cup command mismatch');ui('begin','0,1,2');ui('round','1|B,0;M,1,2');ui('match','1,1,2,1,2,1');if(!panel.querySelector('.cup-tile.active'))throw Error('Active matchup missing');find('Hold bracket').click();if(ui('poll')!=='hold')throw Error('Bracket hold failed');find('Resume tournament').click();if(ui('poll')!=='')throw Error('Bracket resume failed');ui('fight');if(!panel.hidden)throw Error('Cup blocks combat');ui('recover','Test interruption');if(panel.hidden||!panel.querySelector('.cup-board'))throw Error('Cup recovery lost bracket');find('Retry same match').click();if(ui('poll')!=='retry')throw Error('Cup retry command mismatch');ui('fight');ui('result','1,1,2,2,1,2');ui('round','2|M,0,2');ui('result','2,0,2,0,2,2');ui('champion','0');if(!panel.textContent.includes('Luffy')||!panel.textContent.includes('champion'))throw Error('Cup champion missing');if(!panel.querySelector('.cup-champion')||panel.querySelectorAll('.cup-line').length<1)throw Error('Connected Cup bracket missing');find('Battle intelligence').click();if(!panel.textContent.includes('2 decisive matches')||!panel.textContent.includes('1 completed cups'))throw Error('Cup history missing');find('Back').click();find('Return to menu').click();if(ui('poll')!=='cancel')throw Error('Cup exit mismatch');ui('close');}""")
             print('Cup browser UI protocol passed')
+            # Exercise the shipped DOM and bridge commands, not a simulated combat result.
+            page.evaluate(r"""()=>{const ui=BOPCupUI,r='0\tLuffy\tOne Piece\tluffy\n1\tNaruto\tNaruto\tnaruto';if(ui('homeOpen',r)!=='ok')throw Error('Home bridge missing');const p=document.querySelector('#bop-cup-ui');const find=t=>[...p.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===t||b.textContent===t);if(p.querySelectorAll('.home-tile').length!==5||p.querySelector('.home-tile img'))throw Error('Unexpected home tiles');find('Spectate').click();if(!find('Watch battle').disabled)throw Error('Empty quick battle accepted');find('Luffy').click();find('Naruto').click();find('Watch battle').click();if(ui('homePoll')!=='quick|watch|0|1'||!p.hidden)throw Error('Quick native command mismatch');ui('homeOpen',r);find('Competitions').click();if(ui('homePoll')!=='randomtest')throw Error('Competition dispatch mismatch');ui('homeOpen',r);find('Classic menu').click();if(ui('homePoll')!=='native')throw Error('Native fallback missing');ui('homeClose');}""")
+            print('Responsive home and quick-selection browser protocol passed')
             context.close(); b.close()
     finally:
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
@@ -2677,18 +2682,13 @@ def arena_title_cards(png,ui):
     with Image.open(io.BytesIO(png)) as src: im=src.convert('RGBA')
     cards=Image.new('RGBA',im.size);d=ImageDraw.Draw(cards)
     # Existing native title menu at 72,322 with 58-pixel row spacing.
-    for i,key in enumerate(('luffy','guy','madara','naruto','law')):
+    for i in range(5):
         y=300+i*58
         points=[(42,y),(418,y),(442,y+25),(418,y+52),(42,y+52)]
         d.polygon(points,fill=(10,19,33,235),outline=(83,104,138,230),width=1)
         d.line((42,y+1,42,y+51),fill=(242,186,102,255),width=4)
-        path=ui/(key+'.webp')
-        if path.is_file():
-            with Image.open(path) as src: art=src.convert('RGBA')
-            art=ImageOps.contain(art,(91,65),Image.Resampling.LANCZOS)
-            # Stay inside the row and leave the native text area clear.
-            layer=Image.new('RGBA',(100,50));layer.alpha_composite(art,(max(0,(100-art.width)//2),0))
-            cards.alpha_composite(layer,(318,y+1))
+        # Native fallback uses a neutral arrow, not arbitrary fighter portraits.
+        d.line((405,y+18,416,y+26,405,y+34),fill=(230,197,144,235),width=3)
     im.alpha_composite(cards);b=io.BytesIO();im.convert('RGB').save(b,format='PNG',optimize=True);return b.getvalue()
 
 def build_arena_ui(upstream):
@@ -2718,8 +2718,108 @@ def build_arena_ui(upstream):
         if path.is_file():
             with Image.open(path) as im:
                 im=im.convert('RGB');im.thumbnail((1280,720));im.save(root/(name+'.webp'),'WEBP',quality=79,method=5)
+                if name=='arena':
+                    # The original title image has a logo and native menu on the left.
+                    # Crop the crossover artwork on the right so the responsive hero has no duplicate text.
+                    hero=im.crop((int(im.width*.34),0,im.width,im.height));hero.thumbnail((900,720));hero.save(root/'home-hero.webp','WEBP',quality=82,method=5)
     (root/'portraits.json').write_text(json.dumps({'available':found,'missing':missing},separators=(',',':')))
     print('Arena UI:',len(found),'real portraits;',len(missing),'fallbacks;',sum(x.stat().st_size for x in root.iterdir()),'bytes')
+
+
+# V2.9.3: native menu remains the authority for game-mode dispatch. The browser
+# renders only the home/quick-selection UI, and passes validated fighter refs.
+def patch_home_ui(upstream):
+    p=upstream/'engine/external/script/main.lua';s=p.read_text()
+    universes='{'+','.join('['+json.dumps(k)+']='+json.dumps(v,ensure_ascii=False) for k,v in sorted(bop29_universes(upstream).items()))+'}'
+    helper=r'''
+local bopHomeUniverses = __UNIVERSES__
+local function bopHomeRoster()
+    local rows,valid={},{}
+    for _,ref in ipairs(main.t_randomChars) do
+        local c=start.f_getCharData(ref)
+        if c and c.playable and not valid[ref] and (c.char or ''):lower()~='randomselect' then
+            local name=tostring(c.name or c.char or ref):gsub('[\r\n\t]',' '):gsub('%s+$','')
+            local path=tostring(c.char or ''):lower():gsub('\\','/')
+            local key=path:match('([^/]+)%.def$') or path:match('([^/]+)$') or path
+            if key=='zoro_d' then name='Zoro (Daniel)' elseif key=='zoro' then name='Zoro (Dressrosa)' end
+            valid[ref]=true
+            rows[#rows+1]=tostring(ref)..'\t'..name..'\t'..(bopHomeUniverses[key] or 'Unassigned')..'\t'..key
+        end
+    end
+    return table.concat(rows,'\n'),valid
+end
+local function bopHomeChoice(cmd,t,valid)
+    local key,a,b=cmd:match('^quick|(%a+)|(%d+)|(%d+)$')
+    if key then
+        a,b=tonumber(a),tonumber(b)
+        if (key~='freebattle' and key~='training' and key~='watch') or not valid[a] or not valid[b] then return nil end
+    else key=cmd end
+    if key~='freebattle' and key~='training' and key~='watch' and key~='randomtest' and key~='options' then return nil end
+    for i,v in ipairs(t) do
+        if v.itemname==key and type(main.t_itemname[key])=='function' then return i,key,a,b end
+    end
+    return nil
+end
+'''.replace('__UNIVERSES__',universes)
+    anchor='function main.f_createMenu(tbl, bool_bgreset, bool_main, bool_f1, bool_del)'
+    s=once(s,anchor,helper+'\n'+anchor,'V2.9.3 native home bridge')
+    start=s.index(anchor);end=s.index('\nfunction main.f_pruneMenu',start);part=s[start:end]
+    anchor='local call_item_override = nil'
+    part=once(part,anchor,anchor+'''\n        local bopHomeShown,bopHomeFallback=false,false\n        local bopHomeValid={}''','V2.9.3 home lifecycle')
+    anchor='''\t\t\telse
+\t\t\t\tif bool_main then
+\t\t\t\t\tmain.f_demo()'''
+    branch=r'''            elseif bool_main and not bopHomeFallback then
+                -- Don't run the native menu's demo or navigation behind the touch UI.
+                if shutdown() then bopCupUI('homeClose'); return end
+                if esc() then esc(false) end
+                if not bopHomeShown then
+                    local roster
+                    roster,bopHomeValid=bopHomeRoster()
+                    if bopCupUI('homeOpen',roster)=='ok' then bopHomeShown=true
+                    else bopHomeFallback=true; bopCupUI('homeClose') end
+                else
+                    local cmd=bopCupUI('homePoll')
+                    if cmd=='native' or cmd=='cancel' then
+                        bopCupUI('homeClose'); bopHomeFallback=true; bopHomeShown=false
+                    elseif cmd~='' then
+                        local selected,key,a,b=bopHomeChoice(cmd,t,bopHomeValid)
+                        if selected then
+                            bopCupUI('homeClose'); bopHomeShown=false
+                            item=selected
+                            main.f_default()
+                            main.menu.f=main.t_itemname[key](t,item)
+                            if a~=nil and main.menu.f~=nil then
+                                -- Use the native forced-character selection path, not a second battle engine.
+                                main.forceChar[1]={a}; main.forceChar[2]={b}
+                                for side=1,2 do
+                                    main.teamMenu[side].single=true
+                                    main.teamMenu[side].simul=false
+                                    main.teamMenu[side].tag=false
+                                    main.teamMenu[side].turns=false
+                                    main.selectMenu[side]=true
+                                end
+                                -- Quick mode auto-assigns a stage; full native stage selection is in Advanced setup.
+                                main.stageMenu=false
+                            end
+                            if main.menu.f~=nil then
+                                local doneSnd=motif[main.group].cursor.done.snd[key] or motif[main.group].cursor.done.snd.default
+                                sndPlay(motif.Snd,doneSnd[1],doneSnd[2])
+                                fadeOutInit(motif[main.group].fadeout.FadeData)
+                            end
+                        else
+                            -- Invalid or stale command must never enter a fight.
+                            bopCupUI('homeClose'); bopHomeShown=false
+                        end
+                    end
+                end
+'''
+    part=once(part,anchor,branch+anchor,'V2.9.3 title menu dispatch')
+    # Return to the tile menu following any native mode, even after Classic menu use.
+    anchor='\t\t\t\tmain.menu.f = nil\n'+ '            elseif bool_main'
+    part=once(part,anchor,'\t\t\t\tmain.menu.f = nil\n                bopHomeShown=false; bopHomeFallback=false\n            elseif bool_main','V2.9.3 return to home')
+    p.write_text(s[:start]+part+s[end:])
+    print('Installed responsive home bridge and native quick selection')
 
 
 if __name__=='__main__':
