@@ -2728,6 +2728,37 @@ def build_arena_ui(upstream):
 
 # V2.9.3: native menu remains the authority for game-mode dispatch. The browser
 # renders only the home/quick-selection UI, and passes validated fighter refs.
+def patch_home_selected_palette(source):
+    # The upstream file uses the same palette assignment for generated opponents
+    # and for the explicitly selected fighters. Restrict the patch to the latter.
+    label = 'V2.9.5 selected palette (predefined fighter selection)'
+    signature = list(re.finditer(r'(?m)^function[ \t]+start\.f_selectMenu[ \t]*\(', source))
+    if len(signature) != 1:
+        raise ValueError('Upstream changed: '+label+'; expected one selection function')
+    begin = signature[0].start()
+    following = re.search(r'(?m)^(?:local[ \t]+)?function[ \t]+', source[signature[0].end():])
+    end = signature[0].end()+following.start() if following else len(source)
+    function = source[begin:end]
+    forced = list(re.finditer(r'(?m)^[ \t]*if[ \t]+main\.forceChar\[side\][ \t]*~=[ \t]*nil[ \t]+then[ \t]*$', function))
+    if len(forced) != 1:
+        raise ValueError('Upstream changed: '+label+'; expected one forced-selection branch')
+    tail = function[forced[0].end():]
+    manual = re.search(r'(?m)^[ \t]*elseif[ \t]+not[ \t]+start\.p\[side\]\.selEnd[ \t]+then[ \t]*$', tail)
+    if manual is None:
+        raise ValueError('Upstream changed: '+label+'; manual selection boundary missing')
+    branch = tail[:manual.start()]
+    pattern = r'(?m)^([ \t]*pal[ \t]*=[ \t]*)start\.f_selectPal[ \t]*\([ \t]*v[ \t]*\)([ \t]*,)'
+    matches = list(re.finditer(pattern, branch))
+    if len(matches) != 1:
+        raise ValueError('Upstream changed: '+label+'; expected one palette assignment, found '+str(len(matches)))
+    choice = '(main.bopMatchRules and #start.p[side].t_selected==0 and main.bopMatchRules.pals[side]>0) and main.bopMatchRules.pals[side] or start.f_selectPal(v)'
+    m = matches[0]
+    replacement = m.group(1)+choice+m.group(2)
+    offset = begin+forced[0].end()
+    print('Patched palette for predefined fighters only; generated opponents untouched', flush=True)
+    return source[:offset+m.start()]+replacement+source[offset+m.end():]
+
+
 def patch_home_ui(upstream):
     p=upstream/'engine/external/script/main.lua';s=p.read_text()
     universes='{'+','.join('['+json.dumps(k)+']='+json.dumps(v,ensure_ascii=False) for k,v in sorted(bop29_universes(upstream).items()))+'}'
@@ -2881,7 +2912,7 @@ end
         if rules.timer>0 then roundTime=rules.timer end
         if rules.wins>0 then t_rounds={rules.wins,rules.wins} end
     end''','V2.9.5 match rules')
-    st=once(st,'pal = start.f_selectPal(v),', '''pal = (main.bopMatchRules and #start.p[side].t_selected==0 and main.bopMatchRules.pals[side]>0) and main.bopMatchRules.pals[side] or start.f_selectPal(v),''','V2.9.5 selected palette')
+    st=patch_home_selected_palette(st)
     start_path.write_text(st)
     print('Installed responsive home bridge and preserved match options')
 
