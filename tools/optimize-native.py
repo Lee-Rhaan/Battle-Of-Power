@@ -1635,6 +1635,7 @@ def patch_v20_graphics(src):
 
 def native_selftest(upstream):
     bop30_selftest()
+    bop30_path_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
     # Also compile its WebAssembly finalizer path. This is not a full match test.
     import tempfile
@@ -2129,12 +2130,19 @@ def bop27_def(directory):
     return out
 
 def bop27_path(directory,ref):
+    # Resolve only within this character, with deterministic case-insensitive lookup.
+    q=PurePosixPath(ref.replace('\\','/'))
+    if not q.parts or q.is_absolute() or '..' in q.parts or ':' in str(q):
+        raise ValueError(f'Invalid fighter file ref {directory.name}: {ref!r}')
     path=directory
-    for part in PurePosixPath(ref).parts:
-        if part in ('..','/'):raise ValueError('Invalid fighter file ref')
+    for part in q.parts:
         exact=path/part
         if exact.exists():path=exact;continue
-        path=next(p for p in path.iterdir() if p.name.casefold()==part.casefold())
+        matches=[p for p in path.iterdir() if p.name.casefold()==part.casefold()] if path.is_dir() else []
+        if not matches:raise FileNotFoundError(f'{directory.name}: missing {ref!r} (at {part!r})')
+        if len(matches)!=1:raise ValueError(f'{directory.name}: ambiguous case-insensitive file ref {ref!r}')
+        path=matches[0]
+    if not path.is_file():raise FileNotFoundError(f'{directory.name}: not a file: {ref!r}')
     return path
 
 def bop27_data(path,changes):
@@ -2391,16 +2399,44 @@ BOP28_MANUAL={('guy',500),('guy',3300),('guy',3400),('sanji',500),('sanji',2500)
 def bop28_triggers(body):
     return [(m[1].lower(),m[2].strip()) for m in re.finditer(r'(?im)^[ \t]*(triggerall|trigger[0-9]+)[ \t]*=[ \t]*([^;\r\n]+)',body)]
 
-def bop28_scripts(directory,refs):
-    # Do not import backup or alternative scripts that the character never loads.
-    files=[]
+def bop30_playable_dirs(upstream):
+    # Discovery is for the actual selectable roster, never the training dummy,
+    # unused upstream examples, or archived character directories.
+    chars=upstream/'content/chars'; select=upstream/'content/data/select.def'
+    allowed=set(bop27_roster(select)) if select.is_file() else None
+    for directory in sorted(chars.iterdir()):
+        key=directory.name.casefold()
+        if not directory.is_dir() or key in ('training','randomselect'):continue
+        if allowed is not None and key not in allowed:continue
+        yield directory
+
+
+def bop28_scripts(directory,refs,issues=None):
+    # Do not import backups or modify shared engine scripts. Missing local paths
+    # are explicit diagnostics instead of an unhandled StopIteration.
+    files=[]; upstream=directory.parents[2]
     for key,ref in refs.items():
-        if ref and (key in ('cmd','cns','stcommon','st') or re.fullmatch(r'st\d+',key)):
-            try:p=bop27_path(directory,ref)
-            except StopIteration:
-                if key=='stcommon' and ref.casefold()=='common1.cns':continue # shared engine state, do not modify
-                raise
-            if p not in files:files.append(p)
+        if not ref or not (key in ('cmd','cns','stcommon','st') or re.fullmatch(r'st\d+',key)):continue
+        try:p=bop27_path(directory,ref)
+        except FileNotFoundError as e:
+            # Stock common states may live outside the fighter and may have a ZSS
+            # counterpart. They are intentionally not inputs to local AI patching.
+            shared=ref.casefold() in ('common1.cns','common1.cns.zss') and key not in ('cmd','cns')
+            if not shared and key not in ('cmd','cns'):
+                for root in (upstream/'content/data',upstream/'engine/data',upstream/'content'):
+                    for name in (ref,ref+'.zss') if not ref.casefold().endswith('.zss') else (ref,):
+                        try:bop27_path(root,name)
+                        except FileNotFoundError:continue
+                        shared=True;break
+                    if shared:break
+            if shared:
+                print(f'V3.0 shared script left unchanged: {directory.name} [{key}] {ref}',flush=True)
+                continue
+            message=f'{directory.name} [{key}] {ref}: local script unavailable ({e})'
+            if issues is None:raise FileNotFoundError(message) from e
+            issues.append(message);print('WARNING: V3.0 '+message,flush=True)
+            continue
+        if p not in files:files.append(p)
     return files
 
 # V2.9.8: preserve each native predicate except explicit input-only gates and pure RNG.
@@ -2596,6 +2632,35 @@ def bop30_discover(directory,files,known):
         catalog[n]={'state':n,'kind':kind,'source':'profile' if known_kind else 'discovered','candidate':eligible,'nativeAI':has_ai,'command':has_cmd,'requirements':gates[:12]}
     return catalog
 
+def bop30_path_selftest():
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='bop30-path-') as td:
+        root=Path(td);chars=root/'content/chars';chars.mkdir(parents=True)
+        data=root/'content/data';data.mkdir();(data/'shared.cns.zss').write_text('shared untouched')
+        (data/'select.def').write_text('[Characters]\nnaruto/naruto.def\nfuture/future.def\ntraining/training.def, exclude=1\nrandomselect\n')
+        for key in ('naruto','future','training','unused'):
+            d=chars/key;d.mkdir();(d/(key+'.def')).write_text('[Files]\ncmd=Moves.CMD\ncns=Core.cns\nstcommon=shared.cns\n'+('st1=missing/nested.cns\n' if key!='naruto' else 'st2=common1.cns.zss\n'))
+            (d/'moves.cmd').write_text('[Statedef -1]\n[State -1, Transformation]\ntype=ChangeState\ntriggerall=!AILevel\ntriggerall=Power >= 1500\ntrigger1=var(3)=1\ntrigger1=command="transform"\nvalue=7700\nctrl=0\n')
+            (d/'CORE.CNS').write_text('[Statedef -2]\n[Statedef 7700]\nmovetype=I\n')
+        d=chars/'naruto';assert bop27_path(d,'core.cns').name=='CORE.CNS'
+        for missing in ('missing.cns','missing/nested.cns','moves.cmd/nested.cns'):
+            try:bop27_path(d,missing)
+            except FileNotFoundError:pass
+            else:raise AssertionError('Missing local path was accepted')
+        try:bop27_path(d,'../other.cns')
+        except ValueError:pass
+        else:raise AssertionError('External path was accepted')
+        refs=bop27_def(d);assert len(bop28_scripts(d,refs))==2
+        bad=chars/'future';original=(bad/'CORE.CNS').read_bytes()
+        report=apply_bop28(root);assert set(report)=={'naruto','future'}
+        assert report['naruto']['form']==[7700],report['naruto']
+        assert not report['future']['form'] and 'missing/nested.cns' in report['future']['skipped'][0][2]
+        adaptive=apply_bop29(root);assert set(adaptive)=={'naruto','future'} and adaptive['future']['skipped']
+        assert (bad/'CORE.CNS').read_bytes()==original
+        assert (data/'shared.cns.zss').read_text()=='shared untouched'
+    print('V3.0 script path, shared state and playable roster regression passed',flush=True)
+
+
 def bop30_selftest():
     # Run a compact discovery/guard regression during the existing CI selftest.
     import tempfile
@@ -2727,12 +2792,17 @@ def patch_bop30(upstream,profiles):
 
 def apply_bop28(upstream):
     report={}
-    for directory in sorted((upstream/'content/chars').iterdir()):
+    for directory in bop30_playable_dirs(upstream):
         key=directory.name
-        if not directory.is_dir():continue
         refs=bop27_def(directory)
         if not refs:continue
-        files=bop28_scripts(directory,refs)
+        issues=[];files=bop28_scripts(directory,refs,issues)
+        if issues:
+            # Do not generate new state entries using an incomplete local script graph.
+            # Keep the native fighter and report the specific references for inspection.
+            report[key]=bop30_profile(key,{**{kind:[] for kind in BOP30_KINDS},'reserve':0,'chargeExit':0,'commandFallback':[],'skipped':[['all',None,'incomplete local script set: '+issue] for issue in issues],'catalog':[]})
+            print('WARNING: V3.0 additional AI routes skipped for '+key+'; native scripts retained',flush=True)
+            continue
         known=BOP28_PROFILES.get(key,{})
         catalog=bop30_discover(directory,files,known)
         profile={kind:list(known.get(kind,[])) for kind in BOP30_KINDS}
@@ -2854,10 +2924,14 @@ def bop29_universes(upstream):
 
 def apply_bop29(upstream):
     report={}
-    for d in sorted((upstream/'content/chars').iterdir()):
-        if not d.is_dir() or not bop27_def(d):continue
+    for d in bop30_playable_dirs(upstream):
+        refs=bop27_def(d)
+        if not refs:continue
         counts={'guard':0,'charge':0,'super':0,'form':0,'spacing':0}
-        for p in bop28_scripts(d,bop27_def(d)):
+        issues=[];files=bop28_scripts(d,refs,issues)
+        if issues:
+            counts['skipped']=issues;report[d.name]=counts;continue
+        for p in files:
             def change(n,k,h,b):
                 if k!='state' or n!=-2:return b
                 if 'tactical guard' in h.lower() and ('bop25' in h.lower() or 'bop26' in h.lower() or 'bop27' in h.lower()):
