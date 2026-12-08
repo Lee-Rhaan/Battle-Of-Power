@@ -3,8 +3,8 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
-GAME_VERSION = "3.1.0"
-GAME_TITLE = "Limit Break"
+GAME_VERSION = "3.2.0"
+GAME_TITLE = "Combat Mastery"
 
 
 def snd_entries(data):
@@ -506,7 +506,7 @@ def package(web):
     if report_path.is_file():
         ability_report=json.loads(report_path.read_text()).get('v28',{})
         # Publish only compact state classifications, not raw expressions, with the release.
-        compact={key:{'personality':r.get('personality','Adaptive'),'counts':{kind:sum(x['kind']==kind for x in r.get('catalog',[])) for kind in BOP30_KINDS+('attack','unclassified')},'abilities':[{'state':x['state'],'kind':x['kind'],'candidate':x['candidate'],'enabled':x['state'] in r.get(x['kind'],[]),'requirements':x.get('requirements',[]),'nativeAI':x.get('nativeAI',False),'command':x.get('command',False)} for x in r.get('catalog',[]) if x['kind'] in BOP30_KINDS],'routes':{k:r.get(k,[]) for k in BOP30_KINDS}} for key,r in ability_report.items()}
+        compact={key:{'personality':r.get('personality','Adaptive'),'counts':{kind:sum(x['kind']==kind for x in r.get('catalog',[])) for kind in BOP30_KINDS+('attack','unclassified')},'abilities':[{'state':x['state'],'kind':x['kind'],'candidate':x['candidate'],'enabled':x['state'] in r.get(x['kind'],[]),'requirements':x.get('requirements',[]),'nativeAI':x.get('nativeAI',False),'command':x.get('command',False),'costEvidence':x.get('costEvidence',0)} for x in r.get('catalog',[])], 'skipped':r.get('skipped',[]),'routes':{k:r.get(k,[]) for k in BOP30_KINDS}} for key,r in ability_report.items()}
         (web/'bop-ability-catalog.json').write_text(json.dumps({'version':GAME_VERSION,'fighters':compact},separators=(',',':')),encoding='utf-8')
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     (web/'bop-network-report.json').write_text(json.dumps({'release':GAME_VERSION,'ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
@@ -1636,6 +1636,7 @@ def patch_v20_graphics(src):
 def native_selftest(upstream):
     bop30_selftest()
     bop30_path_selftest()
+    bop32_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
     # Also compile its WebAssembly finalizer path. This is not a full match test.
     import tempfile
@@ -2484,7 +2485,7 @@ def bop298_gate_parts(values,manual):
             if re.fullmatch(r'!\s*ailevel|ailevel\s*(?:=|<=)\s*0|ailevel\s*<\s*1',part,re.I):
                 if not manual:return None
                 continue
-            if re.match(r'^random\s*(?:[<>=]|%)',part,re.I) and not re.search(r'&&|\|\||:=',part):continue
+            if re.fullmatch(r'(?i)random\s*(?:<=|>=|<|>|=)\s*\d+',part):continue
             kept.append(part)
     return kept,commands
 
@@ -2534,8 +2535,8 @@ def bop28_clone(key,kind,num,body,manual=False,strict_manual=False):
     else:
         tactical=['Map(bop298_super_wait) <= 0','(Map(bop298_last_super) != '+str(num)+' || Map(bop298_repeat_super) <= 0)','P2StateType != L','(P2MoveType != A || P2BodyDist X >= 100)','P2BodyDist X >= -10','Random < ifelse(Life < LifeMax * 0.30 || (enemynear, Life) < (enemynear, LifeMax) * 0.35,95,55)']
         if key=='luffy' and num==73000:tactical.remove('(P2MoveType != A || P2BodyDist X >= 100)')
-        if manual:tactical+=['P2BodyDist X <= 110','P2BodyDist Y = [-45,25]']
-    if key=='sanji':tactical+=['var(56) = 0']
+        if manual:tactical+=['P2BodyDist X <= 150','P2BodyDist Y = [-55,35]']
+    if key=='sanji' and kind=='charge':tactical+=['var(56) = 0']
     if key=='guy' and kind=='super':tactical+=['P2MoveType != H','P2BodyDist X <= 90']
     if key=='madara':tactical+=['P2MoveType != H','P2BodyDist X <= 220']
     # Use the native controller type, animation and explicit control setting.
@@ -2615,6 +2616,18 @@ def bop30_discover(directory,files,known):
             for _,v in tr:
                 if re.search(r'\b(?:power|powermax|maxpower|life|var|fvar|map|numhelper|stateno)\b',v,re.I) and len(v)<180 and v not in gates:gates.append(v)
         text=' '.join(safe_labels)
+        # Paid attacks are useful even when the pack uses a technique name rather
+        # than the English words 'super' or 'special'. Require local attack evidence,
+        # a literal native entry threshold and a matching native state/controller cost.
+        thresholds=[int(m[1]) for v in gates if (m:=re.fullmatch(r'(?i)power\s*>=\s*(\d+)',v))]
+        costs=[]
+        for _,b in defs[n]:
+            v=_bop25_field(b,'poweradd')
+            if re.fullmatch(r'-[1-9]\d*',v):costs.append(-int(v))
+        for _,b in blocks.get(n,[]):
+            v=_bop25_field(b,'value')
+            if _bop25_field(b,'type').lower()=='poweradd' and re.fullmatch(r'-[1-9]\d*',v):costs.append(-int(v))
+        paid=min(max(thresholds,default=0),max(costs,default=0))
         kind=known_kind
         if not kind:
             if not attack and re.search(patterns['form'],text,re.I):kind='form'
@@ -2623,13 +2636,15 @@ def bop30_discover(directory,files,known):
             elif re.search(patterns['counter'],text,re.I) and (attack or 'nothitby' in types):kind='counter'
             elif re.search(patterns['mobility'],text,re.I) and not attack:kind='mobility'
             elif attack and re.search(patterns['special'],text,re.I):kind='special'
+            elif attack and text and paid>=1000:kind='super'
+            elif attack and text and paid>=100:kind='special'
             elif attack:kind='attack'
             else:kind='unclassified'
         # Report ambiguous entries but do not activate them. Multiple definitions
         # may have different prerequisites; do not add new routes for those.
-        eligible=bool(known_kind or (n>=200 and len(defs[n])==1 and text and kind in BOP30_KINDS and (has_ai or kind in ('form','super') and has_cmd)))
+        eligible=bool(known_kind or (n>=200 and len(defs[n])==1 and text and kind in BOP30_KINDS and (has_ai or kind in ('form','super','counter','mobility','special') and has_cmd)))
         if not known_kind and kind in ('form','super') and not gates:eligible=False
-        catalog[n]={'state':n,'kind':kind,'source':'profile' if known_kind else 'discovered','candidate':eligible,'nativeAI':has_ai,'command':has_cmd,'requirements':gates[:12]}
+        catalog[n]={'state':n,'kind':kind,'source':'profile' if known_kind else 'discovered','candidate':eligible,'nativeAI':has_ai,'command':has_cmd,'requirements':gates[:12],'costEvidence':paid}
     return catalog
 
 def bop30_path_selftest():
@@ -2685,7 +2700,8 @@ def bop30_tune_clone(clone,kind,num):
     # Own per-state recency, not just the previous ability of a given class.
     # All generated routes share the same cooldown table with observed native routes.
     clone=_bop25_gate(clone,'Map(bop30_cd_'+str(num)+') <= 0')
-    return re.sub(r'(?im)(^[ \t]*triggerall[ \t]*=[ \t]*Random[ \t]*<[ \t]*)([^;\r\n]+)',lambda m:m[1]+'('+m[2].strip()+') + Map(bop30_'+kind+'_bias) - 18 * Map(bop30_seen_'+str(num)+')',clone,count=1)
+    if kind=='charge':clone=_bop25_gate(clone,'Power < PowerMax * 0.75')
+    return re.sub(r'(?im)(^[ \t]*triggerall[ \t]*=[ \t]*Random[ \t]*<[ \t]*)([^;\r\n]+)',lambda m:m[1]+'('+m[2].strip()+') + Map(bop30_'+kind+'_bias) - 18 * Map(bop30_seen_'+str(num)+')'+(' + 24 * Map(bop32_open)' if kind in ('super','special','counter','mobility','form') else ''),clone,count=1)
 
 # No direct hitpoint, energy, damage, collision or winner modifications.
 # All values below are preferences and timers consumed by native entry triggers.
@@ -2734,9 +2750,10 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  m.bop30Gain+=gain;m.bop30Spend+=spent
  if c.ss.moveType==MT_I && bop29Kind(c)!="charge" {m.bop30IdleGain+=gain}
  if c.powerMax>0 {m.bop30MeterSum+=int32(1000*bop30Bound(float32(power)/float32(c.powerMax),0,1));if power>=c.powerMax {m.bop30Full++}}
- if c.ss.moveType==MT_H || c.ss.stateType==ST_L {m.bop30Stun++}
+ if c.ss.moveType==MT_H || c.ss.stateType==ST_L {m.bop30Stun++;m.bop32StunRun++;m.bop32StunPeak=Max(m.bop32StunPeak,m.bop32StunRun)} else {m.bop32StunRun=0}
  if c.ss.moveType==MT_A {m.bop30Attack++}
  if m.bop30Ticks>=60 {
+  bop29Event("stunPeak","",c.teamside+1,m.bop32StunPeak)
   bop29Event("sampleTicks","",c.teamside+1,m.bop30Ticks);bop29Event("stunTicks","",c.teamside+1,m.bop30Stun);bop29Event("attackTicks","",c.teamside+1,m.bop30Attack);bop29Event("damageTaken","",c.teamside+1,m.bop30Damage)
   bop29Event("energyGain","",c.teamside+1,m.bop30Gain);bop29Event("energySpent","",c.teamside+1,m.bop30Spend);bop29Event("idleGain","",c.teamside+1,m.bop30IdleGain);bop29Event("meterSum","",c.teamside+1,m.bop30MeterSum);bop29Event("fullMeterTicks","",c.teamside+1,m.bop30Full)
   m.bop30Ticks=0;m.bop30Stun=0;m.bop30Attack=0;m.bop30Damage=0;m.bop30Gain=0;m.bop30Spend=0;m.bop30IdleGain=0;m.bop30MeterSum=0;m.bop30Full=0
@@ -2760,12 +2777,15 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  w[4]+=36*m.ranged+24*m.pressure
  w[5]+=20*m.charging-16*m.guarded
  bop31Preferences(c,m,e,tick,&w)
+ opening:=float32(0)
+ if e!=nil && (e.ss.moveType==MT_H && e.ss.stateType!=ST_L || tick<m.bop31FollowUntil) {opening=1}
+ c.mapArray["bop32_open"]=opening
  for i,k:=range []string{"form","super","charge","counter","mobility","special"} {c.mapArray["bop30_"+k+"_bias"]=bop30Bound(w[i],-35,145)}
  c.mapArray["bop30_defense_bias"]=bop30Bound(w[3]+w[4]*.3,-20,105)
 }
 '''
 
-BOP31_GO='\n// V3.1: use observed state transitions to bias, never force, legal native abilities.\nfunc bop31Observe(c *Char,m *bop29Memory,tick,enemyLoss int32) {\n own:=c.ss.sb.playerNo==c.playerNo\n if m.bop31LastEntry>=0 && (!own || c.ss.no!=m.bop31LastEntry) {\n  if !own || c.ss.moveType==MT_H {bop29Event("interrupted","",c.teamside+1,m.bop31LastEntry)}\n  // Followup opportunity only after leaving a recognized setup state normally.\n  if own && c.ss.moveType!=MT_H && m.bop31Settled && (m.bop31LastKind=="counter" || m.bop31LastKind=="mobility" || m.bop31LastKind=="special") {\n   m.bop31FollowUntil=tick+90;m.bop31FollowKind=m.bop31LastKind\n  }\n  m.bop31LastEntry=-1\n }\n if own && c.ss.no!=m.state {\n  if a,ok:=m.bop30Profile.abilities[c.ss.no];ok {\n   if tick<m.bop31FollowUntil && (a.kind=="super" || a.kind=="special" || a.kind=="counter") && a.kind!=m.bop31FollowKind {\n    bop29Event("sequence","",c.teamside+1,c.ss.no);m.bop31FollowUntil=0\n   }\n   m.bop31LastEntry=c.ss.no;m.bop31LastKind=a.kind;m.bop31EntryAt=tick;m.bop31Settled=false;m.bop31Damaged=false\n   m.bop31Counts[c.ss.no]++\n   c.mapArray[a.seenKey]=float32(Min(m.bop31Counts[c.ss.no],int32(5)))\n   if a.kind=="form" {m.bop31Form=c.ss.no;m.bop31FormAt=tick}\n  }\n }\n if m.bop31LastEntry>=0 && own && c.ss.no==m.bop31LastEntry {\n  if !m.bop31Settled && tick-m.bop31EntryAt>=12 {m.bop31Settled=true;bop29Event("sustained","",c.teamside+1,m.bop31LastEntry)}\n  if !m.bop31Damaged && enemyLoss>0 && (m.bop31LastKind=="super" || m.bop31LastKind=="special" || m.bop31LastKind=="counter") {m.bop31Damaged=true;bop29Event("damageWindow","",c.teamside+1,m.bop31LastEntry)}\n }\n if c.getAILevel()<=0 {return}\n // Sample broad decision blockers once per second; these are not exact native predicates.\n if tick%60==0 {\n  if c.ss.moveType!=MT_I || !own {bop29Event("busySample","",c.teamside+1,1)}\n  if c.powerMax>0 && c.getPower()*4<c.powerMax {bop29Event("lowMeterSample","",c.teamside+1,1)}\n  if len(m.bop30Until)>0 {bop29Event("cooldownSample","",c.teamside+1,1)}\n  bop29Event("decisionSample","",c.teamside+1,1)\n }\n}\nfunc bop31Preferences(c *Char,m *bop29Memory,e *Char,tick int32,w *[6]float32) {\n hp:=float32(c.life)/float32(Max(int32(1),c.lifeMax))\n age:=tick-m.bop31Start;phase:=int32(0)\n if age>=480 || hp<.78 {phase=1};if age>=1080 || hp<.50 || m.bop30Threat>.55 {phase=2};if hp<.22 || (age>=1800 && hp<.45) {phase=3}\n // Phases can escalate but never force an attack, grant energy or skip prerequisites.\n if phase>m.bop31Phase {m.bop31Phase=phase;bop29Event("phase",c.gi().displayname,c.teamside+1,phase)}\n phase=m.bop31Phase\n switch phase {case 0:w[3]+=10;w[4]+=9;case 1:w[5]+=22;case 2:w[0]+=34;w[1]+=15;case 3:w[0]+=40;w[1]+=35;w[3]+=30;w[4]+=10}\n // A recently observed transformation is evidence of a form transition, not proof\n // of a persistent form variable. Keep the tactical bias time-bounded.\n if m.bop31Form>=0 && tick-m.bop31FormAt<720 {\n  switch bop30Key(c) {\n  case "kaido":w[4]+=18;w[5]+=10;w[3]+=18\n  case "guy":w[1]+=20;w[3]+=22\n  case "madara":w[5]+=22;w[1]+=18\n  case "luffy":w[4]+=24;w[5]+=18\n  case "naruto","sasuke":w[1]+=25;w[5]+=16\n  default:w[1]+=15;w[5]+=12\n  }\n }\n if tick<m.bop31FollowUntil && e!=nil && e.ss.stateType!=ST_L {\n  if m.bop31FollowKind=="mobility" {w[3]+=18;w[5]+=28}\n  if m.bop31FollowKind=="counter" || e.ss.moveType==MT_H {w[1]+=38;w[5]+=22}\n  if m.bop31FollowKind=="special" && e.ss.moveType==MT_H {w[1]+=28}\n }\n // Unused routes retain exploration preference via the existing per-state seen map.\n // Avoid spending meter into obvious pressure; preserve native eligibility.\n if e!=nil && e.ss.moveType==MT_A && m.pressure>.65 {w[1]-=22;w[3]+=20}\n if hp<.10 {w[3]+=18;w[1]+=12}\n}\n'
+BOP31_GO='\n// V3.1: use observed state transitions to bias, never force, legal native abilities.\nfunc bop31Observe(c *Char,m *bop29Memory,tick,enemyLoss int32) {\n own:=c.ss.sb.playerNo==c.playerNo\n if m.bop31LastEntry>=0 && (!own || c.ss.no!=m.bop31LastEntry) {\n  if !own || c.ss.moveType==MT_H {bop29Event("interrupted","",c.teamside+1,m.bop31LastEntry)}\n  // Followup opportunity only after leaving a recognized setup state normally.\n  if own && c.ss.moveType!=MT_H && (m.bop31Settled || m.bop31Damaged || tick-m.bop31EntryAt>=4) && (m.bop31LastKind=="counter" || m.bop31LastKind=="mobility" || m.bop31LastKind=="special") {\n   m.bop31FollowUntil=tick+150;m.bop31FollowKind=m.bop31LastKind;m.bop32FollowState=m.bop31LastEntry;bop29Event("followOpportunity","",c.teamside+1,m.bop31LastEntry)\n  }\n  if !own || c.ss.moveType==MT_H {m.bop31FollowUntil=0}\n  m.bop31LastEntry=-1\n }\n if !own || c.ss.moveType==MT_H {m.bop31FollowUntil=0}\n if own && c.ss.no!=m.state {\n  if c.ss.moveType==MT_A && bop29Kind(c)=="" {bop29Event("unclassifiedAttack","",c.teamside+1,c.ss.no)}\n  if a,ok:=m.bop30Profile.abilities[c.ss.no];ok {\n   if tick<m.bop31FollowUntil && (a.kind=="super" || a.kind=="special" || a.kind=="counter") && c.ss.no!=m.bop32FollowState {\n    bop29Event("sequence","",c.teamside+1,c.ss.no);m.bop31FollowUntil=0\n   }\n   m.bop31LastEntry=c.ss.no;m.bop31LastKind=a.kind;m.bop31EntryAt=tick;m.bop31Settled=false;m.bop31Damaged=false\n   m.bop31Counts[c.ss.no]++\n   c.mapArray[a.seenKey]=float32(Min(m.bop31Counts[c.ss.no],int32(5)))\n   if a.kind=="form" {m.bop31Form=c.ss.no;m.bop31FormAt=tick}\n  }\n }\n if m.bop31LastEntry>=0 && own && c.ss.no==m.bop31LastEntry {\n  if !m.bop31Settled && tick-m.bop31EntryAt>=12 {m.bop31Settled=true;bop29Event("sustained","",c.teamside+1,m.bop31LastEntry)}\n  if !m.bop31Damaged && enemyLoss>0 && (m.bop31LastKind=="super" || m.bop31LastKind=="special" || m.bop31LastKind=="counter") {m.bop31Damaged=true;bop29Event("damageWindow","",c.teamside+1,m.bop31LastEntry)}\n }\n if c.getAILevel()<=0 {return}\n // Sample broad decision blockers once per second; these are not exact native predicates.\n if tick%60==0 {\n  if own && c.ss.moveType==MT_I && c.ss.stateType!=ST_L {bop29Event("neutralSample","",c.teamside+1,1)}\n  if c.ss.moveType!=MT_I || !own {bop29Event("busySample","",c.teamside+1,1)}\n  if c.powerMax>0 && c.getPower()*4<c.powerMax {bop29Event("lowMeterSample","",c.teamside+1,1)}\n  if len(m.bop30Until)>0 {bop29Event("cooldownSample","",c.teamside+1,1)}\n  bop29Event("decisionSample","",c.teamside+1,1)\n }\n}\nfunc bop31Preferences(c *Char,m *bop29Memory,e *Char,tick int32,w *[6]float32) {\n hp:=float32(c.life)/float32(Max(int32(1),c.lifeMax))\n age:=tick-m.bop31Start;phase:=int32(0)\n if age>=480 || hp<.78 {phase=1};if age>=1080 || hp<.50 || m.bop30Threat>.55 {phase=2};if hp<.22 || (age>=1800 && hp<.45) {phase=3}\n // Phases can escalate but never force an attack, grant energy or skip prerequisites.\n if phase>m.bop31Phase {m.bop31Phase=phase;bop29Event("phase",c.gi().displayname,c.teamside+1,phase)}\n phase=m.bop31Phase\n switch phase {case 0:w[3]+=10;w[4]+=9;case 1:w[5]+=22;case 2:w[0]+=34;w[1]+=15;case 3:w[0]+=40;w[1]+=35;w[3]+=30;w[4]+=10}\n // A recently observed transformation is evidence of a form transition, not proof\n // of a persistent form variable. Keep the tactical bias time-bounded.\n if m.bop31Form>=0 && tick-m.bop31FormAt<720 {\n  switch bop30Key(c) {\n  case "kaido":w[4]+=18;w[5]+=10;w[3]+=18\n  case "guy":w[1]+=20;w[3]+=22\n  case "madara":w[5]+=22;w[1]+=18\n  case "luffy":w[4]+=24;w[5]+=18\n  case "naruto","sasuke":w[1]+=25;w[5]+=16\n  default:w[1]+=15;w[5]+=12\n  }\n }\n if tick<m.bop31FollowUntil && e!=nil && e.ss.stateType!=ST_L {\n  if m.bop31FollowKind=="mobility" {w[3]+=18;w[5]+=28}\n  if m.bop31FollowKind=="counter" || e.ss.moveType==MT_H {w[1]+=38;w[5]+=22}\n  if m.bop31FollowKind=="special" && e.ss.moveType==MT_H {w[1]+=28}\n }\n // High meter should favour spending rather than repeated charging; use only native predicates.\n if c.powerMax>0 {\n  meter:=float32(c.getPower())/float32(c.powerMax)\n  if meter>=.72 {w[2]-=55;w[1]+=35;w[0]+=14}\n  if meter>=.92 {w[1]+=30;w[5]+=10}\n }\n switch bop30Key(c) {\n case "luffy","whitebeard","mihawk","zoro","zoro_d","kakashi":w[1]+=22;w[5]+=18\n case "sanji":w[2]-=20;w[1]+=22\n case "guy":w[3]+=18;w[2]-=12\n }\n // Unused routes retain exploration preference via the existing per-state seen map.\n // Avoid spending meter into obvious pressure; preserve native eligibility.\n if e!=nil && e.ss.moveType==MT_A && m.pressure>.65 {w[1]-=22;w[3]+=20}\n if hp<.10 {w[3]+=18;w[1]+=12}\n}\n'
 
 
 def patch_bop31_audio(src):
@@ -2795,7 +2815,8 @@ def patch_bop30(upstream,profiles):
  bop31Start,bop31Phase,bop31Form,bop31FormAt,bop31LastEntry,bop31EntryAt,bop31FollowUntil int32
  bop31LastKind,bop31FollowKind string
  bop31Settled,bop31Damaged bool
- bop31Counts map[int32]int32''','V3.0 strategy memory')
+ bop31Counts map[int32]int32
+ bop32FollowState,bop32StunRun,bop32StunPeak int32''','V3.0 strategy memory')
     # After existing recovery timers but before the director updates last state/life.
     anchor='  if c.ss.no!=m.state {\n   kind:=bop29Kind(c)'
     s=once(s,anchor,'  bop30Tick(c,m,s.matchTime)\n'+anchor,'V3.0 decision tick')
@@ -2848,7 +2869,7 @@ def apply_bop28(upstream):
         r=bop30_profile(key,{**{kind:[] for kind in BOP30_KINDS},'reserve':0,'chargeExit':0,'commandFallback':[],'skipped':[],'catalog':list(catalog.values())}); new=[]
         if insertion is None:
             r['skipped'].append(['all',None,'no loaded -2 insertion point']);report[key]=r;continue
-        for kind in BOP30_KINDS:
+        for kind in ('form','super','counter','mobility','special','charge'):
             for num in profile[kind]:
                 if num not in states:r['skipped'].append([kind,num,'missing state']);continue
                 clone=None;used_command=False
@@ -2866,8 +2887,7 @@ def apply_bop28(upstream):
                         if key=='sanji' and num==3000 and 'hell memories' not in h.lower():continue
                         # Command-only charge fallback stays limited to previously reviewed entries.
                         if kind=='charge' and (key,num) not in BOP28_MANUAL:continue
-                        if kind in ('counter','mobility','special'):continue
-                        clone=bop28_clone(key,kind,num,body,True,strict_manual=num not in known.get(kind,[]))
+                        clone=bop28_clone(key,kind,num,body,True,strict_manual=num not in known.get(kind,[]) or kind in ('counter','mobility','special'))
                         if clone:used_command=True;break
                 if clone:
                     new.append(bop30_tune_clone(clone,kind,num));r[kind].append(num)
@@ -2932,7 +2952,7 @@ def patch_bop28_max_cpu(script):
     script.write_text(once(source,anchor,replacement,'V2.8 maximum CPU level'))
 
 
-BOP29_GO = 'package main\n\n// Battle of Power: bounded, presentation-only director and short-term CPU memory.\n// No hit points, energy, priority or collision outcomes are changed here.\ntype bop29Memory struct {\n id int32\n state int32\n life int32\n pressure, ranged, aerial, guarded, charging float32\n maxCombo int32\n}\nvar bop29Memo [MaxPlayerNo]bop29Memory\nvar bop29LastTick int32 = -1\nvar bop29LastRound int32 = -1\nvar bop29WideUntil int32\nvar bop29LastClash int32 = -1000\nvar bop29LastKO bool\nvar bop29WideMix float32\n\nfunc bop29Reset() {\n bop29Memo = [MaxPlayerNo]bop29Memory{}\n bop29LastTick = -1; bop29LastRound = -1; bop29WideUntil = 0\n bop29LastClash = -1000; bop29LastKO = false; bop29WideMix = 0\n}\nfunc bop29Kind(c *Char) string {\n if c == nil || c.ss.sb.playerNo != c.playerNo { return "" }\n return bop29Profile(c.gi().def, c.ss.no)\n}\nfunc bop29Decay(old float32, yes bool) float32 {\n v:=old*.88; if yes {v+=.12}; return v\n}\nfunc bop29Tick(s *System) {\n if s.matchTime < bop29LastTick {bop29Reset()}\n if s.round != bop29LastRound {bop29Memo=[MaxPlayerNo]bop29Memory{}; bop29LastRound=s.round; bop29LastKO=false; bop29WideUntil=0}\n if s.matchTime==bop29LastTick {return}; bop29LastTick=s.matchTime\n if s.roundState()!=2 {\n  if s.getSlowtime()>0 && !bop29LastKO {bop29LastKO=true;bop29WideUntil=s.matchTime+70;bop29Event("ko", "", 0,0)}\n  return\n }\n for pn, group := range s.chars {\n  if len(group)==0 || group[0]==nil {continue}; c:=group[0]\n  if c.teamside<0 || !c.activelyFighting() || !c.alive() {continue}\n  m:=&bop29Memo[pn]; if m.id!=c.id { *m=bop29Memory{id:c.id,state:-999,life:c.life} }\n  if c.ss.no!=m.state {\n   kind:=bop29Kind(c)\n   if kind!="" {bop29Event(kind,c.gi().displayname,c.teamside+1,0); if kind=="form" || kind=="super" {bop29WideUntil=s.matchTime+90}}\n   m.state=c.ss.no\n  }\n  if n:=c.comboCount();n>m.maxCombo {m.maxCombo=n}\n  if s.matchTime%6==0 && c.getAILevel()>0 {\n   e:=c.p2(); if e!=nil && e.alive() {\n    dx:=Abs(c.pos[0]*c.localscl-e.pos[0]*e.localscl)\n    m.pressure=bop29Decay(m.pressure,e.ss.moveType==MT_A && dx<110)\n    m.ranged=bop29Decay(m.ranged,e.ss.moveType==MT_A && dx>=110)\n    m.aerial=bop29Decay(m.aerial,e.ss.stateType==ST_A)\n    m.guarded=bop29Decay(m.guarded,e.inGuardState())\n    m.charging=bop29Decay(m.charging,bop29Kind(e)=="charge")\n    if c.mapArray==nil {c.mapArray=make(map[string]float32)}\n    c.mapArray["bop29_pressure"]=m.pressure; c.mapArray["bop29_ranged"]=m.ranged\n    c.mapArray["bop29_aerial"]=m.aerial; c.mapArray["bop29_guard"]=m.guarded\n    c.mapArray["bop29_charge"]=m.charging\n   }\n  }\n  if s.matchTime%60==0 {bop29Event("combo", "",c.teamside+1,m.maxCombo)}\n  m.life=c.life\n }\n // Extend the wide shot during long native supers, without adding pauses.\n if s.supertime>0 {bop29WideUntil=Max(bop29WideUntil,s.matchTime+18)}\n}\nfunc bop29Clash() {\n if sys.roundState()!=2 || sys.matchTime-bop29LastClash<25 {return}\n bop29LastClash=sys.matchTime; bop29WideUntil=Max(bop29WideUntil,sys.matchTime+60)\n bop29Event("clash","",0,0)\n}\n// Render-only framing. Never alter simulation camera, collisions or move timing.\nvar bop296Frames int32\nvar bop31PrevSpan float32\nvar bop31PrevCenter float32\nvar bop31CameraValid bool\nfunc bop29Camera(s *System,x,y,scl,dx,dy,dscl float32)(float32,float32,float32) {\n if s.stage==nil || scl<=0 {return dx,dy,dscl}\n state:=s.roundState()\n // Record real rendered battle frames independently of match time (which can pause).\n bop296Frames++\n if bop296Frames%45==0 {bop29Event("heartbeat","",int(state),s.matchTime)}\n intro:=state==0 || state==1\n if s.postMatchFlg {intro=false}\n active:=intro || state==2 || s.getSlowtime()>0\n if !active {bop29WideMix=0;bop31CameraValid=false;return dx,dy,dscl}\n // Determine root positions and estimate oversized on-screen sprite dimensions.\n // Read only current metadata, never decode or upload textures in the director.\n var lo,hi,largest,airHeight float32\n supers:=0\n count:=0\n for _,group:=range s.chars {\n  if len(group)==0 || group[0]==nil {continue}\n  root:=group[0]\n  if root.teamside<0 || !root.activelyFighting() {continue}\n  px:=root.pos[0]*root.localscl\n  if count==0 {lo=px;hi=px} else {lo=Min(lo,px);hi=Max(hi,px)}\n  count++\n  airHeight=Max(airHeight,Abs(root.pos[1]*root.localscl))\n  if bop29Kind(root)=="super" {supers++}\n  for i,c:=range group {\n   if i>=48 {break}\n   if c==nil || c.anim==nil || c.anim.spr==nil {continue}\n   sp:=c.anim.spr\n   w:=float32(sp.Size[0])*Abs(c.size.xscale*c.localscl)\n   h:=float32(sp.Size[1])*Abs(c.size.yscale*c.localscl)\n   // Normalised occupancy; helper sprites count too (dragon/susanoo, etc.).\n   largest=Max(largest,Max(w/float32(s.gameWidth),h/float32(s.gameHeight)))\n  }\n }\n span:=hi-lo;center:=(lo+hi)*.5\n predicted:=span\n if bop31CameraValid && !intro {predicted+=Min(float32(s.gameWidth)*.40,Max(float32(0),(span-bop31PrevSpan)*8));predicted+=Min(float32(s.gameWidth)*.12,Abs(center-bop31PrevCenter)*3)}\n bop31PrevSpan=span;bop31PrevCenter=center;bop31CameraValid=count>=2\n aerial:=airHeight>float32(s.gameHeight)*.34\n oversized:=largest>.58\n if oversized {bop29WideUntil=Max(bop29WideUntil,s.matchTime+36)}\n wide:=intro || oversized || aerial || supers>=2 || predicted>float32(s.gameWidth)*.67 || s.supertime>0 || s.matchTime<=bop29WideUntil\n if !s.cam.ZoomEnable {\n  // Even a fixed-camera stage should not show only one intro participant.\n  if intro {return x,y,scl};return dx,dy,dscl\n }\n goal:=float32(0);if wide {goal=1}\n speed:=float32(.30);if !wide {speed=.035}\n if intro {bop29WideMix=1} else {bop29WideMix+=(goal-bop29WideMix)*speed}\n if bop29WideMix<.005 {return dx,dy,dscl}\n target:=Min(scl,float32(.70))\n if intro {target=Min(scl,float32(.84))}\n if oversized {target=Min(target,Max(float32(.30),float32(.68)/largest))}\n if aerial {target=Min(target,float32(s.gameHeight)/(airHeight+float32(s.gameHeight)*.8))}\n if supers>=2 {target=Min(target,float32(.56))}\n if count>=2 && predicted>0 {target=Min(target,float32(s.gameWidth)/(predicted+float32(s.gameWidth)*.42))}\n target=Max(s.cam.MinScale,target)\n // Never zoom in on an already wider shot. Suppress one-sided scripted intro zooms.\n if !intro {target=Min(target,dscl)}\n scale:=Max(s.cam.MinScale,dscl+(target-dscl)*bop29WideMix)\n cx:=x;if count>=2 {cx=(lo+hi)*.5}\n cy:=y\n return s.cam.XBound(scale,dx+(cx-dx)*bop29WideMix),dy+(cy-dy)*bop29WideMix,scale\n}\n'
+BOP29_GO='package main\n\n// Battle of Power: bounded, presentation-only director and short-term CPU memory.\n// No hit points, energy, priority or collision outcomes are changed here.\ntype bop29Memory struct {\n id int32\n state int32\n life int32\n pressure, ranged, aerial, guarded, charging float32\n maxCombo int32\n}\nvar bop29Memo [MaxPlayerNo]bop29Memory\nvar bop29LastTick int32 = -1\nvar bop29LastRound int32 = -1\nvar bop29WideUntil int32\nvar bop29LastClash int32 = -1000\nvar bop29LastKO bool\nvar bop32DualActive bool\nvar bop29WideMix float32\n\nfunc bop29Reset() {\n bop29Memo = [MaxPlayerNo]bop29Memory{}\n bop29LastTick = -1; bop29LastRound = -1; bop29WideUntil = 0\n bop29LastClash = -1000; bop29LastKO = false; bop32DualActive=false; bop29WideMix = 0\n}\nfunc bop29Kind(c *Char) string {\n if c == nil || c.ss.sb.playerNo != c.playerNo { return "" }\n return bop29Profile(c.gi().def, c.ss.no)\n}\nfunc bop29Decay(old float32, yes bool) float32 {\n v:=old*.88; if yes {v+=.12}; return v\n}\nfunc bop29Tick(s *System) {\n if s.matchTime < bop29LastTick {bop29Reset()}\n if s.round != bop29LastRound {bop29Memo=[MaxPlayerNo]bop29Memory{}; bop29LastRound=s.round; bop29LastKO=false; bop32DualActive=false; bop29WideUntil=0}\n if s.matchTime==bop29LastTick {return}; bop29LastTick=s.matchTime\n if s.roundState()!=2 {\n  if s.getSlowtime()>0 && !bop29LastKO {bop29LastKO=true;bop29WideUntil=s.matchTime+70;bop29Event("ko", "", 0,0)}\n  return\n }\n for pn, group := range s.chars {\n  if len(group)==0 || group[0]==nil {continue}; c:=group[0]\n  if c.teamside<0 || !c.activelyFighting() || !c.alive() {continue}\n  m:=&bop29Memo[pn]; if m.id!=c.id { *m=bop29Memory{id:c.id,state:-999,life:c.life} }\n  if c.ss.no!=m.state {\n   kind:=bop29Kind(c)\n   if kind!="" {bop29Event(kind,c.gi().displayname,c.teamside+1,0); if kind=="form" || kind=="super" {bop29WideUntil=s.matchTime+90}}\n   m.state=c.ss.no\n  }\n  if n:=c.comboCount();n>m.maxCombo {m.maxCombo=n}\n  if s.matchTime%6==0 && c.getAILevel()>0 {\n   e:=c.p2(); if e!=nil && e.alive() {\n    dx:=Abs(c.pos[0]*c.localscl-e.pos[0]*e.localscl)\n    m.pressure=bop29Decay(m.pressure,e.ss.moveType==MT_A && dx<110)\n    m.ranged=bop29Decay(m.ranged,e.ss.moveType==MT_A && dx>=110)\n    m.aerial=bop29Decay(m.aerial,e.ss.stateType==ST_A)\n    m.guarded=bop29Decay(m.guarded,e.inGuardState())\n    m.charging=bop29Decay(m.charging,bop29Kind(e)=="charge")\n    if c.mapArray==nil {c.mapArray=make(map[string]float32)}\n    c.mapArray["bop29_pressure"]=m.pressure; c.mapArray["bop29_ranged"]=m.ranged\n    c.mapArray["bop29_aerial"]=m.aerial; c.mapArray["bop29_guard"]=m.guarded\n    c.mapArray["bop29_charge"]=m.charging\n   }\n  }\n  if s.matchTime%60==0 {bop29Event("combo", "",c.teamside+1,m.maxCombo)}\n  m.life=c.life\n }\n // Distinguish simultaneous observed ultimate states from actual projectile contact.\n sides:=[2]bool{}\n for _,group:=range s.chars {if len(group)>0 && group[0]!=nil {c:=group[0];if c.teamside>=0 && c.teamside<2 && c.alive() && c.activelyFighting() && bop29Kind(c)=="super" {sides[c.teamside]=true}}}\n dual:=sides[0] && sides[1]\n if dual && !bop32DualActive {bop29Event("dualSuper","",0,0);bop29WideUntil=Max(bop29WideUntil,s.matchTime+75)}\n bop32DualActive=dual\n // Extend the wide shot during long native supers, without adding pauses.\n if s.supertime>0 {bop29WideUntil=Max(bop29WideUntil,s.matchTime+18)}\n}\nfunc bop29Clash() {\n if sys.roundState()!=2 || sys.matchTime-bop29LastClash<25 {return}\n bop29LastClash=sys.matchTime; bop29WideUntil=Max(bop29WideUntil,sys.matchTime+60)\n bop29Event("clash","",0,0)\n}\n// Render-only framing. Never alter simulation camera, collisions or move timing.\nvar bop296Frames int32\nvar bop31PrevSpan float32\nvar bop31PrevCenter float32\nvar bop31CameraValid bool\nfunc bop29Camera(s *System,x,y,scl,dx,dy,dscl float32)(float32,float32,float32) {\n if s.stage==nil || scl<=0 {return dx,dy,dscl}\n state:=s.roundState()\n // Record real rendered battle frames independently of match time (which can pause).\n bop296Frames++\n if bop296Frames%45==0 {bop29Event("heartbeat","",int(state),s.matchTime)}\n intro:=state==0 || state==1\n if s.postMatchFlg {intro=false}\n active:=intro || state==2 || s.getSlowtime()>0\n if !active {bop29WideMix=0;bop31CameraValid=false;return dx,dy,dscl}\n // Determine root positions and estimate oversized on-screen sprite dimensions.\n // Read only current metadata, never decode or upload textures in the director.\n var lo,hi,largest,airHeight float32\n supers:=0\n count:=0\n for _,group:=range s.chars {\n  if len(group)==0 || group[0]==nil {continue}\n  root:=group[0]\n  if root.teamside<0 || !root.activelyFighting() {continue}\n  px:=root.pos[0]*root.localscl\n  if count==0 {lo=px;hi=px} else {lo=Min(lo,px);hi=Max(hi,px)}\n  count++\n  airHeight=Max(airHeight,Abs(root.pos[1]*root.localscl))\n  if bop29Kind(root)=="super" {supers++}\n  for i,c:=range group {\n   if i>=48 {break}\n   if c==nil || c.anim==nil || c.anim.spr==nil {continue}\n   sp:=c.anim.spr\n   w:=float32(sp.Size[0])*Abs(c.size.xscale*c.localscl)\n   h:=float32(sp.Size[1])*Abs(c.size.yscale*c.localscl)\n   // Normalised occupancy; helper sprites count too (dragon/susanoo, etc.).\n   largest=Max(largest,Max(w/float32(s.gameWidth),h/float32(s.gameHeight)))\n  }\n }\n span:=hi-lo;center:=(lo+hi)*.5\n predicted:=span\n if bop31CameraValid && !intro {predicted+=Min(float32(s.gameWidth)*.40,Max(float32(0),(span-bop31PrevSpan)*8));predicted+=Min(float32(s.gameWidth)*.12,Abs(center-bop31PrevCenter)*3)}\n bop31PrevSpan=span;bop31PrevCenter=center;bop31CameraValid=count>=2\n aerial:=airHeight>float32(s.gameHeight)*.34\n oversized:=largest>.58\n if oversized {bop29WideUntil=Max(bop29WideUntil,s.matchTime+36)}\n wide:=intro || oversized || aerial || supers>=2 || predicted>float32(s.gameWidth)*.67 || s.supertime>0 || s.matchTime<=bop29WideUntil\n if !s.cam.ZoomEnable {\n  // Even a fixed-camera stage should not show only one intro participant.\n  if intro {return x,y,scl};return dx,dy,dscl\n }\n goal:=float32(0);if wide {goal=1}\n speed:=float32(.30);if !wide {speed=.035}\n if intro {bop29WideMix=1} else {bop29WideMix+=(goal-bop29WideMix)*speed}\n if bop29WideMix<.005 {return dx,dy,dscl}\n target:=Min(scl,float32(.70))\n if intro {target=Min(scl,float32(.84))}\n if oversized {target=Min(target,Max(float32(.30),float32(.68)/largest))}\n if aerial {target=Min(target,float32(s.gameHeight)/(airHeight+float32(s.gameHeight)*.8))}\n if supers>=2 {target=Min(target,float32(.56))}\n if count>=2 && predicted>0 {target=Min(target,float32(s.gameWidth)/(predicted+float32(s.gameWidth)*.42))}\n target=Max(s.cam.MinScale,target)\n // Never zoom in on an already wider shot. Suppress one-sided scripted intro zooms.\n if !intro {target=Min(target,dscl)}\n scale:=Max(s.cam.MinScale,dscl+(target-dscl)*bop29WideMix)\n cx:=x;if count>=2 {cx=(lo+hi)*.5}\n cy:=y\n return s.cam.XBound(scale,dx+(cx-dx)*bop29WideMix),dy+(cy-dy)*bop29WideMix,scale\n}\n'
 BOP29_LUA = "    -- Native multi-fighter competition runner. Only engine results advance competitors.\n    local function battle(left,right,wins,seconds)\n        main.f_default()\n        clearSelected(); resetGameParams(); setGameMode('watch'); setHomeTeam(1); setMatchNo(1)\n        main.cpuSide={true,true}; main.pauseMenu=false\n        main.motif.continuescreen=false; main.motif.victoryscreen=false; main.motif.winscreen=false\n        local palState={}\n        for side,team in ipairs({left,right}) do\n            local p=start.p[side]; local mode=#team>1 and 1 or 0\n            p.teamMode=mode; p.numChars=#team; p.turnsOffset=0; p.t_selected={}; p.t_selTemp={}\n            setTeamMode(side,mode,#team)\n            for member,ref in ipairs(team) do\n                local pn=start.f_getPlayerNo(side,member)\n                setCom(pn,8)\n                local data=start.f_getCharData(ref)\n                local pal=(data.pal and #data.pal>0) and main.f_getUniquePalette(ref,palState) or 1\n                selectChar(side,ref,pal)\n                p.t_selected[member]={ref=ref,pal=pal,pn=pn}\n            end\n        end\n        start.f_setRounds(seconds,{wins,wins}); start.f_setStage(); esc(false); ui('fight')\n        loadStart(start.f_buildLoadStartParams({continue=false,vsscreen=false,victoryscreen=false,winscreen=false}))\n        game(); refresh()\n        local interrupted=esc(); esc(false)\n        if shutdown() then return -2 end\n        if interrupted then return -1 end\n        return getWinnerTeam()\n    end\n    local function runExtra(mode,players,wins,seconds,repeats)\n        local completed=0\n        local function contest(left,right,total)\n            local attempt=0\n            while true do\n                attempt=attempt+1\n                ui('extraMatch',table.concat({table.concat(left,','),table.concat(right,','),completed+1,total,attempt},'|'))\n                if not waitBetween(100) then return -1 end\n                local side=battle(left,right,wins,seconds)\n                if side==1 or side==2 then\n                    completed=completed+1\n                    ui('extraResult',table.concat({table.concat(left,','),table.concat(right,','),side,completed,total},'|'))\n                    if not waitBetween(100) then return -1 end\n                    return side\n                end\n                if side==-2 then return -1 end\n                if side==-1 or attempt>=3 then\n                    local reason=side==-1 and 'Match interrupted. Completed fixtures are preserved.' or 'Three draws. Completed fixtures are preserved.'\n                    if not recoverMatch('extraRecover',reason) then return -1 end\n                    attempt=0\n                else\n                    ui('extraDraw','Draw — replaying the same matchup.'); if not waitBetween(60) then return -1 end\n                end\n            end\n        end\n        if mode=='power' then\n            ui('extraBegin','power|0')\n            while #players>1 do\n                local left,right={},{}\n                if #players>=4 then\n                    left={table.remove(players,1),table.remove(players,1)}\n                    right={table.remove(players,1),table.remove(players,1)}\n                else left={table.remove(players,1)};right={table.remove(players,1)} end\n                local side=contest(left,right,0)\n                if side~=1 and side~=2 then finish('extraAbort','Arena ended without a decisive result.'); return end\n                for _,id in ipairs(side==1 and left or right) do players[#players+1]=id end\n                ui('extraSurvivors',table.concat(players,','))\n                if not waitBetween(90) then finish('extraAbort','Arena cancelled.');return end\n            end\n            finish('extraChampion',tostring(players[1])); return\n        end\n        local fixtures={}\n        for i=1,#players-1 do for j=i+1,#players do\n            local a,b=players[i],players[j]\n            if mode=='lab' or (universes[a]~='Unassigned' and universes[b]~='Unassigned' and universes[a]~=universes[b]) then\n                for k=1,repeats do\n                    fixtures[#fixtures+1]= k%2==1 and {a,b} or {b,a}\n                end\n            end\n        end end\n        if #fixtures==0 then finish('extraAbort','Select fighters from at least two assigned universes.');return end\n        ui('extraBegin',mode..'|'..#fixtures)\n        -- Real round-robin outcomes, with home/away order alternated in the lab.\n        for _,p in ipairs(fixtures) do\n            local side=contest({p[1]},{p[2]},#fixtures)\n            if side~=1 and side~=2 then finish('extraAbort','Session stopped before all fixtures completed. Completed results are retained.');return end\n        end\n        finish('extraComplete',mode)\n    end\n"
 # V2.9: competition suite, camera director and adaptive CPU memory.
 BOP29_UNIVERSES={**{k:'One Piece' for k in BOP27_ONEPIECE},**{k:'Naruto' for k in ('naruto','sasuke','madara','itachi','minato','guy','obito','kakashi','pain')}}
@@ -3079,7 +3099,53 @@ def patch_bop292_kaido(upstream,report):
 
 # V2.9.7: targeted pressure and meter tuning, applied to installed script copies.
 # Never interrupt a positive-state combo/transform or alter a negative power cost.
-BOP297_REST={'guy':42,'madara':24}
+BOP297_REST={'guy':54,'madara':24}
+
+def bop32_selftest():
+    import tempfile
+    b='type=PowerAdd\ntrigger1=1\nvalue=25\n';r={}
+    assert 'ifelse(AILevel > 0 && RoundState = 2, 1, 25)' in bop32_meter_controller(12000,b,{500},{900},r)
+    assert 'ifelse(AILevel > 0 && RoundState = 2, 4, 25)' in bop32_meter_controller(500,b,{500},{900},r)
+    assert bop32_meter_controller(900,b,{500},{900},r)==b
+    for value in ('-100','0'):
+        x=b.replace('25',value);assert bop32_meter_controller(0,x,{500},{900},r)==x
+    for gate in ('Time = 0','!Time','AnimElem = 3','MoveHit','StateNo = 900'):
+        x=b.replace('trigger1=1','trigger1='+gate);assert bop32_meter_controller(-2,x,{500},{900},r)==x
+    x='type=PowerSet\ntrigger1=1\nvalue=PowerMax\n';assert 'Power + 1' in bop32_meter_controller(-2,x,{500},{900},r)
+    with tempfile.TemporaryDirectory() as tmp:
+        d=Path(tmp);p=d/'f.cmd';q=d/'f.cns'
+        p.write_text('[Statedef -1]\n[State -1, Named technique]\ntype=ChangeState\ntriggerall=Power >= 1500\ntrigger1=command="technique"\nvalue=7200\n')
+        q.write_text('[Statedef -2]\n[Statedef 7200]\nmovetype=A\npoweradd=-1500\n[State 7200, hit]\ntype=HitDef\ntrigger1=1\n')
+        a=bop30_discover(d,[p,q],{})[7200];assert a['kind']=='super' and a['candidate'] and a['costEvidence']==1500
+        body=next(b for _,_,n,k,h,b in _bop25_blocks(p.read_text()) if k=='state')
+        c=bop28_clone('fixture','super',7200,body,True,True);assert c and 'Power >= 1500' in c
+        assert 'bop32_open' in bop30_tune_clone(c,'super',7200)
+        assert bop298_gate_parts(['Random < Var(4)'],False)==(['Random < Var(4)'],0)
+    print('V3.2 meter, paid attack discovery and native gate selftests passed',flush=True)
+
+
+def bop32_meter_controller(n,b,charge,forms,report):
+    t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');tr=' '.join(x for _,x in bop28_triggers(b))
+    if t not in ('poweradd','powerset') or n in forms or _bop25_field(b,'persistent')=='0':return b
+    # Explicit once-per-animation and hit/contact awards are not passive regen.
+    if re.search(r'(?i)(?:!\s*time\b|\btime\s*(?:=|<=)\s*\d+\b|\banimelem(?:time|no)?\b|\b(?:movehit|movecontact|moveguarded|hitcount|prevstateno)\b)',tr):return b
+    if forms and n in (-1,-2,-3) and re.search(r'(?i)\bstateno\s*=\s*(?:'+ '|'.join(str(x) for x in sorted(forms)) +r')\b',tr):return b
+    if t=='poweradd' and re.fullmatch(r'\+?\d+',v) and int(v)>0:
+        cap=4 if n in charge else 1
+        if int(v)>cap:
+            # Only change CPU during actual combat; human behaviour and other phases remain native.
+            b=_bop25_set(b,'value',f'ifelse(AILevel > 0 && RoundState = 2, {cap}, {v})')
+            if n in (-1,-2,-3) and charge:
+                b=_bop25_gate(b,'!AILevel || ('+' && '.join('StateNo != '+str(x) for x in sorted(charge))+')')
+            report['v32MeterCaps']=report.get('v32MeterCaps',0)+1
+    elif t=='powerset' and re.fullmatch(r'(?i)powermax|[1-9]\d{3,}',v):
+        # Repeated set-to-full on an unambiguously idle/global controller only.
+        # Preserve the original value outside CPU fights; advance by at most one unit in a fight.
+        if n in (-1,-2,-3,0,10,11,20,21,40,52,100,105) and not re.search(r'(?i)\b(?:var|fvar|map|stateno|numhelper|time|animelem)\b',tr):
+            b=_bop25_set(b,'value',f'ifelse(AILevel > 0 && RoundState = 2, ifelse(Power < PowerMax, Power + 1, Power), {v})')
+            report['v32RefillGates']=report.get('v32RefillGates',0)+1
+    return b
+
 
 def apply_bop297_balance(upstream,profiles=None):
     report={}
@@ -3104,6 +3170,8 @@ def apply_bop297_balance(upstream,profiles=None):
                 if k!='state':return b
                 t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');neg=n in (-1,-2,-3)
                 if key=='sanji':
+                    b=bop32_meter_controller(n,b,charge,forms,r)
+                    t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
                     # Negative states execute continuously; cap sustained positive literal gains.
                     # Leave explicit transformation and cinematic state grants and all costs intact.
                     if t=='poweradd' and (neg or n in charge or n in (0,10,11,20,21,40,52,100,105)):
@@ -3177,7 +3245,7 @@ def patch_bop298_abilities(upstream):
 
 def patch_bop297_pressure(upstream,report):
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
-    s=once(s,' kaidoRest int32',' kaidoRest int32\n bop297Rest int32','V2.9.7 recovery memory')
+    s=once(s,' kaidoRest int32',' kaidoRest int32\n bop297Rest int32\n bop32EnemyStun int32','V2.9.7 recovery memory')
     anchor='  if c.ss.no!=m.state {'
     s=once(s,anchor,'''  if c.getAILevel()>0 {
    key:=strings.ToLower(strings.TrimSuffix(path.Base(strings.ReplaceAll(c.gi().def,"\\\\","/")),".def"))
@@ -3185,10 +3253,13 @@ def patch_bop297_pressure(upstream,report):
     if c.mapArray==nil {c.mapArray=make(map[string]float32)}
     // Hold recovery during own attacks, but do not count opponent-owned custom states.
     own:=c.ss.sb.playerNo==c.playerNo
+    e:=c.p2()
+    if e!=nil && e.alive() && (e.ss.moveType==MT_H || e.ss.stateType==ST_L) {m.bop32EnemyStun=Min(m.bop32EnemyStun+1,int32(600))} else {m.bop32EnemyStun=0}
     if own && (c.ss.moveType==MT_A || profile.states[c.ss.no]) {
-     m.bop297Rest=profile.rest
+     rest:=profile.rest
+     if key=="guy" && m.bop32EnemyStun>=120 {rest+=18}
+     m.bop297Rest=Max(m.bop297Rest,rest)
     } else if m.bop297Rest>0 {
-     e:=c.p2()
      if e==nil || !e.alive() || (e.ss.moveType!=MT_H && e.ss.stateType!=ST_L) {m.bop297Rest--}
     }
     c.mapArray["bop297_rest"]=float32(m.bop297Rest)
