@@ -3,8 +3,8 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
-GAME_VERSION = "2.9.7"
-GAME_TITLE = "Battle Evolution • Arena Balance"
+GAME_VERSION = "2.9.8"
+GAME_TITLE = "Battle Evolution • Ability Intelligence"
 
 
 def snd_entries(data):
@@ -1203,7 +1203,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream);patch_bop297_pressure(upstream,v297_report);patch_home_ui(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_home_ui(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -2394,61 +2394,107 @@ def bop28_scripts(directory,refs):
             if p not in files:files.append(p)
     return files
 
+# V2.9.8: preserve each native predicate except explicit input-only gates and pure RNG.
+# Never remove combined command/form expressions that cannot be separated safely.
+def bop298_input_parts(value):
+    parts=[]; depth=0; quoted=False; begin=0; i=0
+    while i<len(value):
+        c=value[i]
+        if c=='"':quoted=not quoted
+        elif not quoted:
+            if c=='(':depth+=1
+            elif c==')':depth-=1
+            elif depth==0 and value[i:i+2]=='||':return None
+            elif depth==0 and value[i:i+2]=='&&':
+                parts.append(value[begin:i].strip());i+=2;begin=i;continue
+        i+=1
+    if depth or quoted:return None
+    parts.append(value[begin:].strip());return parts
+
+def bop298_gate_parts(values,manual):
+    kept=[];commands=0
+    for v in values:
+        if ':=' in v or re.fullmatch(r'0|false',v,re.I):return None
+        if re.search(r'\bcommand\b',v,re.I):
+            if not manual:return None
+            # A disjunction composed exclusively of positive command checks is
+            # input-only too. Never strip OR conditions that involve resources.
+            alternatives=v.strip()
+            if alternatives.startswith('(') and alternatives.endswith(')'):alternatives=alternatives[1:-1].strip()
+            choices=alternatives.split('||')
+            if all(re.fullmatch(r'command\s*=\s*"[^"]+"',x.strip(),re.I) for x in choices):
+                if any(re.search(r'debug|cheat|testmode',x,re.I) for x in choices):return None
+                commands+=1;continue
+            parts=bop298_input_parts(v)
+            if parts is None:return None
+        elif manual and re.search(r'\bailevel\b',v,re.I) and '&&' in v:
+            parts=bop298_input_parts(v) or [v]
+        else:parts=[v]
+        for part in parts:
+            if re.fullmatch(r'0|false',part,re.I):return None
+            if re.fullmatch(r'command\s*=\s*"[^"]+"',part,re.I):
+                if not manual or re.search(r'debug|cheat|testmode',part,re.I):return None
+                commands+=1;continue
+            if re.search(r'\bcommand\b',part,re.I):return None
+            if re.fullmatch(r'!\s*ailevel|ailevel\s*(?:=|<=)\s*0|ailevel\s*<\s*1',part,re.I):
+                if not manual:return None
+                continue
+            if re.match(r'^random\s*(?:[<>=]|%)',part,re.I) and not re.search(r'&&|\|\||:=',part):continue
+            kept.append(part)
+    return kept,commands
+
 def bop28_clone(key,kind,num,body,manual=False):
-    tr=bop28_triggers(body)
-    if not tr or any(k=='triggerall' and re.fullmatch(r'0|false',v,re.I) for k,v in tr):return None
-    # Only original global prerequisites and a complete original neutral trigger group.
-    # A new roll replaces standalone RNG conditions, not mixed form/energy conditions.
-    glob=[]; groups={}
+    tr=bop28_triggers(body);glob=[];groups={}
+    if not tr or _bop25_field(body,'type').lower() not in ('changestate','selfstate'):return None
+    # Clones use normal hit-pause semantics even if the source ignores hit-pause.
     for k,v in tr:
         if k=='triggerall':glob.append(v)
         else:groups.setdefault(k,[]).append(v)
-    if manual:
-        # These reviewed command-only entries use standalone input gates. Keep all other gates.
-        glob=[v for v in glob if not (re.fullmatch(r'!?ailevel\s*(?:=\s*0)?',v,re.I) or re.fullmatch(r'!ailevel\s*&&\s*!ishelper\s*&&\s*command\s*=\s*"[^"]+"',v,re.I))]
-        if any(re.search(r'\bcommand\b',v,re.I) for v in glob):return None
-    elif any(re.search(r'\bcommand\b',v,re.I) for v in glob):return None
-    # Don't copy controllers disabled by a prior balance pass or relying on assignments.
-    if any(':=' in v or re.fullmatch(r'!?ailevel\s*=\s*0|!ailevel',v,re.I) for v in glob):return None
-    if key in ('mihawk','rayleigh') and num in (99605,99671):
-        # Their charge / awakening controllers combine both human and AI groups.
-        # Use their exact shared helper and awakening prerequisites, plus safe CPU timing.
-        chosen=['Power < PowerMax'] if kind=='charge' else ['Life <= LifeMax * 0.70']
-    else:
-        viable=[]
-        for g,conditions in groups.items():
-            if any(re.search(r'\bcommand\b|:=|\b!ailevel\b',v,re.I) for v in conditions):continue
-            # Do not borrow combo-cancel-only groups; this layer acts from neutral.
-            if any(re.search(r'\bmovehit\b|\bmovecontact\b|\bmoveguarded\b|\bnumhelper\(700\)',v,re.I) for v in conditions):continue
-            viable.append((g,conditions))
-        if not viable:return None
-        chosen=viable[0][1]
-    def pure_roll(v):return bool(re.match(r'(?i)^random\s*(?:[<>=]|%)',v) and not re.search(r'&&|\|\||:=',v))
-    glob=[v for v in glob if not pure_roll(v)];chosen=[v for v in chosen if not pure_roll(v)]
-    # Safe charge opportunities can include a downed opponent at moderate range; the
-    # character-specific maximum/range is still enforced for ordinary entry.
+    g=bop298_gate_parts(glob,manual)
+    if g is None:return None
+    common,global_commands=g;viable=[]
+    for conditions in groups.values():
+        # Neutral decisions must not bypass combo-cancel, helper, hit or contact gates.
+        if any(re.search(r'\bmovehit\b|\bmovecontact\b|\bmoveguarded\b|\bnumhelper\(700\)',v,re.I) for v in conditions):continue
+        choice=bop298_gate_parts(conditions,manual)
+        if choice is None:continue
+        kept,commands=choice
+        if manual and not (commands+global_commands):continue
+        # Only a known profile state with a native resource/form prerequisite can
+        # acquire a new command-only CPU route. Reviewed older manual entries retain
+        # their existing explicit exception; no new unreviewed states are invented.
+        if manual and (key,num) not in BOP28_MANUAL and not re.search(r'\b(?:power|maxpower|powermax|life|var|fvar|map|stateno|prevstateno|numhelper)\b',' '.join(common+kept),re.I):continue
+        viable.append(kept)
+    if not viable:return None
     if kind=='charge':
+        # Preserve the existing safe downed-opponent charge opening.
         def widen(v):
             m=re.fullmatch(r'(?i)p2bodydist\s*x\s*(?:>=|>)\s*(\d+)',v)
             return '('+v+' || (P2StateType = L && P2BodyDist X >= '+str(max(75,int(m[1])//2))+'))' if m else v
-        glob=[widen(v) for v in glob];chosen=[widen(v) for v in chosen]
-    # Original power / form requirements remain. Only introduce a more likely decision at an opening.
-    if kind=='charge':
-        tactical=['Power < PowerMax','!InGuardDist','(enemynear, NumProj) = 0','P2MoveType != A','(P2BodyDist X >= 105 || (P2StateType = L && P2BodyDist X >= 75))','GameTime % 13 = 0','Random < 350']
+        common=[widen(v) for v in common];viable=[[widen(v) for v in group] for group in viable]
+        tactical=['Power < PowerMax','!InGuardDist','(enemynear, NumProj) = 0','P2MoveType != A','(P2BodyDist X >= 85 || (P2StateType = L && P2BodyDist X >= 50))','Random < 45']
     elif kind=='form':
-        tactical=['!InGuardDist','(enemynear, NumProj) = 0','P2MoveType != A','P2BodyDist X >= 55','GameTime % 9 = 0','Random < ifelse(Life < LifeMax * 0.55,680,360)']
+        tactical=['Map(bop298_form_wait) <= 0','(Map(bop298_last_form) != '+str(num)+' || Map(bop298_repeat_form) <= 0)','(enemynear, NumProj) = 0','P2MoveType != A','(!InGuardDist || P2MoveType = H || P2StateType = L)','(P2BodyDist X >= 45 || P2MoveType = H || P2StateType = L)','Random < ifelse(Life < LifeMax * 0.55,105,70)']
     else:
-        tactical=['P2StateType != L','(P2MoveType != A || P2BodyDist X >= 130)','P2BodyDist X >= -10','GameTime % 11 = 0','Random < ifelse(Life < LifeMax * 0.30 || (enemynear, Life) < (enemynear, LifeMax) * 0.35,580,300)']
-        if key=='luffy' and num==73000:tactical.remove('(P2MoveType != A || P2BodyDist X >= 130)')
-        if manual:tactical+=['P2BodyDist X <= 105','P2BodyDist Y = [-45,25]']
-    if key=='sanji':tactical+=['var(56) = 0'] # retain V2.7 pressure recovery
+        tactical=['Map(bop298_super_wait) <= 0','(Map(bop298_last_super) != '+str(num)+' || Map(bop298_repeat_super) <= 0)','P2StateType != L','(P2MoveType != A || P2BodyDist X >= 100)','P2BodyDist X >= -10','Random < ifelse(Life < LifeMax * 0.30 || (enemynear, Life) < (enemynear, LifeMax) * 0.35,95,55)']
+        if key=='luffy' and num==73000:tactical.remove('(P2MoveType != A || P2BodyDist X >= 100)')
+        if manual:tactical+=['P2BodyDist X <= 110','P2BodyDist Y = [-45,25]']
+    if key=='sanji':tactical+=['var(56) = 0']
     if key=='guy' and kind=='super':tactical+=['P2MoveType != H','P2BodyDist X <= 90']
     if key=='madara':tactical+=['P2MoveType != H','P2BodyDist X <= 220']
-    if key=='naruto' and kind=='form' and num in (800,900,901,1900):tactical+=['Life < LifeMax * 0.85 || Power >= 3000']
-    # Do not create a second source of artificial health or power. All entries use native moves.
-    return ('\n[State -2, BOP28 '+kind+' '+str(num)+']\ntype = ChangeState\n'+
-      '\n'.join('triggerall = '+v for v in ['!IsHelper','AILevel > 0','RoundState = 2','Alive','Ctrl','MoveType = I','StateType != A','StateType != L','NumEnemy > 0','StateNo != '+str(num)]+glob+chosen+tactical)+
-      '\ntrigger1 = 1\nvalue = '+str(num)+'\nctrl = 0\n\n')
+    # Use the native controller type, animation and explicit control setting.
+    extra=''
+    for field in ('anim','ctrl','persistent'):
+        v=_bop25_field(body,field)
+        if v:
+            if ':=' in v:return None
+            extra+=field+' = '+v+'\n'
+    if not _bop25_field(body,'ctrl'):extra+='ctrl = 0\n'
+    return ('\n[State -2, BOP28 '+kind+' '+str(num)+']\ntype = '+_bop25_field(body,'type')+'\n'+
+      '\n'.join('triggerall = '+v for v in ['!IsHelper','AILevel > 0','RoundState = 2','Alive','Ctrl','MoveType = I','StateType != A','StateType != L','NumEnemy > 0','StateNo != '+str(num)]+common+tactical)+'\n'+
+      ''.join(''.join('trigger'+str(i)+' = '+v+'\n' for v in (group or ['1'])) for i,group in enumerate(viable,1))+
+      'value = '+str(num)+'\n'+extra+'\n')
+
 
 def apply_bop28(upstream):
     report={}
@@ -2468,25 +2514,33 @@ def apply_bop28(upstream):
                 v=_bop25_field(b,'value');
                 if not v.isdigit():continue
                 tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
-                if not re.search(r'\bailevel\b',txt,re.I):continue
+                if not re.search(r'\bailevel\b|\bcommand\b',txt,re.I):continue
                 candidates.setdefault(int(v),[]).append((path,h,b))
         if insertion is None:raise ValueError('No native AI insertion for '+key)
-        r={'charge':[],'form':[],'super':[],'reserve':0,'chargeExit':0,'skipped':[]}; new=[]
+        r={'charge':[],'form':[],'super':[],'reserve':0,'chargeExit':0,'commandFallback':[],'skipped':[]}; new=[]
         for kind in ('form','super','charge'):
             for num in BOP28_PROFILES[key].get(kind,[]):
                 if num not in states:r['skipped'].append([kind,num,'missing state']);continue
-                clone=None
-                for path,h,b in candidates.get(num,[]):
-                    # Special cases only use exact labelled entry; avoid hidden debug or boss commands.
-                    if (key,num) in BOP28_MANUAL:
-                        if key=='sanji' and num==3000 and 'Hell Memories' not in h:continue
-                        if path.suffix.lower()!='.cmd':continue
-                        clone=bop28_clone(key,kind,num,b,True)
-                    else:
-                        if re.search(r'(?i)\bcommand\b',b) and key not in ('mihawk','rayleigh'):continue
-                        clone=bop28_clone(key,kind,num,b)
+                clone=None;used_command=False
+                for path,h,body in candidates.get(num,[]):
+                    if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
+                    if key=='sanji' and num==3000 and 'hell memories' not in h.lower():continue
+                    if not re.search(r'\bailevel\b',body,re.I):continue
+                    clone=bop28_clone(key,kind,num,body)
                     if clone:break
-                if clone:new.append(clone);r[kind].append(num)
+                if not clone:
+                    for path,h,body in candidates.get(num,[]):
+                        if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
+                        if not re.search(r'\bcommand\b',body,re.I):continue
+                        if (key,num) in BOP28_MANUAL and path.suffix.lower()!='.cmd':continue
+                        if key=='sanji' and num==3000 and 'hell memories' not in h.lower():continue
+                        # Command-only charge fallback stays limited to previously reviewed entries.
+                        if kind=='charge' and (key,num) not in BOP28_MANUAL:continue
+                        clone=bop28_clone(key,kind,num,body,True)
+                        if clone:used_command=True;break
+                if clone:
+                    new.append(clone);r[kind].append(num)
+                    if used_command:r['commandFallback'].append([kind,num])
                 else:r['skipped'].append([kind,num,'no safe neutral entry'])
         # Repair actual charge-state bugs: Guy and Sanji's charge ended whenever an opponent
         # stood upright. Sanji's base charge also immediately jumped to his armoured charge.
@@ -2510,7 +2564,7 @@ def apply_bop28(upstream):
                     ai=any(g=='triggerall' and re.search(r'(?i)\bailevel\s*>\s*0\b',x) for g,x in tr)
                     prices=[int(m[1]) for g,x in tr if g=='triggerall' and (m:=re.fullmatch(r'(?i)power\s*>=\s*(\d+)',x))]
                     if ai and prices and 200<=max(prices)<=1500 and (r['super'] or r['form']):
-                        b=_bop25_gate(b,'!AILevel || !Ctrl || MoveType != I || Power < 700 || Power >= 2800 || Life < LifeMax * 0.30 || InGuardDist || GameTime % 180 >= 100');r['reserve']+=1
+                        b=_bop25_gate(b,'!AILevel || !Ctrl || MoveType != I || Power < 700 || Power >= 3000 || Life < LifeMax * 0.30 || InGuardDist || GameTime % 180 >= 120');r['reserve']+=1
                 return b
             _bop25_modify(p,adjust)
         # Insert after the statedef, before offensive AI; no threat -> only then charge/transform.
@@ -2523,7 +2577,7 @@ def apply_bop28(upstream):
             new.insert(0,'\n[State -2, BOP28 charge exit]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && StateNo = 99605 && Time >= 20\ntrigger1 = Power >= PowerMax\ntrigger2 = P2BodyDist X < 55 || InGuardDist || (enemynear, NumProj) > 0\ntrigger3 = Time >= 240\nvalue = 99606\n\n');r['chargeExit']+=1
         insertion.write_bytes((raw[:m.end()]+''.join(new)+raw[m.end():]).encode('latin1'))
         report[key]=r
-    print('V2.8 tactical profile report:',json.dumps(report),flush=True)
+    print('V2.9.8 ability availability report:',json.dumps(report),flush=True)
     return report
 
 def patch_bop28_max_cpu(script):
@@ -2566,10 +2620,10 @@ def apply_bop29(upstream):
                     b=re.sub(r'(?im)(^[ \t]*trigger\d+[ \t]*=[ \t]*Random[ \t]*<[ \t]*)([^;\r\n]+)',lambda m:m[1]+'('+m[2].strip()+') + 160 * Map(bop29_pressure)',b,count=1);counts['spacing']+=1
                 for kind in ('charge','super','form'):
                     if 'BOP28 '+kind+' ' not in h or 'charge exit' in h:continue
-                    if kind=='charge':b=_bop25_gate(b,'Map(bop29_charge) < 0.45 && Map(bop29_ranged) < 0.72')
+                    if kind=='charge':b=_bop25_gate(b,'Map(bop29_charge) < 0.80 && Map(bop29_ranged) < 0.85')
                     elif kind=='super':
-                        b=re.sub(r'(?im)(^[ \t]*triggerall[ \t]*=[ \t]*Random[ \t]*<[ \t]*)([^;\r\n]+)',lambda m:m[1]+'('+m[2].strip()+') + 150 * Map(bop29_charge) - 110 * Map(bop29_guard)',b,count=1)
-                    else:b=_bop25_gate(b,'Map(bop29_pressure) < 0.78 || P2MoveType = H')
+                        b=re.sub(r'(?im)(^[ \t]*triggerall[ \t]*=[ \t]*Random[ \t]*<[ \t]*)([^;\r\n]+)',lambda m:m[1]+'('+m[2].strip()+') + 35 * Map(bop29_charge) - 20 * Map(bop29_guard)',b,count=1)
+                    else:pass # V2.9.8: safe native form openings already checked; no extra pressure veto.
                     counts[kind]+=1
                 return b
             _bop25_modify(p,change)
@@ -2749,6 +2803,30 @@ def apply_bop297_balance(upstream):
         if key in BOP297_REST and not r['entries']+r['dynamic']:print('WARNING: V2.9.7 no discretionary attack entries found for '+key,flush=True)
     print('V2.9.7 balance:',json.dumps(report),flush=True)
     return report
+
+def patch_bop298_abilities(upstream):
+    p=upstream/'engine/src/bop29_director.go';s=p.read_text()
+    s=once(s,' bop297Rest int32',' bop297Rest int32\n abilityForm, abilitySuper, repeatForm, repeatSuper, lastForm, lastSuper int32','V2.9.8 ability memory')
+    anchor='  if c.ss.no!=m.state {'
+    s=once(s,anchor,'''  if c.getAILevel()>0 {
+   if m.abilityForm>0 {m.abilityForm--}; if m.abilitySuper>0 {m.abilitySuper--}
+   if m.repeatForm>0 {m.repeatForm--}; if m.repeatSuper>0 {m.repeatSuper--}
+   if c.ss.no!=m.state {
+    switch bop29Kind(c) {
+    case "form": m.abilityForm=90; m.repeatForm=300; m.lastForm=c.ss.no
+    case "super": m.abilitySuper=100; m.repeatSuper=240; m.lastSuper=c.ss.no
+    }
+   }
+   if c.mapArray==nil {c.mapArray=make(map[string]float32)}
+   c.mapArray["bop298_form_wait"]=float32(m.abilityForm)
+   c.mapArray["bop298_super_wait"]=float32(m.abilitySuper)
+   c.mapArray["bop298_last_form"]=float32(m.lastForm)
+   c.mapArray["bop298_last_super"]=float32(m.lastSuper)
+   c.mapArray["bop298_repeat_form"]=float32(m.repeatForm)
+   c.mapArray["bop298_repeat_super"]=float32(m.repeatSuper)
+  }
+'''+anchor,'V2.9.8 ability cooldown tick')
+    p.write_text(s)
 
 def patch_bop297_pressure(upstream,report):
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
