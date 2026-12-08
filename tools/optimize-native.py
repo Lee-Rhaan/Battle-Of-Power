@@ -3,7 +3,7 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
-GAME_VERSION = "2.9.4"
+GAME_VERSION = "2.9.5"
 GAME_TITLE = "Battle Evolution • Fighter Select"
 
 
@@ -1475,7 +1475,7 @@ def browser_smoke(site):
             page.evaluate("""()=>{const ui=BOPCupUI;ui('setup','0\\tLuffy\\n1\\tZoro\\n2\\tKaido');const panel=document.querySelector('#bop-cup-ui');const find=t=>[...panel.querySelectorAll('button')].find(b=>b.textContent===t);if(!find('Start Battle of Power Cup').disabled)throw Error('Cup accepts empty roster');if([...panel.querySelectorAll('label')].some(x=>x.textContent.includes('CPU level')))throw Error('CPU selector still visible');find('Select all').click();find('Start Battle of Power Cup').click();if(!/^start\\|2\\|99\\|8\\|random\\|0,1,2$/.test(ui('poll')))throw Error('Cup command mismatch');ui('begin','0,1,2');ui('round','1|B,0;M,1,2');ui('match','1,1,2,1,2,1');if(!panel.querySelector('.cup-tile.active'))throw Error('Active matchup missing');find('Hold bracket').click();if(ui('poll')!=='hold')throw Error('Bracket hold failed');find('Resume tournament').click();if(ui('poll')!=='')throw Error('Bracket resume failed');ui('fight');if(!panel.hidden)throw Error('Cup blocks combat');ui('recover','Test interruption');if(panel.hidden||!panel.querySelector('.cup-board'))throw Error('Cup recovery lost bracket');find('Retry same match').click();if(ui('poll')!=='retry')throw Error('Cup retry command mismatch');ui('fight');ui('result','1,1,2,2,1,2');ui('round','2|M,0,2');ui('result','2,0,2,0,2,2');ui('champion','0');if(!panel.textContent.includes('Luffy')||!panel.textContent.includes('champion'))throw Error('Cup champion missing');if(!panel.querySelector('.cup-champion')||panel.querySelectorAll('.cup-line').length<1)throw Error('Connected Cup bracket missing');find('Battle intelligence').click();if(!panel.textContent.includes('2 decisive matches')||!panel.textContent.includes('1 completed cups'))throw Error('Cup history missing');find('Back').click();find('Return to menu').click();if(ui('poll')!=='cancel')throw Error('Cup exit mismatch');ui('close');}""")
             print('Cup browser UI protocol passed')
             # Exercise the shipped DOM and bridge commands, not a simulated combat result.
-            page.evaluate(r"""()=>{const ui=BOPCupUI,r='0\tLuffy\tOne Piece\tluffy\n1\tNaruto\tNaruto\tnaruto';if(ui('homeOpen',r)!=='ok')throw Error('Home bridge missing');const p=document.querySelector('#bop-cup-ui');const find=t=>[...p.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===t||b.textContent===t);if(p.querySelectorAll('.home-tile').length!==5||p.querySelector('.home-tile img'))throw Error('Unexpected home tiles');find('Spectate').click();if(!find('Watch battle').disabled)throw Error('Empty quick battle accepted');find('Luffy').click();if(ui('homePoll')!==''||!find('Watch battle').disabled)throw Error('First tap launched prematurely');find('Naruto').click();if(ui('homePoll')!==''||find('Watch battle').disabled)throw Error('Second tap must only confirm selection');find('Edit Fighter 01').click();find('Naruto').click();if(find('Watch battle').disabled)throw Error('Changing one slot cleared the other');find('Luffy').click();find('Watch battle').click();if(ui('homePoll')!=='quick|watch|0|1'||!p.hidden)throw Error('Quick native command mismatch');ui('homeOpen',r);find('Competitions').click();if(ui('homePoll')!=='randomtest')throw Error('Competition dispatch mismatch');ui('homeOpen',r);find('Classic menu').click();if(ui('homePoll')!=='native')throw Error('Native fallback missing');ui('homeClose');}""")
+            page.evaluate(r"""()=>{const ui=BOPCupUI,r='0\tLuffy\tOne Piece\tluffy\n1\tNaruto\tNaruto\tnaruto';if(ui('homeOpen',r)!=='ok')throw Error('Home bridge missing');const p=document.querySelector('#bop-cup-ui');const find=t=>[...p.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===t||b.textContent===t);if(p.querySelectorAll('.home-tile').length!==5||p.querySelector('.home-tile img'))throw Error('Unexpected home tiles');find('Spectate').click();if(!find('Watch battle').disabled)throw Error('Empty quick battle accepted');find('Luffy').click();if(ui('homePoll')!==''||!find('Watch battle').disabled)throw Error('First tap launched prematurely');find('Naruto').click();if(ui('homePoll')!==''||find('Watch battle').disabled)throw Error('Second tap must only confirm selection');find('Edit Fighter 01').click();find('Naruto').click();if(find('Watch battle').disabled)throw Error('Changing one slot cleared the other');find('Luffy').click();find('Watch battle').click();if(ui('homePoll')!=='quick|watch|0|1'||!p.hidden)throw Error('Quick native command mismatch');ui('homeOpen',r);find('Competitions').click();if(ui('homePoll')!=='randomtest')throw Error('Competition dispatch mismatch');ui('homeOpen',r);if(find('Classic menu')||find('Classic screen'))throw Error('Classic menu still visible');find('Spectate').click();find('Luffy').click();find('Naruto').click();find('More options').click();if(!p.textContent.includes('Luffy')||!p.textContent.includes('Naruto'))throw Error('Options lost fighters');const timer=[...p.querySelectorAll('label')].find(l=>l.textContent.startsWith('Round timer')).querySelector('select');timer.value='60';timer.dispatchEvent(new Event('change'));find('Apply options').click();if(find('Watch battle').disabled)throw Error('Options cleared selection');find('Watch battle').click();if(ui('homePoll')!=='match|watch|single|0|1|0|60|0|0|0')throw Error('Match options command mismatch');ui('homeClose');}""")
             print('Responsive home and quick-selection browser protocol passed')
             context.close(); b.close()
     finally:
@@ -2743,20 +2743,59 @@ local function bopHomeRoster()
             local key=path:match('([^/]+)%.def$') or path:match('([^/]+)$') or path
             if key=='zoro_d' then name='Zoro (Daniel)' elseif key=='zoro' then name='Zoro (Dressrosa)' end
             valid[ref]=true
-            rows[#rows+1]=tostring(ref)..'\t'..name..'\t'..(bopHomeUniverses[key] or 'Unassigned')..'\t'..key
+            local pals={}
+            for _,pal in ipairs(c.pal or {}) do if type(pal)=='number' and pal>0 then pals[#pals+1]=tostring(pal) end end
+            rows[#rows+1]=tostring(ref)..'\t'..name..'\t'..(bopHomeUniverses[key] or 'Unassigned')..'\t'..key..'\t'..table.concat(pals,',')
         end
+    end
+    for _,id in ipairs(main.t_selectableStages or {}) do
+        local stage=(main.t_selStages or {})[id]
+        if stage then rows[#rows+1]='@stage\t'..id..'\t'..tostring(stage.name or stage.def or id):gsub('[\r\n\t]',' ') end
     end
     return table.concat(rows,'\n'),valid
 end
 local function bopHomeChoice(cmd,t,valid)
     local key,a,b=cmd:match('^quick|(%a+)|(%d+)|(%d+)$')
+    local rules=nil
     if key then
         a,b=tonumber(a),tonumber(b)
         if (key~='freebattle' and key~='training' and key~='watch') or not valid[a] or not valid[b] then return nil end
-    else key=cmd end
-    if key~='freebattle' and key~='training' and key~='watch' and key~='randomtest' and key~='options' then return nil end
+        rules={team='single',teams={{a},{b}},stage=0,timer=0,wins=0,pals={0,0}}
+    else
+        local mode,team,left,right,stage,timer,wins,pa,pb=cmd:match('^match|(%a+)|(%a+)|([%d,]+)|([%d,]+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)$')
+        if mode then
+            key=mode; stage,timer,wins,pa,pb=tonumber(stage),tonumber(timer),tonumber(wins),tonumber(pa),tonumber(pb)
+            if key~='watch' and key~='freebattle' and key~='training' then return nil end
+            if team~='single' and team~='simul' and team~='tag' and team~='turns' then return nil end
+            if key=='training' and (team~='single' or timer~=0 or wins~=0) then return nil end
+            if timer~=0 and timer~=60 and timer~=99 and timer~=120 then return nil end
+            if wins>3 then return nil end
+            if stage~=0 then
+                local found=false
+                for _,id in ipairs(main.t_selectableStages or {}) do if id==stage then found=true end end
+                if not found then return nil end
+            end
+            local teams={{},{}}; local count=team=='single' and 1 or 2
+            for side,raw in ipairs({left,right}) do
+                for n in raw:gmatch('%d+') do
+                    local id=tonumber(n); if not valid[id] then return nil end
+                    teams[side][#teams[side]+1]=id
+                end
+                if #teams[side]~=count or table.concat(teams[side],',')~=raw then return nil end
+            end
+            for side,pal in ipairs({pa,pb}) do
+                if pal~=0 then
+                    local found=false
+                    for _,v in ipairs(start.f_getCharData(teams[side][1]).pal or {}) do if pal==v then found=true end end
+                    if not found then return nil end
+                end
+            end
+            rules={team=team,teams=teams,stage=stage,timer=timer,wins=wins,pals={pa,pb}}
+        else key=cmd end
+    end
+    if not rules and key~='randomtest' and key~='options' then return nil end
     for i,v in ipairs(t) do
-        if v.itemname==key and type(main.t_itemname[key])=='function' then return i,key,a,b end
+        if v.itemname==key and type(main.t_itemname[key])=='function' then return i,key,rules end
     end
     return nil
 end
@@ -2783,24 +2822,24 @@ end
                     if cmd=='native' or cmd=='cancel' then
                         bopCupUI('homeClose'); bopHomeFallback=true; bopHomeShown=false
                     elseif cmd~='' then
-                        local selected,key,a,b=bopHomeChoice(cmd,t,bopHomeValid)
+                        local selected,key,rules=bopHomeChoice(cmd,t,bopHomeValid)
                         if selected then
                             bopCupUI('homeClose'); bopHomeShown=false
                             item=selected
                             main.f_default()
                             main.menu.f=main.t_itemname[key](t,item)
-                            if a~=nil and main.menu.f~=nil then
-                                -- Use the native forced-character selection path, not a second battle engine.
-                                main.forceChar[1]={a}; main.forceChar[2]={b}
+                            if rules and main.menu.f~=nil then
+                                main.bopMatchRules=rules
+                                main.forceChar[1]=rules.teams[1]; main.forceChar[2]=rules.teams[2]
                                 for side=1,2 do
-                                    main.teamMenu[side].single=true
-                                    main.teamMenu[side].simul=false
-                                    main.teamMenu[side].tag=false
-                                    main.teamMenu[side].turns=false
+                                    for _,mode in ipairs({'single','simul','tag','turns'}) do main.teamMenu[side][mode]=(mode==rules.team) end
                                     main.selectMenu[side]=true
                                 end
-                                -- Quick mode auto-assigns a stage; full native stage selection is in Advanced setup.
                                 main.stageMenu=false
+                                if rules.timer>0 then main.roundTime=rules.timer end
+                                if rules.wins>0 then
+                                    for _,mode in ipairs({'single','simul','tag'}) do main.matchWins[mode]={rules.wins,rules.wins} end
+                                end
                             end
                             if main.menu.f~=nil then
                                 local doneSnd=motif[main.group].cursor.done.snd[key] or motif[main.group].cursor.done.snd.default
@@ -2817,9 +2856,34 @@ end
     part=once(part,anchor,branch+anchor,'V2.9.3 title menu dispatch')
     # Return to the tile menu following any native mode, even after Classic menu use.
     anchor='\t\t\t\tmain.menu.f = nil\n'+ '            elseif bool_main'
-    part=once(part,anchor,'\t\t\t\tmain.menu.f = nil\n                bopHomeShown=false; bopHomeFallback=false\n            elseif bool_main','V2.9.3 return to home')
+    part=once(part,anchor,'\t\t\t\tmain.menu.f = nil\n                main.bopMatchRules=nil; bopHomeShown=false; bopHomeFallback=false\n            elseif bool_main','V2.9.3 return to home')
     p.write_text(s[:start]+part+s[end:])
-    print('Installed responsive home bridge and native quick selection')
+    start_path=upstream/'engine/external/script/start.lua'
+    st=start_path.read_text()
+    st=once(st,'function start.f_teamMenu(side, t)', '''function start.f_teamMenu(side, t)
+    local rules=main.bopMatchRules
+    if rules then
+        local p=start.p[side]
+        p.teamMode=start.f_stringToTeamMode(rules.team)
+        p.numChars=#rules.teams[side]
+        p.teamEnd=true
+        if #p.t_selCmd==0 then
+            table.insert(p.t_selCmd,{cmd=start.f_menuCmd(side),player=start.f_getPlayerNo(side,1),selectState=0})
+        end
+        return
+    end''','V2.9.5 preset team selection')
+    st=once(st,'function start.f_setStage(num, assigned)', '''function start.f_setStage(num, assigned)
+    local rules=main.bopMatchRules
+    if rules and rules.stage>0 then num=rules.stage; assigned=true end''','V2.9.5 assigned stage')
+    st=once(st,'function start.f_setRounds(roundTime, t_rounds)', '''function start.f_setRounds(roundTime, t_rounds)
+    local rules=main.bopMatchRules
+    if rules then
+        if rules.timer>0 then roundTime=rules.timer end
+        if rules.wins>0 then t_rounds={rules.wins,rules.wins} end
+    end''','V2.9.5 match rules')
+    st=once(st,'pal = start.f_selectPal(v),', '''pal = (main.bopMatchRules and #start.p[side].t_selected==0 and main.bopMatchRules.pals[side]>0) and main.bopMatchRules.pals[side] or start.f_selectPal(v),''','V2.9.5 selected palette')
+    start_path.write_text(st)
+    print('Installed responsive home bridge and preserved match options')
 
 
 if __name__=='__main__':
