@@ -1537,12 +1537,14 @@ def browser_smoke(site):
             print('Responsive home and quick-selection browser protocol passed')
             context.close(); b.close()
             # Launch the compiled WASM with the real packaged roster before deployment.
-            browser_navigation_smoke(p,args,server.server_port)
+            status=json.loads((web/'roster-status.json').read_text())
+            expansion_ids=[row['id'] for row in status.get('expansion',[]) if row.get('wave')=='one-piece-01']
+            browser_navigation_smoke(p,args,server.server_port,expansion_ids)
     finally:
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
 
 
-def browser_navigation_smoke(playwright, args, port):
+def browser_navigation_smoke(playwright, args, port, expansion_ids=()):
     """Real WASM gate: browser clicks, actual native render/start and actual native exit.
     Never synthesize a native readiness event. Local HTTP uses the restored, verified assets.
     """
@@ -1628,6 +1630,23 @@ def browser_navigation_smoke(playwright, args, port):
                 btn('Apply options').click()
             btn(launch).click();wait_native(mode.lower(),ai,1 if custom else None,60 if custom else None,stage_id);exit_to_home()
             print('REAL WASM navigation passed:',mode,'custom' if custom else 'default',flush=True)
+        # Each expansion fighter must load in a real CPU battle before publishing.
+        # Read the actual native home roster; use stable IDs rather than display-name guesses.
+        for offset in range(0,len(expansion_ids),2):
+            rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
+            if not rows:raise RuntimeError('Expansion smoke: native roster callback missing')
+            bykey={fields[3]:fields[0] for row in rows.splitlines() if len(fields:=row.split('\t'))>=4}
+            missing=set(expansion_ids)-set(bykey)
+            if missing:raise RuntimeError('Expansion smoke: missing selectable fighters '+str(sorted(missing)))
+            pair=list(expansion_ids[offset:offset+2])
+            if len(pair)==1:
+                pair.append(next(k for k in ('pain','mihawk','luffy') if k in bykey and k!=pair[0]))
+            print('REAL WASM expansion testing:',pair,flush=True)
+            reset_trace();btn('Spectate').click()
+            for key in pair:
+                page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[key]+'"]').click()
+            btn('Watch battle').click();wait_native('watch',[True,True]);exit_to_home()
+            print('REAL WASM expansion passed:',pair,flush=True)
         # Test a genuine Cup launch/exit without awarding a winner, preserving the recovery flow.
         reset_trace();btn('Competitions').click();page.get_by_role('button',name='Start Battle of Power Cup',exact=True).wait_for(state='visible')
         # Cup has an explicit Select all control; use two cards only for the validation fixture.
@@ -4362,6 +4381,12 @@ def build_arena_ui(upstream):
             fallback=Path(__file__).resolve().parents[1]/'menu-background.png'
             if key=='kaido' and fallback.is_file():
                 with Image.open(fallback) as src: art=src.crop((560,0,742,160)).convert('RGBA')
+                art.save(root/(key+'.webp'),'WEBP',quality=87,method=5);found.append(key)
+            elif key=='kuma' and (folder/'images/big.png').is_file():
+                # HKchunho supplies this exact portrait in the original archive.
+                # Its SFF2 format-4 portrait is not supported by the custom UI decoder.
+                with Image.open(folder/'images/big.png') as src:
+                    art=src.convert('RGBA').crop((18,21,150,200))
                 art.save(root/(key+'.webp'),'WEBP',quality=87,method=5);found.append(key)
             else: missing.append(key);print('Arena portrait unavailable:',key,str(e))
     for name,src in [('arena','menu-background.png'),('versus','versus-background.png')]:

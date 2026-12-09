@@ -153,7 +153,8 @@ EXPANSION_IDS = (
     'sanji','blackbeard','imu','shanks','mihawk','akainu','aokiji',
     'dragon','whitebeard','roger','garp','loki','kaido','rayleigh',
     'gaban','law','kid','saturn','mars','warcury','nusjuro','ju_peter',
-    'naruto','sasuke','madara','itachi','minato','guy','obito','obito_war','kakashi','pain'
+    'naruto','sasuke','madara','itachi','minato','guy','obito','obito_war','kakashi','pain',
+    'fujitora','doflamingo','lucci','ace','crocodile','kuma','katakuri','enel'
 )
 
 def install_expansion(upstream, packs, manifest_name='expansion.json'):
@@ -210,7 +211,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json'):
             if files.get('sound'):
                 with find_relative((staged/ref).parent,files['sound']).open('rb') as f:
                     if f.read(12)!=b'ElecbyteSnd\0': raise ValueError(f'{key}: invalid SND signature')
-            new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author','')})
+            new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label','')})
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
         if motif.is_file():
@@ -235,5 +236,6 @@ def main(upstream,packs):
     install_base(upstream,packs)
     install_expansion(upstream,packs)
     install_expansion(upstream,packs,'naruto-expansion.json')
+    install_expansion(upstream,packs,'one-piece-expansion.json')
 
 if __name__=='__main__': main(Path(sys.argv[1]),Path(sys.argv[2]))
