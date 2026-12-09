@@ -3,8 +3,8 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
-GAME_VERSION = "4.1.2"
-GAME_TITLE = "Character Mastery — Complete Roster"
+GAME_VERSION = "4.2.0"
+GAME_TITLE = "Arena Mastery — Cinematic Framing"
 
 
 def snd_entries(data):
@@ -411,6 +411,45 @@ def decoded_blob(blobs,e):
     assert len(raw)==e['raw'] and zlib.crc32(raw)&0xffffffff==e['crc'],e['path']
     return raw
 
+def bop42_storage_report(web,manifest):
+    blobs=web/'asset-blobs'
+    paths={e['path']:e for e in manifest['entries']}
+    physical={p.stem:p.stat().st_size for p in blobs.glob('*.bin')}
+    referenced={e['sha'] for e in paths.values() if not e.get('ranges')}
+    referenced.add(manifest['engine']['gzipSha'])
+    if manifest.get('corepack'):referenced.add(manifest['corepack']['sha'])
+    referenced.update(p['sha'] for p in manifest.get('scriptpacks',{}).values())
+    missing=referenced-physical.keys()
+    if missing:raise ValueError('Asset storage report found missing blobs: '+str(sorted(missing)[:4]))
+    unused=set(physical)-referenced
+    # Every runtime blob is addressed through the manifest. Do not remove unknown files.
+    removed=sum(physical[k] for k in unused)
+    for k in unused:
+        (blobs/(k+'.bin')).unlink();physical.pop(k)
+    fighters={}
+    for g in manifest['groups']:
+        if g['kind']!='fighter':continue
+        hashes=set()
+        for path in g['paths']:
+            e=paths[path]
+            hashes.update(r['sha'] for r in e['ranges']) if e.get('ranges') else hashes.add(e['sha'])
+        pack=manifest.get('scriptpacks',{}).get(g['id'])
+        if pack:hashes.add(pack['sha'])
+        fighters[g['id']]=hashes
+    from collections import Counter
+    owners=Counter(h for hs in fighters.values() for h in hs)
+    rows=[{'id':k,'uniqueBytes':sum(physical[h] for h in hs),'exclusiveBytes':sum(physical[h] for h in hs if owners[h]==1),'sharedBytes':sum(physical[h] for h in hs if owners[h]>1)} for k,hs in fighters.items()]
+    rows.sort(key=lambda r:r['uniqueBytes'],reverse=True)
+    by_type={}
+    for e in paths.values():
+        if e.get('ranges'):continue
+        name=e.get('parent',e['path']);ext=PurePosixPath(name).suffix.lower() or '(none)'
+        by_type.setdefault(ext,set()).add(e['sha'])
+    result={'release':GAME_VERSION,'assetBlobBytes':sum(physical.values()),'unreferencedBlobBytesRemoved':removed,'fighters':rows,'assetTypes':{ext:sum(physical[h] for h in hs) for ext,hs in by_type.items()},'note':'Per-fighter totals overlap for shared content; asset type totals can overlap for identical hashes. No sprite or sound quality reduction.'}
+    (web/'bop-storage-report.json').write_text(json.dumps(result,indent=2))
+    print('V4.2 unique asset storage:',json.dumps(result),flush=True)
+    return result
+
 def package(web):
     ui=Path(__file__).resolve().parents[1]/'_fiiight'/'bop-ui'
     if ui.is_dir(): shutil.copytree(ui,web/'bop-ui',dirs_exist_ok=True)
@@ -508,6 +547,7 @@ def package(web):
         # Publish only compact state classifications, not raw expressions, with the release.
         compact={key:{'personality':r.get('personality','Adaptive'),'counts':{kind:sum(x['kind']==kind for x in r.get('catalog',[])) for kind in BOP30_KINDS+('attack','unclassified')},'abilities':[{'state':x['state'],'kind':x['kind'],'candidate':x['candidate'],'enabled':x['state'] in r.get(x['kind'],[]),'requirements':x.get('requirements',[]),'nativeAI':x.get('nativeAI',False),'command':x.get('command',False),'costEvidence':x.get('costEvidence',0),'name':x.get('name',''),'family':x.get('family',x['state'])} for x in r.get('catalog',[])], 'skipped':r.get('skipped',[]),'routes':{k:r.get(k,[]) for k in BOP30_KINDS},'objectiveCosts':r.get('objectiveCosts',{}),'formGraph':r.get('formGraph',{}),'nativeGuards':r.get('nativeGuards',0),'comboRoutes':r.get('comboRoutes',[]),'auditedRoutes':r.get('auditedRoutes',[]),'avatarRoutes':r.get('avatarRoutes',[]),'auditRepairs':r.get('auditRepairs',[])} for key,r in ability_report.items()}
         (web/'bop-ability-catalog.json').write_text(json.dumps({'version':GAME_VERSION,'fighters':compact},separators=(',',':')),encoding='utf-8')
+    bop42_storage_report(web,manifest)
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     (web/'bop-network-report.json').write_text(json.dumps({'release':GAME_VERSION,'ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
     patch_shell(web)
@@ -532,7 +572,7 @@ def finalize(site):
     (site/'manifest.webmanifest').write_text(json.dumps({'id':'./','name':'Battle of Power','short_name':'Battle of Power','start_url':'./native/','scope':'./','display':'standalone','theme_color':'#11151e','background_color':'#0b0e16','icons':icons},separators=(',',':')))
     files=['index.html','manifest.webmanifest','native/index.html','native/bop-manifest.json','native/bop-assets.js','native/bop-worker.js']
     for f in sorted(native.rglob('*')):
-        if f.is_file() and 'asset-blobs' not in f.parts and f.name not in ('bop-audio-report.json','bop-network-report.json','loader.js','assets-cdn.js') and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2','.webp'):
+        if f.is_file() and 'asset-blobs' not in f.parts and f.name not in ('bop-audio-report.json','bop-network-report.json','bop-storage-report.json','loader.js','assets-cdn.js') and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2','.webp'):
             rel=f.relative_to(site).as_posix()
             if rel not in files: files.append(rel)
     for p in files:
@@ -596,6 +636,11 @@ self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET')
     recovery_boot=update_js.replace("new URL('../',location.href)","new URL('./',location.href)")
     (site/'recover.html').write_text(VERSION_RECOVERY_HTML.replace('__RECOVERY_BOOT__',recovery_boot),encoding='utf-8')
     size=sum(f.stat().st_size for f in site.rglob('*') if f.is_file())
+    storage=native/'bop-storage-report.json'
+    if storage.is_file():
+        info=json.loads(storage.read_text());info.update(publishedBytesBeforeReportUpdate=size,pagesLimitBytes=1000000000,conservativeHeadroomBytes=max(0,1000000000-size))
+        storage.write_text(json.dumps(info,indent=2))
+    if size>850*1024**2:print('::warning::Pages build exceeds 850 MiB. Plan external content storage before expanding the roster.',flush=True)
     print(f'Pages release {release}: {len(files)} shell files, {size/1048576:.1f} MiB total')
     if size>950*1024**2: raise ValueError('Site approaching GitHub Pages size limit. Move character blobs to an external asset host before adding more fighters.')
 
@@ -2570,7 +2615,7 @@ def bop41_reviewed_clone(key,kind,num,body,manual):
     if kind not in ('form','super','special','counter','charge'):return None
     if key=='sanji' and kind not in ('form',):return None
     if key in BOP42_REVIEW:
-        if num not in BOP42_REVIEW[key]:return None
+        if num not in BOP42_REVIEW[key] and kind!='charge':return None
         # Prefer intact original CPU route geometry. Command alternatives are
         # considered separately only for the reviewed minato sealing techniques,
         # or when no safe native route exists (see the selector below).
@@ -2586,9 +2631,10 @@ def bop41_reviewed_clone(key,kind,num,body,manual):
     if key=='luffy' and num==5999 and manual:
         # Negative input modifier is only a human command selection discriminator.
         body=re.sub(r'(?im)^([ \t]*triggerall[ \t]*=[ \t]*)command\s*!=\s*"holddown"[^\r\n]*',r'\g<1>1',body)
+    if key=='madara' and kind=='charge' and manual:body=_bop25_gate(body,'NumHelper(1220) < 1 && NumHelper(1350) < 1 && NumHelper(16080) < 1')
     if key=='madara' and num in (3300,1600,1803) and manual:return None # preserve native ranged geometry
-    if kind=='charge' and not ((key=='zoro_d' and num==265) or (key=='pain' and num==500)):return None
-    if key=='pain' and manual:return None
+    if kind=='charge' and not ((key=='zoro_d' and num==265) or (key in ('pain','madara','kakashi','naruto','zoro','whitebeard','minato') and num==500)):return None
+    if key=='pain' and manual and kind!='charge':return None
     clone=bop28_clone(key,kind,num,bop41_strip_rng(body),manual,strict_manual=(manual and num not in BOP41_OVERRIDES.get(key,{}) and kind!='charge'),audited=True)
     # IA.cns -3 creates helper 700 only at explicit connection windows. Pain.cns
     # state 700 destroys it after 15 ticks or when root enters a new state.
@@ -2694,7 +2740,7 @@ def bop28_clone(key,kind,num,body,manual=False,strict_manual=False,audited=False
             elif manual and key in ('zoro','zoro_d'):
                 tactical+=['P2BodyDist X = [-30,300]']
         elif kind=='charge':
-            tactical=['Power < PowerMax','!InGuardDist','(enemynear, NumProj) = 0','P2MoveType != A','P2BodyDist X >= 70']+rng
+            tactical=['Power < PowerMax','!InGuardDist','(enemynear, NumProj) = 0','P2MoveType != A','(P2BodyDist X >= 100 || (Map(bop33_save) > 0 && P2StateType = L && P2BodyDist X >= 55))']+rng
     else:
         if key=='guy' and kind=='super':tactical+=['P2MoveType != H','P2BodyDist X <= 90']
         if key=='madara':tactical+=['P2MoveType != H','P2BodyDist X <= 220']
@@ -2902,7 +2948,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
   m.bop30Strategy=bop30NextStrategy();m.bop30Until=make(map[int32]int32);m.bop30Power=c.getPower()
   m.bop41SeenForms=make(map[int32]bool);m.bop41Since=tick;m.bop41Form=-1
   c.mapArray["bop41_form"]=0;c.mapArray["bop41_age"]=0;c.mapArray["bop41_rotate"]=0
-  m.bop40Tried=make(map[int32]int32);m.bop40Eligible=make(map[int32]bool);m.bop40Ready=make(map[int32]bool)
+  m.bop42LastUse=make(map[int32]int32);m.bop42Recent=make(map[int32]int32);m.bop40Tried=make(map[int32]int32);m.bop40Eligible=make(map[int32]bool);m.bop40Ready=make(map[int32]bool)
   c.mapArray["bop40_goal"]=0;c.mapArray["bop33_save"]=0;c.mapArray["bop40_clock"]=0
   for _,r:=range bop33Routes[bop30Key(c)] {c.mapArray[r.eligible]=0;c.mapArray[r.ready]=0;c.mapArray[r.key]=0}
   m.bop31Start=tick;m.bop31Phase=-1;m.bop31LastEntry=-1;m.bop31Form=-1;m.bop31Counts=make(map[int32]int32)
@@ -2917,7 +2963,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  if own {
   if a,ok:=profile.abilities[c.ss.no];ok {
    // Start the recovery window after the active ability finishes, not while it is still animating.
-   extra:=int32(0);if bop41Adapted(c) {extra=Min(m.bop31Counts[c.ss.no],int32(5))*40};m.bop30Until[c.ss.no]=tick+a.rest+extra;c.mapArray[a.cdKey]=1
+   extra:=int32(0);if bop41Adapted(c) {extra=Min(m.bop42Recent[c.ss.no],int32(4))*35;if a.kind=="charge" {extra=0}};m.bop30Until[c.ss.no]=tick+a.rest+extra;c.mapArray[a.cdKey]=1
   }
  }
  for n,until:=range m.bop30Until {if tick>=until {delete(m.bop30Until,n);c.mapArray[profile.abilities[n].cdKey]=0}}
@@ -2930,6 +2976,14 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  }
  m.bop30Momentum=bop30Bound(m.bop30Momentum*.985+float32(enemyLoss-ownLoss)*.006,-1,1)
  bop31Observe(c,m,tick,enemyLoss)
+ if own && c.ss.no!=m.state {
+  if _,ok:=profile.abilities[c.ss.no];ok {
+   last,seen:=m.bop42LastUse[c.ss.no]
+   if !seen || tick-last>900 {m.bop42Recent[c.ss.no]=0}
+   m.bop42Recent[c.ss.no]++
+   m.bop42LastUse[c.ss.no]=tick
+  }
+ }
  bop41Track(c,m,tick)
  m.bop30Damage+=ownLoss;m.bop30Ticks++
  power:=c.getPower();gain:=Max(int32(0),power-m.bop30Power);spent:=Max(int32(0),m.bop30Power-power);m.bop30Power=power
@@ -3052,7 +3106,7 @@ def bop41_family_gate(r,num):
     return ' && '.join('Map(bop30_cd_'+str(n)+') <= 0' for n in members)
 
 def bop40_native_guards(raw,r):
-    kinds={n:k for k in BOP30_KINDS for n in r.get(k,[]) if k!='charge'}
+    kinds={n:k for k in BOP30_KINDS for n in r.get(k,[])}
     paid=set()
     for a in r.get('catalog',[]):
         if a.get('kind') in ('attack','unclassified') and a.get('costEvidence',0)>0 and (a.get('nativeAI') or a.get('command')) and a['state']>=200:paid.add(a['state'])
@@ -3068,6 +3122,7 @@ def bop40_native_guards(raw,r):
             kind=kinds.get(int(v),'paid');guard='Map(bop30_cd_'+v+') <= 0' if kind!='paid' else '1'
             family=bop41_family_gate(r,int(v))
             if family:guard+=' && '+family
+            if kind=='charge':guard+=' && Power < PowerMax && (Power < PowerMax * 0.75 || Map(bop33_save) > 0)'
             if kind in ('super','special','form','paid') and int(v) not in r.get('freeMeterRoutes',[]):
                 guard+=' && (Map(bop33_save) <= 0 || Map(bop40_goal) = '+v+(' || Life < LifeMax * 0.22)' if int(v) in r.get('auditedRoutes',[]) else ' || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)')
             b=_bop25_gate(b,'!AILevel || IsHelper || !Ctrl || MoveType != I || RoundState != 2 || Map(bop33_own) <= 0 || Map(bop33_safe) > 0 || ('+guard+')');count+=1
@@ -3146,7 +3201,7 @@ def bop40_rank_block(raw,r):
         # Objective readiness is checked without only the separable positive meter
         # threshold. All remaining native requirements, including form vars, remain.
         ready='';cost=0
-        if kind in ('form','super'):
+        if kind in ('form','super') or (kind=='special' and reviewed):
             groups={};glob=[]
             for g,v in gates:
                 if g=='triggerall':glob.append(v)
@@ -3158,7 +3213,7 @@ def bop40_rank_block(raw,r):
                 global_pairs=[bop40_strip_power(v) for v in glob]
                 group_pairs=[[bop40_strip_power(v) for v in group] for group in neutral]
                 cost=max([c for _,c in global_pairs]+[c for group in group_pairs for _,c in group],default=0)
-                if cost>0:
+                if cost>0 and (kind!='special' or cost>=1500):
                     # Ignore mixed zero-cost alternatives for this expensive goal.
                     gp=max((c for _,c in global_pairs),default=0)
                     group_pairs=[x for x in group_pairs if max([gp]+[c for _,c in x])>0]
@@ -3280,21 +3335,25 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
   el:=int32(c.mapArray[r.eligible]);if el>0 && !m.bop40Eligible[n] {m.bop40Eligible[n]=true;bop29Event("eligibleRoute","",c.teamside+1,n)}
   rd:=int32(c.mapArray[r.ready]);if rd>0 && !m.bop40Ready[n] {m.bop40Ready[n]=true;bop29Event("readyRoute","",c.teamside+1,n)}
  }
+ // Track actual energy progress, not just elapsed time. A stalled objective must not monopolize combat.
+ if m.bop40Goal>0 && power>=m.bop42GoalPower+100 {m.bop42GoalPower=power;m.bop42GoalProgress=tick}
+ stallCost:=routes[m.bop40Goal].cost;if bop30Key(c)=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {stallCost=1000}
+ goalStalled:=m.bop40Goal>0 && tick-m.bop42GoalProgress>360 && power<stallCost
  // Release a goal when entered, interrupted by danger, or its deadline expires.
- if m.bop40Goal>0 && (m.bop31Counts[m.bop40Goal]>0 || tick>=m.bop40Deadline || c.life*5<c.lifeMax || c.mapArray["bop33_safe"]>0) {
+ if m.bop40Goal>0 && (m.bop31Counts[m.bop40Goal]>0 || tick>=m.bop40Deadline || goalStalled || c.life*5<c.lifeMax || c.mapArray["bop33_safe"]>0) {
   if m.bop31Counts[m.bop40Goal]>0 {bop29Event("objectiveReached","",c.teamside+1,m.bop40Goal)} else {bop29Event("objectiveEnd","",c.teamside+1,m.bop40Goal)};m.bop40Tried[m.bop40Goal]=tick+540;m.bop40Goal=0;m.bop40RestUntil=tick+120
  }
  if m.bop40Goal==0 && tick>=m.bop40RestUntil && maxPower>0 && c.life*5>=c.lifeMax && c.mapArray["bop33_safe"]==0 {
   var best int32=-1;var goal int32
   for n,r:=range routes {
-   if (r.kind!=0 && r.kind!=1) || r.cost<=0 || r.cost>maxPower || m.bop31Counts[n]>0 || tick<m.bop40Tried[n] {continue}
-   ready:=int32(c.mapArray[r.ready]);if ready<=0 || tick+1-ready>180 {continue}
+   if (r.kind!=0 && r.kind!=1 && r.kind!=5) || r.cost<=0 || r.cost>maxPower || m.bop31Counts[n]>0 || tick<m.bop40Tried[n] {continue}
+   ready:=int32(c.mapArray[r.ready]);if ready<=0 || tick+1-ready>90 {continue}
    score:=int32(100)+int32(w[r.kind])+r.unlocks*3
-   if r.kind==0 {score+=180};if power>=r.cost {score+=35}
+   if r.kind==0 {score+=180};if r.kind==5 {score-=90};if power>=r.cost {score+=35}
    score+=bop41Priority(c,m,n,r.kind)
    if score>best || (score==best && n<goal) {best=score;goal=n}
   }
-  if goal>0 {m.bop40Goal=goal;m.bop40Deadline=tick+660;if bop41Adapted(c) {m.bop40Deadline=tick+960};bop29Event("objectiveStart","",c.teamside+1,goal)}
+  if goal>0 {m.bop40Goal=goal;m.bop42GoalPower=power;m.bop42GoalProgress=tick;m.bop40Deadline=tick+660;if bop41Adapted(c) {m.bop40Deadline=tick+960};bop29Event("objectiveStart","",c.teamside+1,goal)}
  }
  c.mapArray["bop40_goal"]=float32(m.bop40Goal)
  reserve:=m.bop40Goal>0 && c.life*5>=c.lifeMax
@@ -3303,12 +3362,14 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  c.mapArray["bop33_save"]=0;if reserve {c.mapArray["bop33_save"]=1}
  for n,r:=range routes {
   used:=bop41Uses(c,m,n)
-  score:=int32(w[r.kind])+100
-  if bop41Adapted(c) {if used==0 {score+=135;if r.kind==0 {score+=155+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=85}} else {score-=Min(used,int32(12))*62}} else {if used==0 {score+=90;if r.kind==0 {score+=135+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=55}} else {score-=Min(used,int32(8))*38}}
+  recent:=m.bop42Recent[n]
+  if last,ok:=m.bop42LastUse[n];ok {recent=Max(int32(0),recent-(tick-last)/240)}
+  score:=int32(w[r.kind])+180
+  if bop41Adapted(c) {if used==0 {if r.kind!=2 {score+=265};if r.kind==0 {score+=155+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=85}} else {score-=Min(used,int32(5))*28+Min(recent,int32(5))*65}} else {if used==0 {score+=90;if r.kind==0 {score+=135+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=55}} else {score-=Min(used,int32(8))*38}}
   if r.kind==0 && m.bop31Form>=0 && n!=m.bop31Form && used==0 {score+=90}
   score+=bop41Priority(c,m,n,r.kind)
   if n==m.bop40Goal && !save {score+=550}
-  if r.kind==2 {score-=40;if save {score+=420}}
+  if r.kind==2 {score-=75;if save {score+=470};if maxPower>0 && power*4>=maxPower*3 && !save {score-=180}}
   if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=55}
   if tick<m.bop31FollowUntil && (r.kind==1 || r.kind==5) {score+=45}
   v:=uint32(n)*2654435761 ^ uint32(tick/12)*2246822519 ^ uint32(c.id)*3266489917 ^ uint32(m.bop30Strategy+1)*668265263
@@ -3336,7 +3397,7 @@ func bop33Frame(s *System) {
 BOP41_GO=r'''
 
 // Real persistent form variables, as defined in the audited original scripts.
-func bop41Adapted(c *Char) bool {switch bop30Key(c) {case "naruto","luffy","guy","madara","zoro","zoro_d","sanji","itachi","kaido","kakashi","law","minato","obito","sasuke","whitebeard","rayleigh":return true};return false}
+func bop41Adapted(c *Char) bool {switch bop30Key(c) {case "naruto","luffy","guy","madara","zoro","zoro_d","sanji","itachi","kaido","kakashi","law","minato","obito","sasuke","whitebeard","rayleigh","mihawk","pain":return true};return false}
 func bop41Track(c *Char,m *bop29Memory,tick int32) {
  key:=bop30Key(c);var f int32
  switch key {
@@ -3495,6 +3556,9 @@ def patch_bop30(upstream,profiles):
  bop40Goal,bop40Deadline,bop40RestUntil int32
  bop41Form,bop41Since,bop41Actions int32
  bop41SeenForms map[int32]bool
+ bop42LastUse map[int32]int32
+ bop42Recent map[int32]int32
+ bop42GoalPower,bop42GoalProgress int32
  bop40Tried map[int32]int32
  bop40Eligible map[int32]bool
  bop40Ready map[int32]bool''','V3.0 strategy memory')
@@ -3724,7 +3788,7 @@ def apply_bop28(upstream):
                         if c:
                             variants.append(c);used_command|=command
                             (manual_variants if command else native_variants).append(c)
-                    if key in BOP42_REVIEW and native_variants and not (key=='minato' and num in (3000,3100,30000)):
+                    if key in BOP42_REVIEW and native_variants and kind!='charge' and not (key=='minato' and num in (3000,3100,30000)):
                         variants=native_variants;used_command=False
                     clone=bop41_merge_routes(variants)
                     if clone:r.setdefault('auditedRoutes',[]).append(num)
@@ -3774,9 +3838,19 @@ def apply_bop28(upstream):
                         b=re.sub(r'(?im)^([ \t]*trigger2[ \t]*=)[^;\r\n]+',r'\1 P2MoveType = A && (InGuardDist || P2BodyDist X < 70)',b)
                         b=re.sub(r'(?im)^([ \t]*trigger5[ \t]*=)[^;\r\n]+',r'\1 P2BodyDist X < 55 || (enemynear, NumProj) > 0 || Time >= 240',b)
                         r['chargeExit']+=1
+                if key=='whitebeard' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='500' and re.search(r'(?i)\bailevel\b',b):
+                    b=re.sub(r'(?im)(^\s*triggerall\s*=\s*)power\s*<\s*7000(?=\s*(?:;|$))',r'\g<1>Power < PowerMax',b)
+                # Minato's original C dispatcher branches to the aerial Rasengan even without its human command's 500-power threshold.
+                # Guard that branch only; the native ground C remains available, and native compatibility stays unchanged.
+                if key=='minato' and n in (-1,-2,-3) and t in ('changestate','selfstate') and re.fullmatch(r'(?i)cond\(\s*pos\s*y\s*!=\s*0\s*,\s*620\s*,\s*401\s*\)',v):
+                    b=_bop25_gate(b,'!AILevel || Pos Y = 0 || (Power >= 500 && (Map(bop33_safe) > 0 || (Map(bop30_cd_620) <= 0 && (Map(bop33_save) <= 0 || Life < LifeMax * 0.22))))')
+                    r.setdefault('auditRepairs',[]).append('Minato air Rasengan dispatcher preserves 500 Power and individual cooldown; ground C unaffected')
+                if key in ('minato','pain') and n==500 and t=='changestate' and v=='501':
+                    # Preserve native threat/full/round-end exits. Only a voluntary random charge exit is held during active preparation.
+                    b=re.sub(r'(?im)^([ \t]*trigger\d+\s*=\s*)([^;\r\n]*time\s*=\s*100\s*\+\s*random\s*%[^;\r\n]*)',lambda m:m[1]+'('+m[2]+') && (!AILevel || Map(bop33_safe) > 0 || Map(bop33_save) <= 0)',b)
                 if key=='sanji' and n in (500,2500) and t=='nothitby':
                     b=_bop25_gate(b,'AILevel = 0');r['chargeExit']+=1
-                # V4.1.2: native entry restrictions are applied once in
+                # V4.2.0: native entry restrictions are applied once in
                 # bop40_native_guards. The old periodic energy reservation and
                 # duplicate global cooldown gates compete with the current planner
                 # and do not respect compatibility mode. Do not add them again.
@@ -3850,12 +3924,14 @@ def apply_bop29(upstream):
         report[d.name]=counts
     print('V2.9 adaptive CPU:',json.dumps(report),flush=True);return report
 
+BOP42_CAMERA='package main\n\n// V4.2 render-only subject framing. World-space draw metadata is already available;\n// no texture decoding, new allocations or simulation-camera mutation.\ntype bop42Bounds struct {left,right,top,bottom float32; valid bool}\nfunc (b *bop42Bounds) add(l,r,t,bot float32) {\n if !b.valid {*b=bop42Bounds{l,r,t,bot,true};return}\n b.left=Min(b.left,l);b.right=Max(b.right,r);b.top=Min(b.top,t);b.bottom=Max(b.bottom,bot)\n}\nfunc bop42FitAxis(want,low,high float32) float32 {\n if low>high {return (low+high)*.5};return Max(low,Min(high,want))\n}\nvar bop42FrameValid bool\nvar bop42PrevScale,bop42PrevX,bop42PrevY float32\nvar bop42PrevTick int32\nfunc bop42Camera(s *System,dx,dy,dscl float32)(float32,float32,float32) {\n if s.stage==nil || dscl<=0 || s.postMatchFlg || (s.roundState()!=2 && s.getSlowtime()<=0) {bop42FrameValid=false;return dx,dy,dscl}\n w,h:=float32(s.gameWidth),float32(s.gameHeight);base:=s.cam.BaseScale()\n if w<=0 || h<=0 || base<=0 {return dx,dy,dscl}\n var roots bop42Bounds;count:=0;cinema:=s.zoom.active || s.supertime>0 || s.matchTime<=bop29WideUntil\n for _,g:=range s.chars {if len(g)==0 || g[0]==nil {continue};c:=g[0];if c.teamside<0 || !c.activelyFighting(){continue}\n  x,y:=c.pos[0]*c.localscl,c.pos[1]*c.localscl\n  roots.add(x-w*.055,x+w*.055,y-h*.22,y+h*.045);count++\n  if bop29Kind(c)=="super" {cinema=true}\n }\n if count<2 || !roots.valid {bop42FrameValid=false;return dx,dy,dscl}\n if s.matchTime<bop42PrevTick || s.matchTime-bop42PrevTick>60 {bop42FrameValid=false}\n all:=roots\n // Large non-screen sprites (including world-space explods and projectiles) can\n // extend far beyond a root\'s origin. Keep their AIR offsets and sprite axes.\n // Reject tiled backdrops, tiny particles and remote decorative objects.\n for _,sd:=range s.spriteList {\n  if sd==nil || sd.screen || sd.anim==nil || sd.anim.spr==nil {continue}\n  a:=sd.anim;sp:=a.spr\n  if a.isVideo || a.tile.xflag!=0 || a.tile.yflag!=0 || a.drawidx<0 || int(a.drawidx)>=len(a.frames) {continue}\n  sx,sy,_:=a.drawSub1(sd.rot.angle,sd.facing);sx*=sd.scl[0];sy*=sd.scl[1]\n  if Abs(sx)<.001 || Abs(sy)<.001 {continue}\n  sw,sh:=float32(sp.Size[0])*Abs(sx),float32(sp.Size[1])*Abs(sy)\n  if sw<w*.30 && sh<h*.28 {continue}\n  if sw>w*3 || sh>h*3 {continue}\n  f:=a.frames[a.drawidx];px,py:=sd.pos[0],sd.pos[1]\n  if Abs(a.scale_x)>.001 {px+=sx*sd.airOffsetFix[0]*(float32(f.Xoffset)+a.interpolate_offset_x)*a.start_scale[0]/a.scale_x}\n  if Abs(a.scale_y)>.001 {py+=sy*sd.airOffsetFix[1]*(float32(f.Yoffset)+a.interpolate_offset_y)*a.start_scale[1]/a.scale_y}\n  if px<roots.left-w*.65 || px>roots.right+w*.65 || py<roots.top-h*1.8 || py>roots.bottom+h*.55 {continue}\n  l,r:=px-sx*float32(sp.Offset[0]),px+sx*(float32(sp.Size[0])-float32(sp.Offset[0]))\n  t,b:=py-sy*float32(sp.Offset[1]),py+sy*(float32(sp.Size[1])-float32(sp.Offset[1]))\n  if !sd.rot.IsZero() { // Conservative bounding circle for rotated cinematic sprites.\n   radius:=Max(sw,sh);l=px-radius;r=px+radius;t=py-radius;b=py+radius\n  }\n  all.add(Min(l,r),Max(l,r),Min(t,b),Max(t,b))\n  cinema=true\n }\n // Respect the stage\'s minimum scale. If all effects cannot fit, never trade\n // away fighter visibility to frame an oversized effect.\n target:=roots\n if cinema {target=all}\n fit:=Min(w*.89/Max(float32(1),target.right-target.left),h*.84/Max(float32(1),target.bottom-target.top))/base\n scale:=dscl\n if s.cam.ZoomEnable {\n  scale=Min(dscl,Max(s.cam.MinScale,fit))\n  // Immediate widening prevents cropping; return to a closer shot gradually.\n  if bop42FrameValid && scale>bop42PrevScale {scale=Max(s.cam.MinScale,bop42PrevScale+(scale-bop42PrevScale)*.10)}\n }\n cs:=scale*base\n if (target.right-target.left)*cs>w*.94 || (target.bottom-target.top)*cs>h*.91 {target=roots}\n // draw() projects Y as ground+offset + worldY*cs - cameraY, not worldY-cameraY.\n // Solve visible intervals in that coordinate system to stop vertical drift.\n ox:=s.cam.Offset[0];oy:=s.cam.GroundLevel()+s.cam.Offset[1]\n xl:=target.right-(w*.45-ox)/cs;xh:=target.left+(w*.45+ox)/cs\n yl:=oy+target.bottom*cs-h*.95;yh:=oy+target.top*cs-h*.07\n if cinema {\n  dx=(dx+(target.left+target.right)*.5+ox/cs)*.5\n  dy=(dy+oy+(target.top+target.bottom)*.5*cs-h*.51)*.5\n }\n if bop42FrameValid && cinema {dx=bop42PrevX+(dx-bop42PrevX)*.35;dy=bop42PrevY+(dy-bop42PrevY)*.35}\n dx=bop42FitAxis(dx,xl,xh);dy=bop42FitAxis(dy,yl,yh)\n if s.cam.ZoomEnable {dx=s.cam.XBound(scale,dx)}\n // Root safety takes precedence when stage X bounds or effect framing conflict.\n dx=bop42FitAxis(dx,roots.right-(w*.48-ox)/cs,roots.left+(w*.48+ox)/cs)\n dy=bop42FitAxis(dy,oy+roots.bottom*cs-h*.98,oy+roots.top*cs-h*.025)\n bop42FrameValid=true;bop42PrevScale=scale;bop42PrevX=dx;bop42PrevY=dy;bop42PrevTick=s.matchTime\n if bop296Frames%90==0 {\n  bop29Event("flightCamX","",0,int32(dx));bop29Event("flightCamY","",0,int32(dy));bop29Event("flightCamScale","",0,int32(scale*1000))\n  fits:=int32(0);if (all.right-all.left)*cs<=w*.94 && (all.bottom-all.top)*cs<=h*.91 {fits=1}\n  bop29Event("flightCamFit","",0,fits)\n }\n return dx,dy,scale\n}\n'
+
 def patch_bop29(upstream,profiles):
     src=upstream/'engine/src'
     # Native entry-point anchors verified against the browser port, fail closed if they drift.
     p=src/'system.go';s=p.read_text()
     s=once(s,'// Run camera\n','bop29Tick(s)\n\t// Run camera\n','V2.9 director tick')
-    s=once(s,'dx, dy, dscl := s.zoom.apply(x, y, scl)','dx, dy, dscl := s.zoom.apply(x, y, scl)\n\t\tdx, dy, dscl = bop29Camera(s,x,y,scl,dx,dy,dscl)','V2.9 wide rendering')
+    s=once(s,'dx, dy, dscl := s.zoom.apply(x, y, scl)','dx, dy, dscl := s.zoom.apply(x, y, scl)\n\t\tdx, dy, dscl = bop29Camera(s,x,y,scl,dx,dy,dscl)\n\t\tdx, dy, dscl = bop42Camera(s,dx,dy,dscl)','V4.2 subject framing')
     # Preserve native KO end conditions; extend the existing slowdown only while active.
     s=once(s,'base := s.fightScreen.round.slow_speed','base := Min(s.fightScreen.round.slow_speed, float32(0.35))','V2.9 KO speed')
     p.write_text(s)
@@ -3868,6 +3944,7 @@ def patch_bop29(upstream,profiles):
         for kind in BOP30_KINDS:
             for n in profile.get(kind,[]):entries[n]=kind
         table.append(json.dumps(key)+': {'+','.join(str(n)+':'+json.dumps(k) for n,k in entries.items())+'},')
+    (src/'bop42_camera.go').write_text(BOP42_CAMERA)
     (src/'bop29_director.go').write_text(BOP29_GO.replace('package main\n','package main\nimport ("path"; "strings")\n')+'\nvar bop29Profiles=map[string]map[int32]string{\n'+'\n'.join(table)+'\n}\nfunc bop29Profile(def string,n int32) string {key:=strings.TrimSuffix(path.Base(strings.ReplaceAll(strings.ToLower(def),"\\\\","/")),".def");return bop29Profiles[key][n]}\n')
     (src/'bop29_event_js.go').write_text('''//go:build js && wasm
 package main
@@ -3910,6 +3987,8 @@ def apply_bop292_kaido(upstream):
             nonlocal count,dynamic
             if k!='state' or n not in (-1,-2,-3) or _bop25_field(b,'type').lower() not in ('changestate','selfstate'):return b
             dest=_bop25_field(b,'value')
+            if 'BOP28 ' in h and dest.isdigit() and int(dest) in attack:
+                count+=1;entries.add(int(dest));return _bop25_gate(b,'IsHelper || !AILevel || Map(bop33_safe) > 0 || Map(bop292_rest) <= 0 || (P2MoveType != H && P2StateType != L && Map(bop30_seen_'+dest+') = 0)')
             if dest.isdigit():
                 if int(dest) not in attack:return b
                 entries.add(int(dest))
@@ -3922,10 +4001,10 @@ def apply_bop292_kaido(upstream):
                 entries.update(values);dynamic+=1
                 test=' && '.join('('+dest+') != '+str(x) for x in sorted(values))
                 count+=1
-                return _bop25_gate(b,'IsHelper || !AILevel || Map(bop292_rest) <= 0 || ('+test+')')
+                return _bop25_gate(b,'IsHelper || !AILevel || Map(bop33_safe) > 0 || Map(bop292_rest) <= 0 || ('+test+')')
             else:return b
             count+=1
-            return _bop25_gate(b,'IsHelper || !AILevel || Map(bop292_rest) <= 0')
+            return _bop25_gate(b,'IsHelper || !AILevel || Map(bop33_safe) > 0 || Map(bop292_rest) <= 0')
         _bop25_modify(p,change)
     if not count:raise ValueError('Kaido installed but no offensive entry controllers found')
     result={'entries':count,'dynamic':dynamic,'states':sorted(entries),'restTicks':30}
@@ -4058,7 +4137,9 @@ def apply_bop297_balance(upstream,profiles=None):
                 if key not in BOP297_REST or not neg or t not in ('changestate','selfstate'):return b
                 # Discretionary root AI entries only. Positive-state transitions are never gated.
                 if not re.search(r'(?i)\bailevel\b',b) and not ('BOP28 ' in h or key=='guy' and p.name.lower()=='ia.cns'):return b
-                gate='IsHelper || !AILevel || Map(bop297_rest) <= 0'
+                gate='IsHelper || !AILevel || Map(bop33_safe) > 0 || Map(bop297_rest) <= 0'
+                if 'BOP28 ' in h and v.isdigit() and profiles and int(v) in profiles.get(key,{}).get('auditedRoutes',[]):
+                    return _bop25_gate(b,gate+' || (P2MoveType != H && P2StateType != L && Map(bop30_seen_'+v+') = 0)')
                 if v.isdigit() and int(v) in attack:
                     r['entries']+=1;return _bop25_gate(b,gate)
                 # Reviewed Guy rush/chain dispatchers in his IA file. Do not evaluate the
