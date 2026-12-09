@@ -1,4 +1,4 @@
-name: Battle of Power - Cached native build and deploy
+name: Battle of Power - Cached native build and Cloudflare deploy
 on:
   push:
     branches: [main]
@@ -14,7 +14,7 @@ permissions:
   id-token: write
 concurrency:
   group: battle-of-power-pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -115,8 +115,13 @@ jobs:
           cp index.html _site/index.html
           if [ -f README.md ]; then cp README.md _site/; fi
           cp bop-assets.js bop-worker.js _site/native/
+          python3 tools/cloudflare-assets.py prepare _site _cloudflare-assets
+          # Finalize and measure the actual lightweight deployment; temporarily
+          # restore blobs for the existing local native/browser regression tests.
+          python3 tools/cloudflare-assets.py prune _site
           python3 tools/optimize-native.py finalize _site
           touch _site/.nojekyll
+          python3 tools/cloudflare-assets.py restore _site _bop-native
       - name: Validate browser scripts and all packaged assets
         run: |
           node --check _site/native/bop-assets.js
@@ -145,6 +150,28 @@ jobs:
         with:
           path: _bop-native
           key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
+      - name: Set up Cloudflare deployment tooling
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install static asset deployment CLI
+        working-directory: _cloudflare-assets
+        run: |
+          npm init -y >/dev/null
+          npm install --no-save --package-lock=false wrangler@4
+      - name: Deploy production Cloudflare static assets
+        working-directory: _cloudflare-assets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          npx wrangler deploy --config wrangler.jsonc
+      - name: Verify remote assets and real game loader before publishing Pages
+        run: |
+          python3 tools/cloudflare-assets.py prune _site
+          python3 tools/cloudflare-assets.py verify _site _cloudflare-assets
+          python3 tools/cloudflare-assets.py report _site _cloudflare-assets
       - name: Build summary
         run: |
           {
