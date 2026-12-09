@@ -84,12 +84,22 @@ def prepare(site,stage,previous=None):
         if len(b)!=n or digest(b)!=h: raise ValueError('Prior live asset unavailable: '+h)
         p.write_bytes(b)
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool: list(pool.map(retain,prior.items()))
-    writejson(public/'manifest.json',{'schema':1,'run':os.getenv('GITHUB_RUN_ID','local')+'-'+os.getenv('GITHUB_RUN_ATTEMPT','1'),'parts':combined,'previousBuild':old['buildId']})
+    index={'schema':1,'run':os.getenv('GITHUB_RUN_ID','local')+'-'+os.getenv('GITHUB_RUN_ATTEMPT','1'),'parts':combined,'previousBuild':old['buildId']}
+    reuse=False
+    if prior and os.getenv('BOP_FORCE_ASSET_DEPLOY','').lower()!='true':
+        try:
+            deployed=json.loads(fetch(HOST+'/manifest.json?reuse='+str(time.time_ns()),cors=True))
+            if deployed.get('schema')==1 and isinstance(deployed.get('run'),str) and deployed.get('parts')==combined:
+                index=deployed; reuse=True
+        except Exception as e: print('Remote manifest not reusable; will deploy:',type(e).__name__)
+    writejson(public/'manifest.json',index)
+    (stage/'deploy-required').write_text('false' if reuse else 'true')
+    print('Cloudflare deployment:', 'unchanged — reuse existing version' if reuse else 'required')
     (public/'_headers').write_text('/*\n  Access-Control-Allow-Origin: *\n  X-Content-Type-Options: nosniff\n/manifest.json\n  Cache-Control: no-store\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n')
     (public/'index.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Battle of Power assets</title><h1>Battle of Power asset service</h1><p>Static character and stage resources. Play on the original GitHub Pages site.</p></html>')
     writejson(stage/'wrangler.jsonc',{'name':'battle-of-power-assets','compatibility_date':'2026-12-09','workers_dev':True,'assets':{'directory':'./public','html_handling':'auto-trailing-slash','not_found_handling':'none'}})
     m['remoteAssets']=remote; writejson(manifest(site),m)
-    writejson(stage/'report.json',{'currentBytes':sum(selected.values()),'currentBlobs':len(selected),'currentParts':len(current),'retainedParts':len(set(prior)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values())})
+    writejson(stage/'report.json',{'currentBytes':sum(selected.values()),'currentBlobs':len(selected),'currentParts':len(current),'retainedParts':len(set(prior)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values()),'reusedDeployment':int(reuse)})
     print('Cloudflare asset plan:',readjson(stage/'report.json'))
 
 def prune(site):
