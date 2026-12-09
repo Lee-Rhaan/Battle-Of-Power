@@ -1,0 +1,141 @@
+name: Cloudflare asset pilot (no game deployment)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bop-cloudflare-asset-pilot
+  cancel-in-progress: false
+
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PILOT_URL: https://battle-of-power-assets-ci-pilot.rhaanking.workers.dev
+      GAME_ORIGIN: https://lee-rhaan.github.io
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Generate static test assets
+        shell: bash
+        run: |
+          mkdir -p pilot/public/assets
+          cd pilot
+          python3 - <<'PY'
+          import hashlib, json, pathlib, os
+          root = pathlib.Path('public')
+          # Synthetic binary data; no copyrighted character assets or secrets.
+          data = hashlib.shake_256(b'Battle of Power static asset test v1').digest(26 * 1024 * 1024)
+          parts = []
+          for i, offset in enumerate(range(0, len(data), 16 * 1024 * 1024)):
+              part = data[offset:offset + 16 * 1024 * 1024]
+              digest = hashlib.sha256(part).hexdigest()
+              path = f'assets/{digest}.bin'
+              (root / path).write_bytes(part)
+              parts.append({'path': path, 'bytes': len(part), 'sha256': digest})
+          manifest = {'version': os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT'], 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'parts': parts}
+          (root / 'manifest.json').write_text(json.dumps(manifest, indent=2))
+          (root / '_headers').write_text('/*\n  Access-Control-Allow-Origin: *\n  X-Content-Type-Options: nosniff\n/manifest.json\n  Cache-Control: no-store\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n')
+          (root / 'index.html').write_text('''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Battle of Power CI pilot</title><style>body{background:#111827;color:#eee;font:16px system-ui;padding:24px;max-width:650px;margin:auto}h1{color:#eac57b}pre{white-space:pre-wrap;background:#202938;padding:18px;border-radius:10px}button{padding:12px}</style><h1>Battle of Power</h1><p>Automated static asset pilot. This is not the game.</p><button id="test">Test 26 MiB download</button><pre id="out">Ready</pre><script>
+          const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+          const out=document.getElementById('out'); document.getElementById('test').onclick=async function(){this.disabled=true;try{const m=await (await fetch('manifest.json',{cache:'no-store'})).json();const all=new Uint8Array(m.bytes);let offset=0;for(const p of m.parts){out.textContent='Downloading part '+(offset?2:1)+' of '+m.parts.length;const r=await fetch(p.path);if(!r.ok)throw Error('HTTP '+r.status);const b=new Uint8Array(await r.arrayBuffer());if(b.length!==p.bytes||await hash(b)!==p.sha256)throw Error('Part integrity failure');all.set(b,offset);offset+=b.length;}if(offset!==m.bytes||await hash(all)!==m.sha256)throw Error('Combined integrity failure');out.textContent='PASS — 26 MiB downloaded, reconstructed and SHA-256 verified.\\nRun: '+m.version;}catch(e){out.textContent='FAIL — '+e.message;}finally{this.disabled=false;}};
+          </script></html>''')
+          pathlib.Path('wrangler.jsonc').write_text(json.dumps({'name':'battle-of-power-assets-ci-pilot','compatibility_date':'2026-12-09','workers_dev':True,'assets':{'directory':'./public','html_handling':'auto-trailing-slash','not_found_handling':'none'}}, indent=2))
+          assert all(p.stat().st_size <= 25*1024*1024 for p in root.rglob('*') if p.is_file())
+          assert len(parts)==2 and len(data)==26*1024*1024
+          print('Prepared 26 MiB in two static files below the 25 MiB limit.')
+          PY
+
+      - name: Install deployment and browser test tools
+        working-directory: pilot
+        run: |
+          npm init -y >/dev/null
+          npm install --no-save --package-lock=false wrangler@4 playwright@1
+          npx playwright install --with-deps chromium
+
+      - name: Deploy isolated static pilot to Cloudflare
+        working-directory: pilot
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo '::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secret.'
+            exit 1
+          fi
+          npx wrangler deploy --config wrangler.jsonc
+
+      - name: Verify remote assets and actual cross-origin browser fetch
+        working-directory: pilot
+        shell: bash
+        run: |
+          cat > verify.cjs <<'JS'
+          const { chromium } = require('playwright');
+          const fs = require('node:fs');
+          const { setTimeout: delay } = require('node:timers/promises');
+          const assert = require('node:assert/strict');
+          const expected = JSON.parse(fs.readFileSync('public/manifest.json', 'utf8'));
+          const base = process.env.PILOT_URL;
+          const origin = process.env.GAME_ORIGIN;
+          (async () => {
+            let ready = false;
+            for (let i=0;i<12;i++) {
+              try {
+                const r=await fetch(base+'/manifest.json?run='+expected.version, {signal:AbortSignal.timeout(15000), headers:{Origin:origin}});
+                if(r.ok && (await r.json()).version===expected.version) {ready=true;break;}
+              } catch (_) {}
+              await delay(5000);
+            }
+            assert(ready,'New pilot manifest did not become available');
+            const browser=await chromium.launch({headless:true});
+            try {
+              const context=await browser.newContext({serviceWorkers:'block'});
+              const page=await context.newPage();
+              // Synthetic document at the real GitHub Pages origin, no live game changes.
+              const probe=origin+'/__bop_ci_origin_probe__';
+              await page.route(probe, route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><title>CI origin probe</title>'}));
+              await page.goto(probe);
+              const result=await page.evaluate(async ({base,expected})=>{
+                const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+                const r=await fetch(base+'/manifest.json?run='+expected.version,{cache:'no-store',mode:'cors',credentials:'omit'});
+                if(!r.ok)throw Error('Manifest HTTP '+r.status);
+                const m=await r.json();
+                if(JSON.stringify(m)!==JSON.stringify(expected))throw Error('Manifest differs from build');
+                const all=new Uint8Array(m.bytes);let offset=0;
+                for(const p of m.parts){
+                  const r=await fetch(base+'/'+p.path,{mode:'cors',credentials:'omit'});
+                  if(!r.ok)throw Error('Part HTTP '+r.status);
+                  const b=new Uint8Array(await r.arrayBuffer());
+                  if(b.length!==p.bytes||await hash(b)!==p.sha256)throw Error('Part integrity failure');
+                  all.set(b,offset);offset+=b.length;
+                }
+                if(offset!==m.bytes||await hash(all)!==m.sha256)throw Error('Combined integrity failure');
+                return {origin:location.origin,parts:m.parts.length,bytes:offset};
+              },{base,expected});
+              assert.equal(result.origin,origin);
+              assert.equal(result.bytes,expected.bytes);
+              console.log('PASS: cross-origin Chromium download, part and combined SHA-256:',result);
+            } finally {await browser.close();}
+          })().catch(err=>{console.error(err.message);process.exitCode=1;});
+          JS
+          node verify.cjs
+
+      - name: Publish test result
+        if: success()
+        run: |
+          {
+            echo '## Cloudflare static asset pilot — PASS'
+            echo '- Credentials and isolated static deployment succeeded.'
+            echo '- Two chunks, 26 MiB total, downloaded from the GitHub Pages origin in Chromium.'
+            echo '- Individual and combined SHA-256 integrity verified.'
+            echo '- No live game deployment or existing Worker replacement.'
+            echo "- [Open isolated pilot]($PILOT_URL)"
+          } >> "$GITHUB_STEP_SUMMARY"
