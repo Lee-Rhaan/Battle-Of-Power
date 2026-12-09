@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Stage, retain, verify and remove only content-addressed remote assets.
+No billing resources or Worker code. Existing native archive format is unchanged.
+"""
+import argparse, concurrent.futures, hashlib, json, os, re, shutil, time, urllib.request
+from pathlib import Path
+
+HOST='https://battle-of-power-assets.rhaanking.workers.dev'
+LIVE='https://lee-rhaan.github.io/Battle-Of-Power/native/bop-manifest.json'
+ORIGIN='https://lee-rhaan.github.io'
+HEX=re.compile(r'[a-f0-9]{64}\Z')
+CHUNK=16*1024**2
+THRESHOLD=64*1024
+
+def digest(b): return hashlib.sha256(b).hexdigest()
+def valid(h):
+    if not isinstance(h,str) or not HEX.fullmatch(h): raise ValueError('Invalid content hash')
+    return h
+
+def fetch(url, cors=False):
+    for i in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url,headers={'Cache-Control':'no-cache','Origin':ORIGIN,'User-Agent':'Battle-of-Power-asset-ci'}),timeout=90) as r:
+                if cors and r.headers.get('Access-Control-Allow-Origin') not in ('*',ORIGIN): raise ValueError('Missing asset CORS: '+url)
+                return r.read()
+        except Exception:
+            if i==3: raise
+            time.sleep(2**i)
+
+def writejson(p,x): p.write_text(json.dumps(x,separators=(',',':')),encoding='utf-8')
+def readjson(p): return json.loads(p.read_text())
+def manifest(site): return site/'native/bop-manifest.json'
+def remote_parts(remote):
+    if remote.get('schema')!=1 or remote.get('base')!=HOST or not isinstance(remote.get('blobs'),dict): raise ValueError('Unexpected remote routing configuration')
+    out={}
+    for h,e in remote['blobs'].items():
+        valid(h); n=e['bytes']; parts=e['parts']
+        if type(n)!=int or n<=0 or not parts: raise ValueError('Invalid blob size')
+        if sum(p['bytes'] for p in parts)!=n: raise ValueError('Invalid parts size')
+        for p in parts:
+            ph=valid(p['sha']); size=p['bytes']
+            if type(size)!=int or not 0<size<=CHUNK or (ph in out and out[ph]!=size): raise ValueError('Invalid chunk')
+            out[ph]=size
+    return out
+
+def prepare(site,stage,previous=None):
+    m=readjson(manifest(site)); assert m['version']==2 and 'buildId' not in m,'Expected unfinalized native manifest'
+    public=stage/'public'; dest=public/'assets'; dest.mkdir(parents=True,exist_ok=False)
+    blobs=site/'native/asset-blobs'; selected={}; keep=set()
+    for e in m['entries']:
+        if e.get('ranges'): continue
+        h=valid(e['sha']); n=e['bytes']
+        if e['path'].lower().startswith(('chars/','stages/')) and n>=THRESHOLD: selected[h]=n
+        else: keep.add(h)
+    keep.add(m['engine']['gzipSha'])
+    for p in [m.get('corepack'),*m.get('scriptpacks',{}).values()]:
+        if p: keep.add(p['sha'])
+    for h in keep: selected.pop(h,None)
+    if not selected: raise ValueError('No external asset candidates')
+    routes={}
+    for h,n in sorted(selected.items()):
+        b=(blobs/(h+'.bin')).read_bytes()
+        if len(b)!=n or digest(b)!=h: raise ValueError('Local asset integrity: '+h)
+        parts=[]
+        for start in range(0,n,CHUNK):
+            part=b[start:start+CHUNK]; ph=digest(part); p=dest/(ph+'.bin')
+            if not p.exists(): p.write_bytes(part)
+            parts.append({'sha':ph,'bytes':len(part)})
+        routes[h]={'bytes':n,'parts':parts}
+    remote={'schema':1,'base':HOST,'blobs':routes}; current=remote_parts(remote)
+    # Retain the actual currently published Pages release, not an abandoned upload.
+    old=previous if previous is not None else json.loads(fetch(LIVE+'?migration='+str(time.time_ns())))
+    if old.get('version')!=2 or not old.get('buildId'): raise ValueError('Cannot confirm previous live build')
+    prior=remote_parts(old['remoteAssets']) if 'remoteAssets' in old else {}
+    combined=dict(current)
+    for h,n in prior.items():
+        if h in combined and combined[h]!=n: raise ValueError('Conflicting prior asset size')
+        combined[h]=n
+    if len(combined)+3>20000: raise ValueError('Cloudflare free asset-file limit; no deployment made')
+    def retain(item):
+        h,n=item; p=dest/(h+'.bin')
+        if p.exists(): return
+        b=fetch(HOST+'/assets/'+h+'.bin',cors=True)
+        if len(b)!=n or digest(b)!=h: raise ValueError('Prior live asset unavailable: '+h)
+        p.write_bytes(b)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool: list(pool.map(retain,prior.items()))
+    writejson(public/'manifest.json',{'schema':1,'run':os.getenv('GITHUB_RUN_ID','local')+'-'+os.getenv('GITHUB_RUN_ATTEMPT','1'),'parts':combined,'previousBuild':old['buildId']})
+    (public/'_headers').write_text('/*\n  Access-Control-Allow-Origin: *\n  X-Content-Type-Options: nosniff\n/manifest.json\n  Cache-Control: no-store\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n')
+    (public/'index.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Battle of Power assets</title><h1>Battle of Power asset service</h1><p>Static character and stage resources. Play on the original GitHub Pages site.</p></html>')
+    writejson(stage/'wrangler.jsonc',{'name':'battle-of-power-assets','compatibility_date':'2026-12-09','workers_dev':True,'assets':{'directory':'./public','html_handling':'auto-trailing-slash','not_found_handling':'none'}})
+    m['remoteAssets']=remote; writejson(manifest(site),m)
+    writejson(stage/'report.json',{'currentBytes':sum(selected.values()),'currentBlobs':len(selected),'currentParts':len(current),'retainedParts':len(set(prior)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values())})
+    print('Cloudflare asset plan:',readjson(stage/'report.json'))
+
+def prune(site):
+    m=readjson(manifest(site)); remote_parts(m['remoteAssets'])
+    for h in m['remoteAssets']['blobs']: (site/'native/asset-blobs'/(h+'.bin')).unlink(missing_ok=True)
+
+def restore(site,cache):
+    m=readjson(manifest(site)); remote_parts(m['remoteAssets'])
+    for h in m['remoteAssets']['blobs']:
+        name=h+'.bin'; p=site/'native/asset-blobs'/name
+        if not p.exists(): shutil.copyfile(cache/'asset-blobs'/name,p)
+
+def verify(site,stage):
+    index=readjson(stage/'public/manifest.json')
+    for i in range(15):
+        try:
+            if json.loads(fetch(HOST+'/manifest.json?run='+index['run'],cors=True))==index: break
+        except Exception: pass
+        time.sleep(4)
+    else: raise ValueError('New Cloudflare deployment not visible')
+    def check(item):
+        h,n=item; b=fetch(HOST+'/assets/'+valid(h)+'.bin',cors=True)
+        if len(b)!=n or digest(b)!=h: raise ValueError('Remote integrity failed: '+h)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool: list(pool.map(check,index['parts'].items()))
+    print('All current and retained remote chunks verified:',len(index['parts']))
+    from playwright.sync_api import sync_playwright
+    m=readjson(manifest(site)); remote=m['remoteAssets']['blobs']; bypath={e['path']:e for e in m['entries']}; chosen={}
+    for g in m['groups']:
+        if g['kind']!='fighter':continue
+        paths=list(g['paths']); paths+= [r['path'] for p in g['paths'] for r in bypath[p].get('ranges',[])]
+        es=[bypath[p] for p in paths if p in bypath and not bypath[p].get('ranges') and bypath[p]['sha'] in remote]
+        if es: chosen[g['id']]=min(es,key=lambda e:(not (e.get('parent') or e['path'].lower().endswith(('.sff','.snd'))),e['bytes']))['path']
+    if not chosen: raise ValueError('No fighter assets selected for browser test')
+    split=next((e for e in m['entries'] if not e.get('ranges') and e['sha'] in remote and len(remote[e['sha']]['parts'])>1),None)
+    paths=list(dict.fromkeys([*chosen.values(),*([split['path']] if split else [])]))
+    with sync_playwright() as p:
+        launch={'headless':True,'args':['--no-sandbox']}
+        if os.getenv('BOP_CHROMIUM'):launch['executable_path']=os.environ['BOP_CHROMIUM']
+        else: launch['channel']='chromium'
+        browser=p.chromium.launch(**launch)
+        try:
+            page=browser.new_page(service_workers='block');page.set_default_timeout(180000)
+            prefix=ORIGIN+'/Battle-Of-Power/native/'
+            def route(r):
+                from urllib.parse import urlparse,unquote
+                name=unquote(urlparse(r.request.url).path).split('/native/',1)[-1]
+                if name=='__cloudflare_probe__.html':r.fulfill(status=200,content_type='text/html',body='<!doctype html><html data-bop-launcher><script src="bop-assets.js"></script><body></body></html>');return
+                file=(site/'native'/name).resolve()
+                if not file.is_relative_to((site/'native').resolve()) or not file.is_file():r.fulfill(status=404,body='Missing test file');return
+                if name.endswith('.js'):r.fulfill(path=str(file),content_type='application/javascript')
+                elif name.endswith('.json'):r.fulfill(path=str(file),content_type='application/json')
+                else:r.fulfill(path=str(file))
+            page.route(prefix+'**',route);requests=[]
+            page.on('request',lambda r:requests.append(r.url) if r.url.startswith(HOST+'/assets/') else None)
+            page.goto(prefix+'__cloudflare_probe__.html')
+            js="""async paths=>{const a=BOPAssets,m=await a.manifest();for(const path of paths){const e=m.entries.find(x=>x.path===path);const b=await a.readDecoded(e,path);if(b.length!==e.raw)throw Error('Wrong decoded size '+path);a.done(path);}return a.diagnostics().counters.network;}"""
+            assert page.evaluate(js,paths)>0 and requests,'Production loader did not download remote assets'
+            requests.clear();page.reload();assert page.evaluate(js,paths)==0 and not requests,'Persistent cache was not reused'
+            print('Production browser loader and persistent cache passed:',len(chosen),'fighters sampled')
+        finally:browser.close()
+
+def report(site,stage):
+    r=readjson(stage/'report.json'); r['publishedBytes']=sum(p.stat().st_size for p in site.rglob('*') if p.is_file());r['pagesHeadroomBytes']=max(0,1_000_000_000-r['publishedBytes'])
+    writejson(site/'native/bop-hosting-report.json',r)
+    if r['publishedBytes']>950*1024**2:raise ValueError('Pages still too large')
+    with open(os.environ.get('GITHUB_STEP_SUMMARY',os.devnull),'a') as f:
+        f.write('\n## Cloudflare static asset migration\n'+''.join(f'- {k}: {v:,}\n' for k,v in r.items()))
+    print(r)
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['prepare','prune','restore','verify','report']);p.add_argument('site',type=Path);p.add_argument('other',type=Path,nargs='?');a=p.parse_args()
+    if a.action=='prune':prune(a.site)
+    else:globals()[a.action](a.site,a.other)
