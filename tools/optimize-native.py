@@ -1254,7 +1254,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);expansion_tuning=bop43_apply(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);bop43_verify_profiles(v28_report,expansion_tuning);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -1277,7 +1277,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'v27':v27_report,'v28':v28_report,'v29':v29_report,'v292':v292_report,'v297':v297_report,'release':GAME_VERSION},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'v27':v27_report,'expansionTuning':expansion_tuning,'v28':v28_report,'v29':v29_report,'v292':v292_report,'v297':v297_report,'release':GAME_VERSION},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -2740,6 +2740,7 @@ def bop41_reviewed_clone(key,kind,num,body,manual):
     # The human command routes are the authoritative alternative when the original
     # CPU uses a narrow or near-impossible random trigger. Keep actual form, meter,
     # helper, stance, contact and timing gates. Do not enable disabled entries.
+    if key in BOP43_ROUTES:return bop43_clone(key,kind,num,body,manual)
     if key not in BOP41_ADAPTED:return None
     if kind not in ('form','super','special','counter','charge'):return None
     if key=='sanji' and kind not in ('form',):return None
@@ -3315,7 +3316,8 @@ def bop40_rank_block(raw,r):
         if kind=='super':gates=[(g,v) for g,v in gates if v!='Map(bop298_super_wait) <= 0']
         rank=f'Map(bop33_rank_{num})';elig=f'Map(bop40_eligible_{num})';clock='Map(bop40_clock)';stamp='(GameTime + 1)'
         reviewed=num in r.get('auditedRoutes',[])
-        common=['!IsHelper','AILevel > 0','RoundState = 2','Alive',('1' if reviewed else 'GameTime % 4 = 0'),'Map(bop33_scan) > 0','Map(bop33_safe) = 0','Map(bop33_own) > 0',clock+' > 0',rank+' > 0']
+        expansion=bool(r.get('expansionTuned'))
+        common=['!IsHelper','AILevel > 0','RoundState = 2','Alive',('GameTime % 3 = 0' if expansion else ('1' if reviewed else 'GameTime % 4 = 0')),'Map(bop33_scan) > 0','Map(bop33_safe) = 0','Map(bop33_own) > 0',clock+' > 0',rank+' > 0']
         if kind in ('form','special','super') and num not in r.get('freeMeterRoutes',[]):common+=['(Map(bop33_save) <= 0 || Map(bop40_goal) = '+str(num)+(' || MoveType = A || Life < LifeMax * 0.22)' if reviewed else ' || MoveType = A || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)')]
         if kind=='form':gates=[(g,'('+v+' || (P2MoveType = I && !InGuardDist))' if g=='triggerall' and v.startswith('(P2BodyDist X >= 45 || P2MoveType = H') else v) for g,v in gates]
         first=lines([('triggerall',v) for v in common]);base=lines(gates)
@@ -3369,7 +3371,9 @@ map = "bop33_scan"
 value = ifelse(((Ctrl && MoveType = I) || MoveType = A) && Random < ifelse(Map(bop40_goal) > 0 || Power >= PowerMax * 0.75,920,780),1,0)
 
 '''
-    if r.get('auditedRoutes'):
+    if r.get('expansionTuned'):
+        prefix=prefix.replace('GameTime % 4 = 0','GameTime % 3 = 0').replace(' && Random < ifelse(Map(bop40_goal) > 0 || Power >= PowerMax * 0.75,920,780)','')
+    elif r.get('auditedRoutes'):
         prefix=prefix.replace('GameTime % 4 = 0','1').replace(' && Random < ifelse(Map(bop40_goal) > 0 || Power >= PowerMax * 0.75,920,780)','')
     out=[];pos=0
     for i,(a,z,*_) in enumerate(routes):
@@ -3526,7 +3530,7 @@ func bop33Frame(s *System) {
 BOP41_GO=r'''
 
 // Real persistent form variables, as defined in the audited original scripts.
-func bop41Adapted(c *Char) bool {switch bop30Key(c) {case "naruto","luffy","guy","madara","zoro","zoro_d","sanji","itachi","kaido","kakashi","law","minato","obito","sasuke","whitebeard","rayleigh","mihawk","pain":return true};return false}
+func bop41Adapted(c *Char) bool {switch bop30Key(c) {case "naruto","luffy","guy","madara","zoro","zoro_d","sanji","itachi","kaido","kakashi","law","minato","obito","sasuke","whitebeard","rayleigh","mihawk","pain","shanks","akainu","fujitora","doflamingo","kid","lucci","ace","crocodile","kuma","katakuri","enel":return true};return false}
 func bop41Track(c *Char,m *bop29Memory,tick int32) {
  key:=bop30Key(c);var f int32
  switch key {
@@ -3858,6 +3862,186 @@ def bop41_character_repairs(key,files,insertion,r):
     if key=='sanji' and not any('removed +500' in x for x in repairs):raise ValueError('Audited Sanji transformation controller changed; inspect pack before building')
     if repairs:r.setdefault('auditRepairs',[]).extend(repairs)
 
+
+# Expansion 01: source-reviewed, build-time tuning. Existing roster untouched.
+BOP43_G6 = ('akainu','fujitora','doflamingo','kid','lucci','ace','crocodile')
+BOP43_SCALE = {'shanks':1.0,'akainu':.39,'fujitora':.49,'doflamingo':.48,
+               'kid':.48,'lucci':.43,'ace':.50,'crocodile':.42,
+               'kuma':.49,'katakuri':.86,'enel':.80}
+BOP43_ROUTES = {
+    k:{400:'special',410:'counter',450:'special',480:'special',490:'special',
+       620:'special',3000:'super',3100:'super',3200:'super',1251125:'unclassified',1251127:'unclassified'}
+    for k in BOP43_G6}
+BOP43_ROUTES['fujitora'][401]='special'
+BOP43_ROUTES.update({
+ 'shanks':{2600:'form',3000:'super',3100:'super',3200:'super',3300:'super',3305:'super',
+           **{i:'special' for i in (2000,2050,2100,2200,2300,2400,2500,2700,1500,1700,1800)}},
+ 'kuma':{900:'mobility',3000:'counter',1400:'super',3100:'super',3200:'super',
+         **{i:'special' for i in (1000,1100,1200,1300,1500,1600,1650,1700)}},
+ 'katakuri':{500:'charge',1700:'counter',1800:'special',3000:'super',
+             **{i:'special' for i in (1000,1100,1300,1400,1500,1600)}},
+ 'enel':{1500:'super',3000:'super',3050:'super',
+         **{i:'special' for i in (1000,1010,1020,1050,1060,1070,1100,1110,1120,1200,1210,1220)}}
+})
+BOP43_NAMES = {
+ 'akainu':('Inugami Guren','Ryusei Kazan','Kazan Bakuhatsu','Magma Eruption'),
+ 'fujitora':('Jigoku Tabi','Unseen Amusements','Abare Himatsuri','Gravito'),
+ 'doflamingo':('Black Knight','Torikago','God Thread','Haoshoku no Haki'),
+ 'kid':('Metal Palm','Junk Ball','Magnetic Camp','Magnetic Barrier'),
+ 'lucci':('Rankyaku Gaichou','Rankyaku Rendan','Rokuogan','Soru'),
+ 'ace':('Hiken','Enjomo','Dai Enkai Entei','Kyokaen'),
+ 'crocodile':('Sables','Pesado / Spada','Ground Seco','Sables counter')}
+for _key,_names in BOP43_NAMES.items():
+    BOP41_NAMES.setdefault(_key,{}).update(dict(zip((3000,3100,3200,410),_names)))
+    BOP41_NAMES[_key].update({400:'Standing special',450:'Down special',480:'Aerial down special',490:'Side special',620:'Aerial special'})
+BOP41_NAMES['shanks']={2600:'Busoshoku Haki',3000:'Slave Mutilation',3100:'Drunk Dance',3200:'Katana Explosion',3300:'Pirate Earthquake (air)',3305:'Pirate Earthquake (ground)',2000:'Rage Kick',2050:'Rage Kick (air)',2100:'Flying Rush',2200:'Genei Shiranui',2300:'Katana Geyser',2400:'Katana Slash',2500:'Speed Cut',2700:'Slaves Attack',1500:'Haki Flying Rush',1700:'Haki Katana Geyser',1800:'Haki Katana Slash'}
+BOP41_NAMES['kuma']={900:'Teleport',3000:'Paw Guard',1400:'Teleport Attack',3100:'Pacifista Cyborg',3200:'Ursus Shock',1000:'Pad Ho',1100:'Jump Pad Ho',1200:'Tsuppari Pad Ho',1300:'Jump Tsuppari Pad Ho',1500:'Jump Upper Attack',1600:'Laser Beam down',1650:'Laser Beam up',1700:'Jump Laser Beam'}
+BOP41_NAMES['katakuri']={1700:'Kenbunshoku Haki',1800:'Haoushoku Haki',3000:'Zan Giri Mochi',500:'Power Charge',1000:'Crushing Mochi',1100:'Mochi Ginchaku',1300:'Yaki Mochi',1400:'Amadare Mochi',1500:'Musou Donuts',1600:'Elephant Combination'}
+BOP41_NAMES['enel']={1500:'Super God Palm',3000:'Triple Kung Fu Palm',3050:'Smash Kung Fu Upper',1000:'Light Palm',1010:'Strong Palm',1020:'Fast Palm',1050:'Light Knee',1060:'Strong Knee',1070:'Fast Knee',1100:'Light Upper',1110:'Strong Upper',1120:'Fast Upper',1200:'Light Blow',1210:'Strong Blow',1220:'Fast Blow'}
+BOP41_FORMS['shanks']={2600:'Busoshoku Haki'}
+BOP41_FAMILIES.update({'shanks':{3305:3300,2050:2000,1500:2100,1700:2300,1800:2400},
+                       'kuma':{1100:1000,1300:1200,1650:1600,1700:1600},
+                       'enel':{1010:1000,1020:1000,1060:1050,1070:1050,1110:1100,1120:1100,1210:1200,1220:1200}})
+for _key,_routes in BOP43_ROUTES.items():
+    BOP41_OVERRIDES.setdefault(_key,{}).update(_routes)
+    BOP41_ADAPTED.add(_key)
+BOP30_PERSONALITIES.update({
+ 'shanks':('Sword pressure and Haki timing',28,24,0,10,10,22),
+ 'akainu':('Magma zone pressure',0,29,0,10,0,23),
+ 'fujitora':('Gravity and range control',0,27,0,12,2,24),
+ 'doflamingo':('String traps and control',0,26,0,15,8,24),
+ 'kid':('Magnetic pressure',0,27,0,10,4,24),
+ 'lucci':('Fast close-range assault',0,24,0,18,22,24),
+ 'ace':('Fire spacing',0,29,0,10,8,24),
+ 'crocodile':('Sand zoning',0,28,0,16,5,23),
+ 'kuma':('Paw defence and beams',0,25,0,24,19,20),
+ 'katakuri':('Observation Haki and mochi',0,27,17,22,8,24),
+ 'enel':('Close-range and paid techniques',0,25,0,12,10,24)})
+def bop43_resize(path,scale):
+    raw=path.read_bytes().decode('latin1')
+    m=re.search(r'(?im)^[ \t]*\[size\][^\r\n]*\r?\n',raw)
+    if not m:raise ValueError('Expansion: missing Size '+str(path))
+    nxt=re.search(r'(?m)^[ \t]*\[',raw[m.end():]);end=m.end()+nxt.start() if nxt else len(raw)
+    sec=raw[m.end():end];old={}
+    for field in ('xscale','yscale'):
+        old[field]=_bop25_field(sec,field)
+        if not re.fullmatch(r'(?:\d+(?:\.\d*)?|\.\d+)',old[field]):raise ValueError('Expansion: nonliteral scale '+str(path))
+        sec=_bop25_set(sec,field,str(scale))
+    path.write_bytes((raw[:m.end()]+sec+raw[end:]).encode('latin1'))
+    return old
+def bop43_apply(upstream):
+    report={}
+    for d in bop30_playable_dirs(upstream):
+        key=d.name
+        if key not in BOP43_SCALE:continue
+        refs=bop27_def(d);files=bop28_scripts(d,refs)
+        scale=BOP43_SCALE[key]
+        r={'oldScale':bop43_resize(bop27_path(d,refs['cns']),scale),'scale':scale,
+           'spacing':0,'counter':0,'haki':0,'charge':0,'duplicateAudio':0}
+        # Resize only base fighter scale, not authored explosions, cinematics or helper offsets.
+        # For the seven GPC fighters adjust literal short-range CPU geometry, not
+        # projectile range, player commands, damage or velocity.
+        for p in files:
+            def change(n,k,h,b):
+                if k!='state':return b
+                t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+                if key in BOP43_G6:
+                    if p.name.lower()=='ia.cns' and n==-2 and t=='changestate' and re.search(r'(?i)\bailevel\b',b):
+                        if v in ('250','350','3280','2280','400','401','490','600','610','620','3200') or 'ifelse(random < 500,200,300)' in v:
+                            ratio=scale/.9
+                            def distance(m):
+                                def val(x):return str(int(round(int(x)*ratio)))
+                                return m[1]+('['+val(m[3])+','+val(m[4])+']' if m[3] is not None else val(m[5]))
+                            b,count=re.subn(r'(?i)(\bp2bodydist\s*x\s*(?:<=|>=|<|>|=)\s*)(?:(\[)\s*(-?\d+)\s*,\s*(-?\d+)\s*\]|(-?\d+))',distance,b)
+                            r['spacing']+=count
+                        if 'ifelse(pos y >= 0,60,65)' in v:
+                            # Close the original 30--100px neutral dead zone.
+                            b,count=re.subn(r'(?i)(p2bodydist\s*x\s*>\s*)100\b',lambda m:m[1]+str(max(32,round(65*scale/.9))),b);r['spacing']+=count
+                        if v=='410':
+                            # Native hit-only escape; no artificial neutral counter.
+                            b,count=re.subn(r'(?i)(random\s*<\s*\(ailevel\s*\*\s*)1(\))',r'\g<1>4\2',b);r['counter']+=count
+                            b=_bop25_gate(b,'!IsHelper && Alive && RoundState = 2 && (!AILevel || Map(bop30_cd_410) <= 0)')
+                    if p.name.lower()=='common1.cns' and n==60 and t=='changestate':
+                        # Native running exit must agree with the resized attack reach.
+                        b,count=re.subn(r'(?i)(ailevel\s*>\s*0\s*&&\s*p2bodydist\s*x\s*<\s*)(30|50)\b',lambda m:m[1]+str(max(12,round(int(m[2])*scale/.9))),b);r['spacing']+=count
+                if key=='shanks' and p.name.lower()=='ia.cns' and n in (-1,-2,-3):
+                    if t in ('changestate','selfstate'):
+                        if v=='100' and 'numexplod(2630)=0' in b.lower():
+                            # The original run input also exists in Haki mode.
+                            b=re.sub(r'(?im)(^[ \t]*triggerall\s*=\s*)numexplod\(2630\)\s*=\s*0',r'\g<1>1',b)
+
+                        b,count=re.subn(r'(?im)(^[ \t]*trigger(?:all|\d+)[ \t]*=[^\r\n;]*?)\bvar\s*\(\s*9\s*\)\s*=\s*1\b',r'\1AILevel > 0',b)
+                        # AI recognition in existing planner; the native AI flag is still initialized.
+                        r['haki']+=count
+                    if t=='varset' and _bop25_field(b,'v')=='14' and v=='0' and 'hold_c' in b:
+                        b,count=re.subn(r'(?im)(^[ \t]*trigger1\s*=\s*)(command\s*!=\s*"hold_c")',r'\1AILevel = 0 && \2',b);r['haki']+=count
+                if key=='katakuri' and p.name.lower()=='ia.cns' and n in (-1,-2,-3) and t=='changestate' and v=='501' and 'stateno = 500' in b.lower():
+                    # Retain native end animation, add threat and duration exits for CPU.
+                    b=b.rstrip()+'\ntrigger3 = InGuardDist || P2MoveType = A && P2BodyDist X < 80\ntrigger4 = Time >= 220\n\n';r['charge']+=1
+                return b
+            _bop25_modify(p,change)
+            # Exact repeated audio controllers are redundant: never delete distinct
+            # sounds, animation, HitDefs, projectiles, or visual layers.
+            raw=p.read_bytes().decode('latin1');parts=[];pos=0;prev=None
+            for a,z,n,k,h,b in _bop25_blocks(raw):
+                parts.append(raw[pos:a]);pos=z
+                ident=(n,tuple(x.strip().lower() for x in b.splitlines() if x.strip() and not x.lstrip().startswith(';'))) if k=='state' and _bop25_field(b,'type').lower()=='playsnd' else None
+                if ident and ident==prev:r['duplicateAudio']+=1
+                else:parts.append(h+b)
+                prev=ident
+            parts.append(raw[pos:]);new=''.join(parts)
+            if new!=raw:p.write_bytes(new.encode('latin1'))
+        if key=='shanks':
+            ai=next(p for p in files if p.name.lower()=='ia.cns')
+            raw=ai.read_bytes().decode('latin1')
+            anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2\][^\r\n]*\r?\n',raw)
+            if not anchor:raise ValueError('Shanks: no native -2 state')
+            # Existing human Haki inputs: 1200 = sword, 1210 = kick.
+            # Do not bypass Haki flag or interrupt active moves.
+            extra="\n[State -2, BOP43 Haki normal]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && Alive && RoundState = 2\ntriggerall = var(14) = 1 && NumExplod(2630) > 0 && Ctrl && MoveType = I && StateType != A\ntriggerall = P2StateType != L && P2BodyDist X = [-5,25] && P2BodyDist Y = [-40,10]\ntrigger1 = Random < 115\nvalue = ifelse(Random < 500,1200,1210)\nctrl = 0\n\n"
+            ai.write_bytes((raw[:anchor.end()]+extra+raw[anchor.end():]).encode('latin1'))
+            r['hakiNormals']=1
+        report[key]=r
+    print('Expansion 01 engine tuning:' ,json.dumps(report),flush=True)
+    return report
+
+def bop43_clone(key,kind,num,body,manual):
+    # Do not turn combo-only hit escapes into neutral actions.
+    if key in BOP43_G6 and num==410:return None
+    if kind not in ('form','super','special','counter','charge','mobility'):return None
+    if num not in BOP43_ROUTES[key]:return None
+    if manual and key not in ('enel','shanks'):return None
+    if manual and key=='shanks' and num not in (1500,1700,1800,3200,2000):return None
+    # Source-reviewed command-only entries use the existing command/form/stance
+    # prerequisites, plus conservative range; no charge or transformation fabricated.
+    if manual:
+        if key=='enel':
+            reach=70 if num in (1050,1060,1070,1500) else 40
+            body=_bop25_gate(body,f'P2BodyDist X = [-10,{reach}] && P2BodyDist Y = [-45,15]')
+        else:body=_bop25_gate(body,'P2BodyDist X = [-10,85] && P2BodyDist Y = [-45,20]')
+    if key=='shanks' and not manual:
+        # Only standalone range RNG; do not remove conditionals that select a branch.
+        body=re.sub(r'(?im)(^[ \t]*trigger(?:all|\d+)[ \t]*=[ \t]*)random\s*=\s*\[\s*\d+\s*,\s*\d+\s*\]\s*(?=;|$)',r'\g<1>1',body)
+        if num==2600:body=_bop25_gate(body,'var(14) = 0 && !InGuardDist')
+    return bop28_clone(key,kind,num,bop41_strip_rng(body),manual,False,True)
+
+
+
+def bop43_verify_profiles(profiles,tuning):
+    for key,info in tuning.items():
+        p=profiles.get(key)
+        if not p:raise ValueError('Expansion tuning: missing profile '+key)
+        expected={n for n,k in BOP43_ROUTES[key].items() if k in BOP30_KINDS}
+        actual={n for k in BOP30_KINDS for n in p.get(k,[])}
+        missing=expected-actual
+        if missing:raise ValueError(f'Expansion tuning: {key} missing reviewed entries {sorted(missing)}')
+        ranked=len(actual-set(p.get('nativeOnly',[])))
+        if p.get('rankedRoutes')!=ranked:
+            raise ValueError(f'Expansion tuning: {key} expected {ranked} ranked routes, got {p.get("rankedRoutes")}')
+        info['rankedRoutes']=ranked
+        info['nativeOnly']=p.get('nativeOnly',[])
+    print('Expansion tuning: reviewed route coverage verified',flush=True)
+
 def apply_bop28(upstream):
     report={}
     for directory in bop30_playable_dirs(upstream):
@@ -3896,6 +4080,11 @@ def apply_bop28(upstream):
                 if not re.search(r'\bailevel\b|\bcommand\b',txt,re.I):continue
                 candidates.setdefault(int(v),[]).append((path,h,b))
         r=bop30_profile(key,{**{kind:[] for kind in BOP30_KINDS},'reserve':0,'chargeExit':0,'commandFallback':[],'skipped':[],'catalog':list(catalog.values())}); new=[]
+        if key in BOP43_ROUTES:r['expansionTuned']=True
+        if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,480,490,620]
+        if key=='enel':r['freeMeterRoutes']=[1000,1010,1050,1060,1100,1110,1200,1210]
+        if key=='kuma':r['freeMeterRoutes']=[1000,1100,1200,1300,1500,1600,1650,1700]
+        if key=='shanks':r['freeMeterRoutes']=[2000,2050,2100,2200,2300,2400,2500,2700,1500,1700,1800]
         if key=='pain':r['freeMeterRoutes']=[640] # audited StateDef 640 grants +100 Power
         if insertion is None:
             r['skipped'].append(['all',None,'no loaded -2 insertion point']);report[key]=r;continue
@@ -3907,7 +4096,8 @@ def apply_bop28(upstream):
                     variants=[];native_variants=[];manual_variants=[]
                     for path,h,body in candidates.get(num,[]):
                         if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
-                        command=bool(re.search(r'\bcommand\b',body,re.I));ai=bool(re.search(r'\bailevel\b',body,re.I))
+                        predicate_text=' '.join(x for _,x in bop28_triggers(body)) if key in BOP43_ROUTES else body
+                        command=bool(re.search(r'\bcommand\b',predicate_text,re.I));ai=bool(re.search(r'\bailevel\b',predicate_text,re.I))
                         if not (command or ai):continue
                         if key=='sanji' and num!=900:continue
                         # Prefer native spatial conditions for attacks; preserve
@@ -3919,16 +4109,17 @@ def apply_bop28(upstream):
                             (manual_variants if command else native_variants).append(c)
                     if key in BOP42_REVIEW and native_variants and kind!='charge' and not (key=='minato' and num in (3000,3100,30000)):
                         variants=native_variants;used_command=False
+                    if key in BOP43_ROUTES and native_variants:variants=native_variants;used_command=False
                     clone=bop41_merge_routes(variants)
                     if clone:r.setdefault('auditedRoutes',[]).append(num)
                 for path,h,body in candidates.get(num,[]):
-                    if clone:break
+                    if clone or key in BOP43_ROUTES:break
                     if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
                     if key=='sanji' and num==3000 and 'hell memories' not in h.lower():continue
                     if not re.search(r'\bailevel\b',body,re.I):continue
                     clone=bop28_clone(key,kind,num,body)
                     if clone:break
-                if not clone:
+                if not clone and key not in BOP43_ROUTES:
                     for path,h,body in candidates.get(num,[]):
                         if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
                         if not re.search(r'\bcommand\b',body,re.I):continue
@@ -3951,6 +4142,8 @@ def apply_bop28(upstream):
                     if family:clone=_bop25_gate(clone,family)
                     new.append(clone);r[kind].append(num)
                     if used_command:r['commandFallback'].append([kind,num])
+                elif key in BOP43_G6 and num==410 and kind=='counter':
+                    r['counter'].append(num);r.setdefault('nativeOnly',[]).append(num)
                 else:r['skipped'].append([kind,num,'no safe neutral entry'])
         if key in ('mihawk','rayleigh'):new.extend(bop42_academy(key,files,r))
         # Repair actual charge-state bugs: Guy and Sanji's charge ended whenever an opponent
