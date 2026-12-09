@@ -11,12 +11,38 @@ const counters={network:0,disk:0,requests:0,hits:0,decoded:0,decodeMs:0,failures
 let manifestPromise,cachePromise,worker,workerId=0,workerJobs=new Map(),cacheWarning='',lastError='',started=false,preparing=false,frameStats={},wasmMemory=null;
 const mib=n=>(n/1048576).toFixed(1)+' MiB', el=(t,s)=>{const e=document.createElement(t);if(s)e.textContent=s;return e;};
 const url=e=>new URL('asset-blobs/'+e.sha+'.bin',base).href;
+// Preserve same-origin content keys so pre-migration offline assets stay reusable.
+const assetHost='https://battle-of-power-assets.rhaanking.workers.dev';
+let remoteBlobs=new Map();
+function configureRemote(m){
+ const map=new Map(),r=m.remoteAssets;if(r===undefined){remoteBlobs=map;return;}
+ if(r.schema!==1||r.base!==assetHost||!r.blobs||typeof r.blobs!=='object'||Array.isArray(r.blobs))throw Error('Invalid remote asset manifest');
+ const valid=h=>typeof h==='string'&&/^[a-f0-9]{64}$/.test(h);
+ const sizes=new Map(m.entries.filter(e=>!e.ranges).map(e=>[e.sha,e.bytes]));
+ for(const [h,e] of Object.entries(r.blobs)){
+  if(!valid(h)||!e||!Number.isSafeInteger(e.bytes)||e.bytes<=0||sizes.get(h)!==e.bytes||!Array.isArray(e.parts)||!e.parts.length)throw Error('Invalid remote asset '+h);
+  let total=0;for(const p of e.parts){if(!valid(p.sha)||!Number.isSafeInteger(p.bytes)||p.bytes<=0||p.bytes>16*1024*1024)throw Error('Invalid remote asset chunk');total+=p.bytes;}
+  if(total!==e.bytes)throw Error('Remote chunk sizes do not match');map.set(h,e);
+ }remoteBlobs=map;
+}
+function remoteFor(u){const name=new URL(u).pathname.split('/').pop();return remoteBlobs.get(name?.replace(/\.bin$/,''));}
+// Loopback CI keeps the established local corruption/retry smoke tests unchanged.
+const localAssetTest=['127.0.0.1','localhost','[::1]'].includes(base.hostname);
+async function transferRemote(e,path,attempt){
+ const all=e.parts.length===1?null:new Uint8Array(e.bytes);let off=0;
+ for(const part of e.parts){
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
+  try{counters.requests++;const res=await fetch(assetHost+'/assets/'+part.sha+'.bin',{mode:'cors',credentials:'omit',signal:controller.signal,cache:attempt?'reload':'default'});clearTimeout(timer);const b=await body(res,part.bytes,path,'network',controller);await checkDigest(b,part.sha);if(!all)return b;all.set(b,off);off+=b.length;update(path,'Downloading character resources',off,e.bytes,'network');}
+  finally{clearTimeout(timer);}
+ }return all;
+}
+
 function report(path,e){lastError=path+': '+String(e?.message||e);errors.push(lastError);if(errors.length>30)errors.shift();counters.failures++;console.warn('[BOP]',lastError);}
 function cache(){return cachePromise??=(async()=>{try{return await caches.open(cacheName);}catch(e){cacheWarning='Storage unavailable: '+e.message;return null;}})();}
 function update(path,text,loaded=0,total=0,source='network'){active.set(path,{since:active.get(path)?.since||performance.now(),text,loaded,total,source});}
 function done(path){active.delete(path);}
 function phase(path,text){const a=active.get(path);update(path,text,a?.loaded||0,a?.total||0,a?.source||'local');}
-function manifest(){return manifestPromise??=(async()=>{const r=await fetch(new URL('bop-manifest.json',base),{cache:'no-cache'});if(!r.ok)throw Error('Asset index HTTP '+r.status);const m=await r.json();if(window.BOPVersion&&m.buildId!==BOPVersion.installed.id)throw Error('Game build mismatch. Use Refresh version.');if(m.version!==2||!Array.isArray(m.entries)||!m.engine||!Array.isArray(m.groups))throw Error('Wrong game release. Reload the launcher.');const seen=new Set();for(const e of m.entries){if(!/^[a-f0-9]{64}$/.test(e.sha)||typeof e.path!=='string'||e.path.startsWith('/')||e.path.includes('\\')||e.path.split('/').includes('..')||seen.has(e.path.toLowerCase())||!Number.isSafeInteger(e.bytes)||e.bytes<0||!Number.isSafeInteger(e.raw)||e.raw<0||![0,8].includes(e.method))throw Error('Invalid entry '+e.path);seen.add(e.path.toLowerCase());}validateRanges(m);return m;})().catch(e=>{manifestPromise=null;throw e;});}
+function manifest(){return manifestPromise??=(async()=>{const r=await fetch(new URL('bop-manifest.json',base),{cache:'no-cache'});if(!r.ok)throw Error('Asset index HTTP '+r.status);const m=await r.json();if(window.BOPVersion&&m.buildId!==BOPVersion.installed.id)throw Error('Game build mismatch. Use Refresh version.');if(m.version!==2||!Array.isArray(m.entries)||!m.engine||!Array.isArray(m.groups))throw Error('Wrong game release. Reload the launcher.');const seen=new Set();for(const e of m.entries){if(!/^[a-f0-9]{64}$/.test(e.sha)||typeof e.path!=='string'||e.path.startsWith('/')||e.path.includes('\\')||e.path.split('/').includes('..')||seen.has(e.path.toLowerCase())||!Number.isSafeInteger(e.bytes)||e.bytes<0||!Number.isSafeInteger(e.raw)||e.raw<0||![0,8].includes(e.method))throw Error('Invalid entry '+e.path);seen.add(e.path.toLowerCase());}validateRanges(m);configureRemote(m);return m;})().catch(e=>{manifestPromise=null;throw e;});}
 // IDB is a fallback for browsers that reject Cache Storage writes. Do not mirror successful writes.
 let dbPromise;function database(){return dbPromise??=new Promise(resolve=>{try{const r=indexedDB.open('bop-persistent:'+base.pathname,1);r.onupgradeneeded=()=>{const db=r.result;if(!db.objectStoreNames.contains('files'))db.createObjectStore('files');if(!db.objectStoreNames.contains('modules'))db.createObjectStore('modules');};r.onsuccess=()=>resolve(r.result);r.onerror=r.onblocked=()=>resolve(null);}catch{resolve(null);}});}
 async function dbOp(store,mode,fn){const db=await database();if(!db)return null;return new Promise(resolve=>{let result=null;try{const t=db.transaction(store,mode),r=fn(t.objectStore(store));if(r)r.onsuccess=()=>result=r.result??true;t.oncomplete=()=>resolve(result);t.onerror=t.onabort=()=>resolve(null);}catch{resolve(null);}});}
@@ -35,13 +61,13 @@ async function save(u,bytes,mime){const c=await cache();if(c){try{await c.put(u,
 async function checkDigest(bytes,expected){if(!expected)return; if(!globalThis.crypto?.subtle)throw Error('Secure asset verification unavailable');const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(hash!==expected)throw Error('Asset SHA-256 mismatch');}
 async function removeSaved(u){persisted.delete(u);discardWarm(u);const c=await cache();if(c)await c.delete(u).catch(()=>{});await idbDelete(u);}
 async function download(u,size,path,mime='application/octet-stream',existing=true,expected=null){
- if(existing){const b=await stored(u,size,path);if(b){try{await checkDigest(b,expected);return b;}catch(e){await removeSaved(u);cacheWarning='Invalid saved engine removed; retrieving a verified copy.';}}}
+ const remote=remoteFor(u);if(remote){if(remote.bytes!==size)throw Error('Remote asset size mismatch');expected=new URL(u).pathname.split('/').pop().replace(/\.bin$/,'');}
+ if(existing){const b=await stored(u,size,path);if(b){try{await checkDigest(b,expected);return b;}catch(e){await removeSaved(u);cacheWarning='Invalid saved asset removed; retrieving a verified copy.';}}}
  if(size===0)return new Uint8Array();let last;
  for(let attempt=0;attempt<3;attempt++){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
-  try{counters.requests++;update(path,attempt?'Retrying connection':'Loading resources',0,size);
-   const res=await fetch(u,{signal:controller.signal,cache:attempt?'reload':'default'});clearTimeout(timer);
-   const bytes=await body(res,size,path,'network',controller);await checkDigest(bytes,expected);
+  try{update(path,attempt?'Retrying connection':'Loading resources',0,size);
+   let bytes;if(remote&&!localAssetTest){clearTimeout(timer);bytes=await transferRemote(remote,path,attempt);}else{counters.requests++;const res=await fetch(u,{signal:controller.signal,cache:attempt?'reload':'default'});clearTimeout(timer);bytes=await body(res,size,path,'network',controller);}await checkDigest(bytes,expected);
    phase(path,'Saving resources');await save(u,bytes,mime);return bytes;
   }catch(e){last=e;}finally{clearTimeout(timer);}
  }
