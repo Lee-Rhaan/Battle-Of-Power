@@ -1,0 +1,215 @@
+{
+  "version": 1,
+  "fighters": [
+    {
+      "id": "shanks",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Shanks",
+      "source": "OPShksIntox.rar",
+      "sha256": "3c4f6ba09470adee30f6a160c4d524f595575307c72d3c4082982803ee626c07",
+      "parts": [
+        {
+          "file": "shanks-001.part",
+          "size": 13769549,
+          "sha256": "3c4f6ba09470adee30f6a160c4d524f595575307c72d3c4082982803ee626c07"
+        }
+      ]
+    },
+    {
+      "id": "akainu",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Akainu",
+      "source": "G6_Akainu.rar",
+      "sha256": "6d6029edf92b3dc1c099dd98a5ebeb4c79fd318df31862ea8b8ee739f1e289c6",
+      "parts": [
+        {
+          "file": "akainu-001.part",
+          "size": 20971520,
+          "sha256": "84ed0c2681fb9c1bf33b426fe65cb27852e6cecd93c5d4d8d3c2681c115f4282"
+        },
+        {
+          "file": "akainu-002.part",
+          "size": 10640157,
+          "sha256": "a3e34ce8275e28aabe0ac8da45ae8f2cc0c10dfa9e8bfb727f5565a5417e69e4"
+        }
+      ]
+    },
+    {
+      "id": "fujitora",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Fujitora",
+      "source": "G6_Fujitora.rar",
+      "sha256": "c51dffb63afcf7781ca3d536579dec359a20f8363e49fb80af439e834db8e2ab",
+      "parts": [
+        {
+          "file": "fujitora-001.part",
+          "size": 20971520,
+          "sha256": "9ffee797201da97cbdab3a5453a7924991891c37c10fcdebd65f9955489a7486"
+        },
+        {
+          "file": "fujitora-002.part",
+          "size": 9979698,
+          "sha256": "b617d127477f48f99b740a744de3acf5a87d36fbc11e5726820a160b2b792394"
+        }
+      ]
+    },
+    {
+      "id": "doflamingo",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Doflamingo",
+      "source": "G6_Doflamingo.rar",
+      "sha256": "88ce75cf2879eceb8231b49d1f457070127cec6c9548b888aeb3c7f2c9b94b7a",
+      "parts": [
+        {
+          "file": "doflamingo-001.part",
+          "size": 20971520,
+          "sha256": "eda964505214927dbc69856eace3979d5ce3aa8be19ff6cebdb60f6e8d1c6ddf"
+        },
+        {
+          "file": "doflamingo-002.part",
+          "size": 8950953,
+          "sha256": "7685ab68a71ae6f12115d2c954ebdc2b10b4d56d642605d24e3d1fb424c5eec5"
+        }
+      ]
+    },
+    {
+      "id": "kid",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Eustass Kid",
+      "source": "G6_Kid.rar",
+      "sha256": "f9d34613e1336ec79d996e032f27f6d610dd8b096d604673843e5dfa91a68383",
+      "parts": [
+        {
+          "file": "kid-001.part",
+          "size": 20971520,
+          "sha256": "5480050964fcb285c4ac448bf865bab86b39810d3de1af7b93a0f3ca565237a0"
+        },
+        {
+          "file": "kid-002.part",
+          "size": 8686769,
+          "sha256": "b49ffa6e38f174850c7606bb7a244eec1fae59728ce0806f70a1a110e779d280"
+        }
+      ]
+    },
+    {
+      "id": "lucci",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Rob Lucci",
+      "source": "G6_Lucci.rar",
+      "sha256": "1cf46756c7287ab3af653e8138fcb08fe1a46b58a8e879354453fa021b8a415f",
+      "parts": [
+        {
+          "file": "lucci-001.part",
+          "size": 20971520,
+          "sha256": "49b071724844dd02666ec29a0abdec376ac4f6593c783cb3f3484ec91742c301"
+        },
+        {
+          "file": "lucci-002.part",
+          "size": 4292836,
+          "sha256": "0f0de30f045712cc857f70e5ee55544bb1a0e813f9988eed2fcc55b85dd1380f"
+        }
+      ]
+    },
+    {
+      "id": "ace",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Portgas D. Ace",
+      "source": "G6_Ace.rar",
+      "sha256": "6c6d3a8e486a47155b19e1456cff5357fbb843748a0e106a3a624080d4f7ab5d",
+      "parts": [
+        {
+          "file": "ace-001.part",
+          "size": 20971520,
+          "sha256": "d4cfa3d65b95e3ec01cf9244735d0b6bf62cb747fe61c661a26a581316ee29f3"
+        },
+        {
+          "file": "ace-002.part",
+          "size": 13014129,
+          "sha256": "5dd3b91502c41edf53651115c304030d68042747d7b26820190230cee5ca130c"
+        }
+      ]
+    },
+    {
+      "id": "crocodile",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Crocodile",
+      "source": "G6_Crocodile.rar",
+      "sha256": "3008d8914fecd464ca6eb280036442c380f95427a52701ff23ce16d91a754cb1",
+      "parts": [
+        {
+          "file": "crocodile-001.part",
+          "size": 20971520,
+          "sha256": "cbae1a8f4cbd0926874f0b98433a97694c66378bd92ef44c0dcae22d68470760"
+        },
+        {
+          "file": "crocodile-002.part",
+          "size": 6774200,
+          "sha256": "0381bb6d8a62e5a1f2a176435c2d057d9aa9a2d5f415cb143158cb3dc3af3171"
+        }
+      ]
+    },
+    {
+      "id": "kuma",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Bartholomew Kuma",
+      "source": "CM-HCHTyrant 20130503.zip",
+      "sha256": "c7a3f6efa88f9e00fc8b86052800b0f9bdb82945d2869c635755a1ad53287680",
+      "parts": [
+        {
+          "file": "kuma-001.part",
+          "size": 8045980,
+          "sha256": "c7a3f6efa88f9e00fc8b86052800b0f9bdb82945d2869c635755a1ad53287680"
+        }
+      ]
+    },
+    {
+      "id": "katakuri",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Charlotte Katakuri",
+      "source": "Katakuri.zip",
+      "sha256": "fa69e99b27d87d866859c00888c4f2573902b2daa73f9f2e5157e7d4d20ac3a9",
+      "parts": [
+        {
+          "file": "katakuri-001.part",
+          "size": 20971520,
+          "sha256": "f84bd869651e33930ae1f6384f68f460431b23976aebcfd036cd415eb6a3ec87"
+        },
+        {
+          "file": "katakuri-002.part",
+          "size": 20971520,
+          "sha256": "8b729952ab71c6dcd139dfff5c7d1cde2001d9cf163ddd12c08bfb58118d0d0d"
+        },
+        {
+          "file": "katakuri-003.part",
+          "size": 4761889,
+          "sha256": "000a370954c03c30ed78293b1b9b8c37447c913d2f0a521052b1e45b2500a253"
+        }
+      ]
+    },
+    {
+      "id": "enel",
+      "universe": "One Piece",
+      "wave": "one-piece-01",
+      "label": "Enel",
+      "source": "Enel 2-22-2013.rar",
+      "sha256": "0f3b80a49f3479c88f32dc683c4c5eefb0125687579bffcc45bed4e29528bc58",
+      "parts": [
+        {
+          "file": "enel-001.part",
+          "size": 6965157,
+          "sha256": "0f3b80a49f3479c88f32dc683c4c5eefb0125687579bffcc45bed4e29528bc58"
+        }
+      ]
+    }
+  ]
+}
