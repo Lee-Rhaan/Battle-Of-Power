@@ -107,6 +107,9 @@ jobs:
           # Browser scripts are not part of the reusable native output.
           rm -f _bop-native/bop-assets.js _bop-native/bop-worker.js
       - name: Assemble fresh website and release metadata
+        id: asset_plan
+        env:
+          BOP_FORCE_ASSET_DEPLOY: ${{ inputs.force_rebuild }}
         run: |
           rm -rf _site
           mkdir -p _site/native
@@ -116,6 +119,7 @@ jobs:
           if [ -f README.md ]; then cp README.md _site/; fi
           cp bop-assets.js bop-worker.js _site/native/
           python3 tools/cloudflare-assets.py prepare _site _cloudflare-assets
+          echo "deploy=$(cat _cloudflare-assets/deploy-required)" >> "$GITHUB_OUTPUT"
           # Finalize and measure the actual lightweight deployment; temporarily
           # restore blobs for the existing local native/browser regression tests.
           python3 tools/cloudflare-assets.py prune _site
@@ -151,15 +155,18 @@ jobs:
           path: _bop-native
           key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
       - name: Set up Cloudflare deployment tooling
+        if: ${{ steps.asset_plan.outputs.deploy == 'true' }}
         uses: actions/setup-node@v6
         with:
           node-version: '24'
       - name: Install static asset deployment CLI
+        if: ${{ steps.asset_plan.outputs.deploy == 'true' }}
         working-directory: _cloudflare-assets
         run: |
           npm init -y >/dev/null
           npm install --no-save --package-lock=false wrangler@4
       - name: Deploy production Cloudflare static assets
+        if: ${{ steps.asset_plan.outputs.deploy == 'true' }}
         working-directory: _cloudflare-assets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
