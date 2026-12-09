@@ -1,0 +1,135 @@
+name: Cloudflare real roster pilot (no game deployment)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bop-cloudflare-roster-pilot
+  cancel-in-progress: false
+jobs:
+  roster-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      GAME_BASE: https://lee-rhaan.github.io/Battle-Of-Power
+      GAME_ORIGIN: https://lee-rhaan.github.io
+      PILOT_URL: https://battle-of-power-assets-roster-pilot.rhaanking.workers.dev
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Capture real Luffy and Naruto assets from published build
+        shell: bash
+        run: |
+          mkdir -p pilot
+          cd pilot
+          python3 - <<'PYCODE'
+          import hashlib, json, os, pathlib, re, urllib.request, concurrent.futures, time
+          root=pathlib.Path('public'); root.mkdir(exist_ok=True); (root/'assets').mkdir(exist_ok=True)
+          base=os.environ['GAME_BASE'].rstrip('/')+'/native/'
+          def fetch(url):
+              for attempt in range(4):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Battle-of-Power-roster-pilot','Cache-Control':'no-cache'}),timeout=60) as r:
+                          return r.read()
+                  except Exception:
+                      if attempt==3: raise
+                      time.sleep(2**attempt)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          manifest_bytes=fetch(base+'bop-manifest.json'); m=json.loads(manifest_bytes)
+          assert m['version']==2 and m.get('buildId'), 'Expected published version-2 asset manifest with build ID'
+          by_path={e['path']:e for e in m['entries']}; fighters={g['id']:g for g in m['groups'] if g['kind']=='fighter'}
+          selected=[fighters[k] for k in ('luffy','naruto')]; wanted={}; entries={}; groups=[]
+          def add(h,n):
+              assert re.fullmatch('[0-9a-f]{64}',h) and isinstance(n,int) and 0<=n<=128*1024**2
+              assert h not in wanted or wanted[h]==n, 'Conflicting blob lengths'
+              wanted[h]=n
+          for g in selected:
+              paths=list(dict.fromkeys(g['paths']+[r['path'] for p in g['paths'] for r in by_path[p].get('ranges',[])]))
+              for p in paths:
+                  e=by_path[p]; entries[p]=e
+                  if not e.get('ranges'):add(e['sha'],e['bytes'])
+              pack=m.get('scriptpacks',{}).get(g['id'])
+              if pack:add(pack['sha'],pack['bytes'])
+              groups.append({'id':g['id'],'name':g['name'],'paths':paths,'primary':g['primary'],'scriptpack':pack})
+          assert all(any(p.lower().endswith('.sff') for p in g['paths']) and any(p.lower().endswith('.snd') for p in g['paths']) for g in groups), 'Missing sprite/sound assets'
+          assert sum(wanted.values())<=300*1024**2, 'Pilot exceeds 300 MiB transfer safety budget'
+          def save(item):
+              h,n=item
+              b=fetch(base+'asset-blobs/'+h+'.bin') if n else b''
+              assert len(b)==n and sha(b)==h, 'Source blob mismatch '+h
+              parts=[]
+              for offset in range(0,n,16*1024**2):
+                  data=b[offset:offset+16*1024**2]; digest=sha(data); path=f'assets/{digest}.bin'
+                  # Unique temporary files avoid races when identical chunks occur.
+                  import tempfile
+                  with tempfile.NamedTemporaryFile(dir=root/'assets',delete=False) as f:
+                      f.write(data); tmp=f.name
+                  os.replace(tmp,root/path)
+                  parts.append({'path':path,'bytes':len(data),'sha256':digest})
+              return h,{'bytes':n,'parts':parts}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool: blobs=dict(pool.map(save,sorted(wanted.items())))
+          assert sha(fetch(base+'bop-manifest.json'))==sha(manifest_bytes),'Game deployment changed during capture; rerun after it finishes'
+          result={'schema':1,'run':os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT'],'sourceBuild':m['buildId'],'sourceRelease':m.get('release'),'groups':groups,'entries':entries,'blobs':blobs,'bytes':sum(wanted.values())}
+          (root/'manifest.json').write_text(json.dumps(result,separators=(',',':')))
+          (root/'_headers').write_text('/*\n  Access-Control-Allow-Origin: *\n  X-Content-Type-Options: nosniff\n/manifest.json\n  Cache-Control: no-store\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n')
+          (root/'index.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Battle of Power roster pilot</title><style>body{background:#111827;color:#eee;font:16px system-ui;padding:24px}h1{color:#eac57b}pre{white-space:pre-wrap}</style><h1>Battle of Power</h1><p>Isolated real character asset pilot. Not the game.</p><pre id="out">Loading manifest…</pre><script>fetch("manifest.json").then(r=>{if(!r.ok)throw Error(r.status);return r.json()}).then(m=>out.textContent=m.groups.map(g=>g.name).join(" + ")+"\\nSource build: "+m.sourceBuild+"\\nStored transfer: "+(m.bytes/1048576).toFixed(2)+" MiB\\nBlob count: "+Object.keys(m.blobs).length).catch(e=>out.textContent="FAIL: "+e.message)</script></html>')
+          pathlib.Path('wrangler.jsonc').write_text(json.dumps({'name':'battle-of-power-assets-roster-pilot','compatibility_date':'2026-12-09','workers_dev':True,'assets':{'directory':'./public','html_handling':'auto-trailing-slash','not_found_handling':'none'}}))
+          files=list(p for p in root.rglob('*') if p.is_file());assert len(files)<=20000 and max(p.stat().st_size for p in files)<=25*1024**2
+          print(f"Prepared {len(blobs)} original blobs, {len(files)} files, {result['bytes']/1048576:.2f} MiB")
+          PYCODE
+      - name: Install deployment and browser tools
+        working-directory: pilot
+        run: |
+          npm init -y >/dev/null
+          npm install --no-save --package-lock=false wrangler@4 playwright@1
+          npx playwright install --with-deps chromium
+      - name: Deploy isolated real roster static assets
+        working-directory: pilot
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          npx wrangler deploy --config wrangler.jsonc
+      - name: Verify all real fighter assets across origins in Chromium
+        working-directory: pilot
+        shell: bash
+        run: |
+          cat > verify.cjs <<'JSCODE'
+          const { chromium }=require('playwright');const fs=require('node:fs');const assert=require('node:assert/strict');const {setTimeout:delay}=require('node:timers/promises');
+          const m=JSON.parse(fs.readFileSync('public/manifest.json'));const base=process.env.PILOT_URL,origin=process.env.GAME_ORIGIN;
+          (async()=>{
+           let ready=false;for(let i=0;i<15;i++){try{const r=await fetch(base+'/manifest.json?run='+m.run,{signal:AbortSignal.timeout(15000)});if(r.ok&&(await r.json()).run===m.run){ready=true;break;}}catch{}await delay(5000);}assert(ready,'New pilot manifest not available');
+           const browser=await chromium.launch({headless:true});try{
+           const page=await browser.newPage({serviceWorkers:'block'});const probe=origin+'/__bop_roster_probe__';await page.route(probe,r=>r.fulfill({status:200,contentType:'text/html',body:'<!doctype html><title>Roster pilot</title>'}));await page.goto(probe);
+           const result=await page.evaluate(async({base,m})=>{
+           const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+           const r=await fetch(base+'/manifest.json?run='+m.run,{mode:'cors',cache:'no-store',credentials:'omit'});if(!r.ok)throw Error('Manifest '+r.status);const remote=await r.json();if(JSON.stringify(remote)!==JSON.stringify(m))throw Error('Manifest mismatch');
+           const checked=new Set();let bytes=0,requests=0,archives=0,decoded=0;
+           const get=async h=>{const b=m.blobs[h];if(!b)throw Error('Missing blob '+h);const all=new Uint8Array(b.bytes);let off=0;for(const p of b.parts){const r=await fetch(base+'/'+p.path,{mode:'cors',credentials:'omit'});if(!r.ok)throw Error('Part '+r.status);const a=new Uint8Array(await r.arrayBuffer());if(a.length!==p.bytes||await hash(a)!==p.sha256)throw Error('Part integrity '+p.path);all.set(a,off);off+=a.length;requests++;}if(off!==b.bytes||await hash(all)!==h)throw Error('Blob integrity '+h);if(!checked.has(h)){checked.add(h);bytes+=off;}return all;};
+           const table=Array.from({length:256},(_,i)=>{let c=i;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;});
+           const decode=async e=>{const b=await get(e.sha);let raw;if(e.method===0)raw=b;else if(e.method===8)raw=new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());else throw Error('Unsupported compression');let c=0xffffffff;for(const x of raw)c=table[(c^x)&255]^(c>>>8);if(raw.length!==e.raw||((c^0xffffffff)>>>0)!==e.crc)throw Error('Decoded CRC '+e.path);decoded++;return raw;};
+           const covered=new Set();for(const e of Object.values(m.entries)){if(!e.ranges)continue;const all=new Uint8Array(e.raw);let off=0;for(const p of e.ranges){const part=m.entries[p.path];if(!part||p.offset!==off||p.sha!==part.sha)throw Error('Range index '+e.path);const b=await decode(part);all.set(b,off);off+=b.length;covered.add(p.path);}if(off!==e.raw||await hash(all)!==e.rawSha)throw Error('Archive integrity '+e.path);archives++;}
+           for(const e of Object.values(m.entries)){if(!e.ranges&&!covered.has(e.path))await decode(e);}
+           for(const h of Object.keys(m.blobs))if(!checked.has(h))await get(h);
+           if(bytes!==m.bytes||checked.size!==Object.keys(m.blobs).length)throw Error('Incomplete verification');return {origin:location.origin,bytes,blobs:checked.size,requests,archives,decoded};
+           },{base,m});assert.equal(result.origin,origin);assert.equal(result.bytes,m.bytes);fs.writeFileSync('result.json',JSON.stringify(result));console.log('PASS',result);
+           }finally{await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JSCODE
+          node verify.cjs
+      - name: Publish test result
+        if: success()
+        working-directory: pilot
+        run: |
+          python3 - <<'PYCODE'
+          import json,os
+          m=json.load(open('public/manifest.json')); r=json.load(open('result.json'))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('## Real character hosting pilot — PASS\n')
+              f.write(f"- Source: {m['sourceRelease']} / {m['sourceBuild']}\n- Fighters: Luffy and Naruto\n- Verified transfer: {r['bytes']/1048576:.2f} MiB\n- Verified blobs: {r['blobs']}\n- Decoded entries: {r['decoded']}\n- Reconstructed native archives: {r['archives']}\n- HTTP asset requests: {r['requests']}\n")
+              f.write('- Actual cross-origin Chromium verification passed. No live game deployment.\n')
+              f.write(f"- [Open isolated roster pilot]({os.environ['PILOT_URL']})\n")
+          PYCODE
