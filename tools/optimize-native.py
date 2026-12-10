@@ -1548,13 +1548,18 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
     """
     import time
     launch_args=dict(args)
-    launch_args['args']=list(args.get('args',[]))+['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage']
+    launch_args['args']=list(args.get('args',[]))+['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']
     browser=playwright.chromium.launch(**launch_args)
     context=browser.new_context(viewport={'width':900,'height':580},has_touch=True,device_scale_factor=1)
     page=context.new_page();page.set_default_timeout(180000)
     messages=[]
     page.on('pageerror',lambda e: messages.append('pageerror: '+str(e)))
-    page.on('console',lambda m: messages.append(m.type+': '+m.text) if m.type in ('error','warning') else None)
+    def navigation_console(message):
+        if message.text.startswith('BOPCI MATCH PROGRESS '):
+            print(message.text,flush=True)
+        elif message.type in ('error','warning'):
+            messages.append(message.type+': '+message.text)
+    page.on('console',navigation_console)
     try:
         page.goto(f'http://127.0.0.1:{port}/native/index.html',wait_until='domcontentloaded',timeout=180000)
         # Some upstream builds present a start overlay before boot; do not use synthetic native events.
@@ -5674,6 +5679,37 @@ def bopben_balance(d,files,refs):
                     capped=[min(x,24 if i==0 else 30) for i,x in enumerate(values)]
                     if values!=capped:
                         b=_bop25_set(b,field,','.join(map(str,capped)));mark('hitStopCaps')
+        if t in ('pause','superpause'):
+            # A negative-state controller has no per-move reset; these two legacy
+            # aura pauses are periodic global freezes. Keep their visual/form
+            # controllers, not the global freeze side effect.
+            if n in (-1,-2,-3):
+                if t=='pause' and ((master and n==-2 and re.search(r'(?i)fvar\(4\)\s*=\s*1',txt)) or (not master and n==-3 and re.search(r'(?i)var\(2\)\s*=\s*22',txt))):
+                    mark('periodicGlobalPauseRemoved')
+                    return _bop25_set(b,'type','Null')
+                raise ValueError(key+': unexpected global pause controller in negative state '+str(n))
+            # MoveHit=1 and time ranges can stay true while the engine is paused.
+            # A controller fires once per state entry, instead of reasserting
+            # a global pause and preventing animation/time from advancing.
+            if _bop25_field(b,'persistent')!='0':
+                b=_bop25_set(b,'persistent','0');mark('oneShotPause')
+            if n>=200:
+                b=_bop25_gate(b,'RoundState = 2');mark('activeRoundPause')
+            old=_bop25_field(b,'time');move=_bop25_field(b,'movetime')
+            if old.isdigit() and move.isdigit():
+                limit=min(int(old),5 if t=='pause' else 45)
+                if int(old)>limit and t=='pause':
+                    b=_bop25_set(b,'time',str(limit));mark('normalPauseCap')
+                if int(move)>limit:
+                    b=_bop25_set(b,'movetime',str(limit));mark('pauseMoveTimeCap')
+        if master and n==10001 and t=='changestate' and v=='0' and re.search(r'(?i)numhelper\(9050\)\s*=\s*0',txt):
+            # Omnitrix helper can exist with no valid AI selection (var(1)=0).
+            # Return through the original idle exit if selection never resolves.
+            assert not any(g=='trigger2' for g,_ in tr)
+            b=b.rstrip()+'\ntrigger2 = AILevel > 0 && Time >= 180\n\n';mark('omnitrixSelectionTimeout')
+        if master and n==22200 and t=='changestate' and v=='22201':
+            b,count=re.subn(r'(?im)^([ \t]*trigger1[ \t]*=[ \t]*)time[ \t]*=[ \t]*220(?=\s*(?:;|$))',r'\1Time >= 220',b)
+            if count:mark('multiHitExitBounded')
         if t=='superpause':
             # Keep the owner's scripted cinematic running, but shorten excessive global freezes.
             old=_bop25_field(b,'time');move=_bop25_field(b,'movetime')
@@ -5959,29 +5995,27 @@ def bopci_match_plan(ids):
 
 
 def bopci_wait_match(page,label):
-    # Real native completion remains mandatory. No synthetic callbacks, manual
-    # exits, reduced timer, or skipped match. Poll with a wall-clock timer rather
-    # than requestAnimationFrame so a background browser is less fragile.
-    predicate="""()=>{const t=window.__bopNavSmoke;if(!t)return false;
-      if(t.calls.some(x=>x[0]==='homeBattleEnd'||x[0]==='homeRejected'))return true;
-      const last=t.events.findLast(x=>x[0]==='heartbeat');
-      if(!last)return false;
-      const token=JSON.stringify(last),now=performance.now();
-      const w=t.matchWatch||(t.matchWatch={token,at:now});
+    # Emit real progress during the wait, not only after it. No synthetic match
+    # end or manual exit is considered a qualification pass.
+    predicate="""label=>{const t=window.__bopNavSmoke;if(!t)return false;
+      const e=t.events,last=e.findLast(x=>x[0]==='heartbeat');
+      const end=t.calls.find(x=>x[0]==='homeBattleEnd')||null;
+      const rejected=t.calls.find(x=>x[0]==='homeRejected')||null;
+      const now=performance.now(),token=JSON.stringify(last||null);
+      const w=t.matchWatch||(t.matchWatch={token,at:now,logged:-Infinity,start:now});
       if(w.token!==token){w.token=token;w.at=now;}
-      return now-w.at>45000;
+      const snapshot=()=>{const sides={};for(const kind of ['flightLife','flightState','flightPower','flightHelpers','flightOwn','flightPause'])for(const side of [0,1,2]){const row=e.findLast(x=>x[0]===kind&&x[2]===side);if(row)(sides[side]??={})[kind]=row[3];}
+        return {label,elapsedMs:Math.round(now-w.start),heartbeatAgeMs:Math.round(now-w.at),heartbeat:last||null,end,rejected,sides,recovery:e.findLast(x=>x[0]==='expansionRecovery')||null,recent:e.slice(-20)};};
+      if(now-w.logged>=15000||end||rejected||now-w.at>45000){w.logged=now;console.log('BOPCI MATCH PROGRESS '+JSON.stringify(snapshot()));}
+      if(end||rejected||now-w.at>45000)return snapshot();return false;
     }"""
     try:
-        page.wait_for_function(predicate,polling=1000,timeout=300000)
-        summary=page.evaluate("""()=>{const t=window.__bopNavSmoke,e=t.events;
-         return {end:t.calls.find(x=>x[0]==='homeBattleEnd')||null,
-           rejected:t.calls.find(x=>x[0]==='homeRejected')||null,
-           heartbeat:e.findLast(x=>x[0]==='heartbeat')||null,
-           recent:e.filter(x=>['flightLife','flightState','flightPower','flightHelpers','flightOwn','flightPause','expansionRecovery'].includes(x[0])).slice(-28)};}""")
-        if not summary['end'] or summary['rejected']:
+        summary=page.wait_for_function(predicate,arg=label,polling=1000,timeout=300000).json_value()
+        if not summary['end'] or summary['rejected'] or summary['end'][1] not in ('completed','draw'):
             raise RuntimeError('Native match stalled or rejected: '+json.dumps(summary))
     except Exception as exc:
-        print('UNIVERSAL MATCH FAILED:',label, type(exc).__name__,str(exc),flush=True)
+        print('UNIVERSAL MATCH FAILED:',label,type(exc).__name__,str(exc),flush=True)
+        print('Inspect preceding BOPCI MATCH PROGRESS lines for heartbeat, states, HP and helper counts.',flush=True)
         raise RuntimeError('Native qualification failed: '+label) from exc
 
 
@@ -6000,8 +6034,12 @@ def bopbuild_navigation(args,port,expansion_ids,universal_ids):
         # Keep heavyweight matches in fresh browser processes, sequentially.
         # All original navigation/expansion and full-match gates remain required.
         print('Heavy fighter qualification: isolated serial browser sessions',flush=True)
+        plan=bopci_match_plan(universal_ids)
+        priority=[match for match in plan if match[0]=='ben_master_control' and match[1] is None]
+        for match in priority:run('universal',[match])
         run('base')
-        for match in bopci_match_plan(universal_ids):run('universal',[match])
+        for match in plan:
+            if match not in priority:run('universal',[match])
         return
     if not universal_ids or (os.cpu_count() or 1)<4 or os.environ.get('BOP_SMOKE_SERIAL')=='1':
         run('all');return
