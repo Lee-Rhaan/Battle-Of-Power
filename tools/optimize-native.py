@@ -4076,7 +4076,7 @@ def bop43_apply(upstream):
         if key=='shanks':
             ai=next(p for p in files if p.name.lower()=='ia.cns')
             raw=ai.read_bytes().decode('latin1')
-            anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2\][^\r\n]*\r?\n',raw)
+            anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
             if not anchor:raise ValueError('Shanks: no native -2 state')
             # Existing human Haki inputs: 1200 = sword, 1210 = kick.
             # Do not bypass Haki flag or interrupt active moves.
@@ -4188,7 +4188,7 @@ def bop44_apply(upstream,report):
             parts.append(raw[pos:]);new=''.join(parts)
             if new!=raw:p.write_bytes(new.encode('latin1'))
         if insertion is None:raise ValueError('BOP44 no recovery insertion for '+key)
-        raw=insertion.read_bytes().decode('latin1');anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2\][^\r\n]*\r?\n',raw)
+        raw=insertion.read_bytes().decode('latin1');anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
         extra=BOP44_RECOVERY
         if key=='shanks':
             # Clear only the Haki marker after a genuine exit; base attacks can resume immediately.
@@ -4408,7 +4408,7 @@ def apply_bop28(upstream):
                 return b
             _bop25_modify(p,adjust)
         # Insert after the statedef, before offensive AI; no threat -> only then charge/transform.
-        raw=insertion.read_bytes().decode('latin1');m=re.search(r'(?im)^[ \t]*\[statedef\s+-2\][^\r\n]*\r?\n',raw)
+        raw=insertion.read_bytes().decode('latin1');m=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
         if not m:raise ValueError('Missing -2 for '+key)
         if 'BOP28 ' in raw:raise ValueError('BOP28 already applied '+key)
         # Character-specific charge bugs were repaired above; academy system can also exit
@@ -5159,7 +5159,7 @@ def bop50_sprite_sizes(data):
                 if hdr[0]!=10: raise ValueError('Unsupported SFF1 image')
                 x1,y1,x2,y2=struct.unpack_from('<4H',hdr,4);dim=(x2-x1+1,y2-y1+1)
             else:dim=ordered[link] if link<len(ordered) else None
-            ordered.append(dim);sizes[(g,n)]=dim
+            ordered.append(dim);sizes.setdefault((g,n),dim) # first sprite ID wins; do not measure later duplicate payloads
             if i+1<count and nxt<=off:raise ValueError('SFF1 chain')
             off=nxt
     elif data[15]==2:
@@ -5168,7 +5168,7 @@ def bop50_sprite_sizes(data):
         for i in range(count):
             g,n,w,h,x,y,link,fmt,depth,offset,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,off+i*28)
             dim=(w,h) if size and w and h else (ordered[link] if link<len(ordered) else None)
-            ordered.append(dim);sizes[(g,n)]=dim
+            ordered.append(dim);sizes.setdefault((g,n),dim) # first sprite ID wins; do not measure later duplicate payloads
     else:raise ValueError('Unsupported SFF version')
     return sizes
 
@@ -5357,7 +5357,7 @@ def bop50_normalize(d,files,ratio=1.):
     if insertion is None:
         # CMD is always loaded. A new negative state does not invent positive states.
         insertion=bop27_path(d,bop27_def(d)['cmd']);raw=insertion.read_bytes().decode('latin1');insertion.write_bytes((raw+'\n[Statedef -2]\n').encode('latin1'));r['createdMinus2']=True
-    raw=insertion.read_bytes().decode('latin1');anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2\][^\r\n]*\r?\n',raw)
+    raw=insertion.read_bytes().decode('latin1');anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
     if not anchor:raise ValueError(d.name+': no recovery insertion')
     insertion.write_bytes((raw[:anchor.end()]+BOP44_RECOVERY+raw[anchor.end():]).encode('latin1'))
     r['warnings']=sorted(set(r['warnings']));return r
