@@ -2,10 +2,16 @@ name: Battle of Power - Cached native build and Cloudflare deploy
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
   workflow_dispatch:
     inputs:
       force_rebuild:
         description: 'Ignore native and asset caches for this run'
+        type: boolean
+        default: false
+      serial_smoke:
+        description: 'Run all required browser tests sequentially (low-memory fallback)'
         type: boolean
         default: false
 permissions:
@@ -44,12 +50,14 @@ jobs:
           # native inputs without re-reading gigabytes of checked-out assets.
           # Only known browser-only inputs may be excluded. No old native cache
           # may be used if a native input, upstream revision or toolchain changes.
-          native_inputs=$(git ls-tree HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js)$/')
+          native_inputs=$(git ls-tree HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/')
           upstream=$(git -C _fiiight rev-parse HEAD)
           codec=$(python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("bop", "tools/optimize-native.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.range_cache_identity())')
           native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
           echo "native=$native" >> "$GITHUB_OUTPUT"
           echo "codec=$codec" >> "$GITHUB_OUTPUT"
+          media=$({ python3 --version; python3 -c 'import PIL,zlib,platform; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION,platform.machine())'; ffmpeg -version; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
+          echo "media=$media" >> "$GITHUB_OUTPUT"
           echo "Upstream: $upstream"
           echo "Native cache identity: $native"
       - name: Restore exact native build
@@ -70,12 +78,46 @@ jobs:
           key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-${{ steps.keys.outputs.native }}
           restore-keys: |
             bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-
+      - name: Restore reusable media conversion cache
+        id: media_cache
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .bop-media-cache
+          key: bop-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.media }}-${{ steps.keys.outputs.native }}
+          restore-keys: |
+            bop-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.media }}-
+      - name: Check canonical Doflamingo archive parts
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          packs = Path('mugen-packs')
+          manifest = packs / 'one-piece-expansion.json'
+          if manifest.is_file():
+              rows = [r for r in json.loads(manifest.read_text())['fighters'] if r['id'] == 'doflamingo']
+              for row in rows:
+                  for part in row['parts']:
+                      f = packs / part['file']
+                      if f.parent != packs or not f.is_file() or f.is_symlink():
+                          raise SystemExit(f'Missing canonical Doflamingo part: {f}. Root copies are not required.')
+                      if f.stat().st_size != part['size'] or hashlib.sha256(f.read_bytes()).hexdigest() != part['sha256']:
+                          raise SystemExit(f'Doflamingo archive part mismatch: {f}. Restore the original mugen-packs part.')
+                  print('Doflamingo canonical parts verified in mugen-packs; root duplicates ignored.')
+          PY
       - name: Prepare roster (local archives only)
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: python3 tools/prepare-native.py _fiiight mugen-packs
-      - name: Optimize all character assets and patch native loaders
+      - name: Optimize character assets and patch native loaders
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
-        run: python3 tools/optimize-native.py prepare _fiiight
+        env:
+          BOP_MEDIA_CACHE: .bop-media-cache
+          BOP_MEDIA_TOOLCHAIN: ${{ steps.keys.outputs.media }}
+        run: |
+          if [ "${{ inputs.force_rebuild }}" = 'true' ]; then unset BOP_MEDIA_CACHE; fi
+          python3 tools/optimize-native.py prepare _fiiight
       - name: Verify native Go patches
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: |
@@ -134,6 +176,57 @@ jobs:
           node --check _site/native/main.js
           node --check _site/sw.js
           python3 tools/optimize-native.py verify _site
+      - name: Set up real Chromium regression environment
+        id: chromium
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright
+          # Full Chromium in its modern headless mode for service-worker lifecycle tests.
+          python3 -m playwright install --with-deps --no-shell chromium
+          # The native cache stores native outputs only. The qualification cache
+          # also binds the exact browser scripts and runner/browser environment.
+          for f in _bop-native/bop-manifest.json _bop-native/roster-status.json bop-assets.js bop-worker.js; do test -s "$f"; done
+          qualification=$({
+            printf '%s\n' '${{ steps.keys.outputs.native }}' "${ImageOS:-}" "${ImageVersion:-}"
+            sha256sum _bop-native/bop-manifest.json _bop-native/roster-status.json bop-assets.js bop-worker.js
+            python3 -m playwright --version
+            python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()'
+          } | sha256sum | cut -d ' ' -f1)
+          echo "qualification=$qualification" >> "$GITHUB_OUTPUT"
+      - name: Restore exact prior fighter qualification
+        id: qualification_cache
+        if: ${{ steps.native_cache.outputs.cache-hit == 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .bop-qualification
+          key: bop-fighter-qualification-v1-${{ steps.chromium.outputs.qualification }}
+      - name: Test actual packaged assets in Chromium before deploy
+        env:
+          BOP_QUALIFICATION_ID: ${{ steps.chromium.outputs.qualification }}
+          BOP_SMOKE_SERIAL: ${{ inputs.serial_smoke && '1' || '0' }}
+        run: |
+          unset BOP_REUSE_FIGHT_QUALIFICATION
+          if [ '${{ steps.native_cache.outputs.cache-hit }}' = 'true' ] && [ '${{ steps.qualification_cache.outputs.cache-hit }}' = 'true' ] && [ "${{ inputs.force_rebuild }}" != 'true' ] && [ "$BOP_SMOKE_SERIAL" != '1' ] && [ -f .bop-qualification/pass ] && [ "$(cat .bop-qualification/pass)" = "$BOP_QUALIFICATION_ID" ]; then
+            export BOP_REUSE_FIGHT_QUALIFICATION=1
+          fi
+          python3 tools/optimize-native.py smoke _site
+          mkdir -p .bop-qualification
+          printf '%s\n' "$BOP_QUALIFICATION_ID" > .bop-qualification/pass
+      - name: Save successful fighter qualification
+        if: ${{ steps.qualification_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .bop-qualification
+          key: bop-fighter-qualification-v1-${{ steps.chromium.outputs.qualification }}
+      - name: Save reusable media conversion cache
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.media_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .bop-media-cache
+          key: bop-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.media }}-${{ steps.keys.outputs.native }}
       - name: Save reusable asset compression cache
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.range_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
         uses: actions/cache/save@v4
@@ -141,12 +234,6 @@ jobs:
         with:
           path: .bop-range-cache
           key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-${{ steps.keys.outputs.native }}
-      - name: Test actual packaged assets in Chromium before deploy
-        run: |
-          python3 -m pip install playwright
-          # Full Chromium in its modern headless mode for service-worker lifecycle tests.
-          python3 -m playwright install --with-deps --no-shell chromium
-          python3 tools/optimize-native.py smoke _site
       - name: Save validated reusable native build
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
         uses: actions/cache/save@v4
@@ -189,7 +276,7 @@ jobs:
               echo '- Native cache: MISS — rebuilt native engine and roster.'
             fi
             echo '- Range cache match: ${{ steps.range_cache.outputs.cache-matched-key }}'
-            echo '- Browser scripts, release identity, asset validation and Chromium smoke tests: refreshed.'
+            echo '- Browser scripts, release identity, asset validation and required Chromium smoke tests: refreshed.'
             echo "- Published size: $(du -sh _site | cut -f1)"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/configure-pages@v5
