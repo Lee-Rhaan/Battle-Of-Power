@@ -1542,7 +1542,7 @@ def browser_smoke(site):
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
 
 
-def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal_ids=(), group='all'):
+def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal_ids=(), group='all', match_plan=None):
     """Real WASM gate: browser clicks, actual native render/start and actual native exit.
     Never synthesize a native readiness event. Local HTTP uses the restored, verified assets.
     """
@@ -1567,7 +1567,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                     candidate.click(timeout=3000);break
             page.wait_for_timeout(500)
         # Record native callbacks in addition to the UI's normal behaviour.
-        page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap','flightState','flightOwn','expansionRecovery','flightLife','flightPower','flightPause','attackTicks','special','super','form','counter','mobility','charge','eligibleRoute','persistentForm','damageWindow'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>16000)l.shift();}return ev(k,n,s,v);};}""")
+        page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap','flightState','flightOwn','expansionRecovery','flightLife','flightPower','flightPause','flightHelpers','attackTicks','special','super','form','counter','mobility','charge','eligibleRoute','persistentForm','damageWindow'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>16000)l.shift();}return ev(k,n,s,v);};}""")
         def btn(name): return page.get_by_role('button',name=name,exact=True)
         def pick_two():
             cards=page.locator('#bop-cup-ui .home-pick')
@@ -1579,7 +1579,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             else:
                 assert cards.count()>=2,'Real roster has fewer than two fighters'
                 cards.nth(0).click();cards.nth(1).click()
-        def reset_trace(): page.evaluate('()=>{window.__bopNavSmoke.calls=[];window.__bopNavSmoke.events=[];}')
+        def reset_trace(): page.evaluate('()=>{window.__bopNavSmoke.calls=[];window.__bopNavSmoke.events=[];delete window.__bopNavSmoke.matchWatch;}')
         def wait_native(mode,expected_ai,wins=None,seconds=None,stage_id=None):
             page.wait_for_function("""()=>window.__bopNavSmoke.calls.some(x=>x[0]==='nativeMatchReady'||x[0]==='homeRejected')""",timeout=180000)
             trace=page.evaluate('window.__bopNavSmoke')
@@ -1650,13 +1650,14 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
         # Universal qualification: run each imported fighter against a known baseline
         # with an actual bounded match, not an artificial native-ready signal.
         qualifications={}
-        planned=[(k,None) for k in universal_ids]+([('ben_master_control','ben_ultimate_alien')] if {'ben_master_control','ben_ultimate_alien'}<=set(universal_ids) else [])
+        planned=bopci_match_plan(universal_ids) if match_plan is None else match_plan
         for key,requested_opponent in (planned if group in ('all','universal') else []):
             rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
             if not rows:raise RuntimeError('Universal qualification: missing native roster')
             bykey={f[3]:f[0] for row in rows.splitlines() if len(f:=row.split('\t'))>=4}
             assert key in bykey,'Universal qualification: missing '+key
             opponent=requested_opponent or next(k for k in ('zoro','pain','mihawk','luffy') if k in bykey and k!=key)
+            print('UNIVERSAL MATCH START:',key,'vs',opponent,flush=True)
             reset_trace();btn('Spectate').click()
             for fighter in (key,opponent):page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[fighter]+'"]').click()
             btn('More options').click()
@@ -1664,7 +1665,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                 page.locator('.bop-option-trigger[aria-label="'+field+'"]').click();page.locator('#bop-dialog').get_by_role('button',name=value,exact=True).click()
             btn('Apply options').click();btn('Watch battle').click();wait_native('watch',[True,True],1,60)
             # Real native match-end callback is mandatory; no manual exit passes.
-            page.wait_for_function("()=>window.__bopNavSmoke.calls.some(x=>x[0]==='homeBattleEnd')",timeout=300000)
+            bopci_wait_match(page,key+' vs '+opponent)
             trace=page.evaluate('window.__bopNavSmoke');events=trace['events'];result=next(x[1] for x in trace['calls'] if x[0]=='homeBattleEnd')
             assert result in ('completed','draw'),(key,result)
             qualification_key=key+' vs '+opponent if requested_opponent else key
@@ -1705,7 +1706,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             page.get_by_role('button',name='Retry same match',exact=True).wait_for(state='visible',timeout=30000)
             print('REAL WASM navigation passed: Cup interruption and recovery',flush=True)
     except Exception:
-        try:print('Native navigation trace:',page.evaluate('window.__bopNavSmoke||null'),flush=True)
+        try:print('Native navigation trace (tail):',page.evaluate('()=>{const t=window.__bopNavSmoke;return t?{calls:t.calls.slice(-20),events:t.events.slice(-120)}:null}'),flush=True)
         except Exception:pass
         print('Native navigation browser messages:',messages[-30:],flush=True)
         raise
@@ -5572,6 +5573,21 @@ BOP_BEN_ULT={1700,2700,3700,4700,12700,16700,34700}
 BOP_BEN_MASTER_ULT={1001,2001,9800,13001}
 BOP_BEN_FORMS={'ben_master_control':{10001,9111,1001,2001,9800,13001},'ben_ultimate_alien':{300,985,1700,2700,3700,4700,12700,16700,34700}}
 BOP_BEN_COSTS={'ben_master_control':{10001:200,9111:3000,1001:1000,2001:1000,9800:1500,13001:1000},'ben_ultimate_alien':{300:0,985:3000,**{n:1000 for n in BOP_BEN_ULT}}}
+def bopben_round_flags(body):
+    # A continuously asserted global timerfreeze can prevent a timed match from
+    # ever finishing, even if the renderer and combat remain active. Preserve
+    # all other flags, moving them into consecutive slots for legacy CNS syntax.
+    fields=('flag','flag2','flag3')
+    flags=[_bop25_field(body,k) for k in fields]
+    if not any(v.lower()=='timerfreeze' for v in flags):return body,False
+    kept=[v for v in flags if v and v.lower()!='timerfreeze']
+    if not kept:
+        return _bop25_set(body,'type','Null'),True
+    body=re.sub(r'(?im)^[ \t]*flag(?:2|3)?[ \t]*=[^\r\n]*(?:\r?\n|$)','',body)
+    for k,v in zip(fields,kept):body=_bop25_set(body,k,v)
+    return body,True
+
+
 def bopben_balance(d,files,refs):
     key=d.name
     if key not in BOP_BEN_KEYS:return {}
@@ -5609,6 +5625,16 @@ def bopben_balance(d,files,refs):
         if k!='state':return b
         t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
         tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
+        if t=='assertspecial':
+            b,removed=bopben_round_flags(b)
+            if removed:mark('timerFreezeRemoved')
+            if any(_bop25_field(b,f).lower()=='roundnotover' for f in ('flag','flag2','flag3')):
+                # Retain short original intro/outro presentation, never indefinite.
+                b=_bop25_gate(b,'Time < 300');mark('roundEndBounded')
+        if master and n==191 and t=='changestate' and v=='0' and re.search(r'(?i)animtime\s*=\s*0',txt):
+            # Broken/looping intro animation must still return to standing.
+            used={name.lower() for name,_ in tr};idx=next(i for i in range(1,100) if 'trigger'+str(i) not in used)
+            b=b.rstrip()+f'\ntrigger{idx} = Time >= 300\n\n';mark('introExitBounded')
         if t in ('hitdef','projectile'):
             damage=_bop25_field(b,'damage')
             m=re.fullmatch(r'(-?\d+)\s*(?:,\s*(-?\d+))?',damage)
@@ -5928,16 +5954,55 @@ def bopbuild_prune():
         except OSError:pass
     print('Build-only media cache size:',total,flush=True)
 
+def bopci_match_plan(ids):
+    return [(k,None) for k in ids]+([('ben_master_control','ben_ultimate_alien')] if {'ben_master_control','ben_ultimate_alien'}<=set(ids) else [])
+
+
+def bopci_wait_match(page,label):
+    # Real native completion remains mandatory. No synthetic callbacks, manual
+    # exits, reduced timer, or skipped match. Poll with a wall-clock timer rather
+    # than requestAnimationFrame so a background browser is less fragile.
+    predicate="""()=>{const t=window.__bopNavSmoke;if(!t)return false;
+      if(t.calls.some(x=>x[0]==='homeBattleEnd'||x[0]==='homeRejected'))return true;
+      const last=t.events.findLast(x=>x[0]==='heartbeat');
+      if(!last)return false;
+      const token=JSON.stringify(last),now=performance.now();
+      const w=t.matchWatch||(t.matchWatch={token,at:now});
+      if(w.token!==token){w.token=token;w.at=now;}
+      return now-w.at>45000;
+    }"""
+    try:
+        page.wait_for_function(predicate,polling=1000,timeout=300000)
+        summary=page.evaluate("""()=>{const t=window.__bopNavSmoke,e=t.events;
+         return {end:t.calls.find(x=>x[0]==='homeBattleEnd')||null,
+           rejected:t.calls.find(x=>x[0]==='homeRejected')||null,
+           heartbeat:e.findLast(x=>x[0]==='heartbeat')||null,
+           recent:e.filter(x=>['flightLife','flightState','flightPower','flightHelpers','flightOwn','flightPause','expansionRecovery'].includes(x[0])).slice(-28)};}""")
+        if not summary['end'] or summary['rejected']:
+            raise RuntimeError('Native match stalled or rejected: '+json.dumps(summary))
+    except Exception as exc:
+        print('UNIVERSAL MATCH FAILED:',label, type(exc).__name__,str(exc),flush=True)
+        raise RuntimeError('Native qualification failed: '+label) from exc
+
+
 def bopbuild_navigation(args,port,expansion_ids,universal_ids):
     # Independent browser processes/contexts share only the read-only HTTP fixture.
     # Each group must pass. Serial fallback is available for small runners.
     from playwright.sync_api import sync_playwright
-    def run(group):
+    def run(group,plan=None):
         with sync_playwright() as worker:
-            browser_navigation_smoke(worker,args,port,expansion_ids,universal_ids,group)
+            browser_navigation_smoke(worker,args,port,expansion_ids,universal_ids,group,plan)
     if os.environ.get('BOP_REUSE_FIGHT_QUALIFICATION')=='1':
         print('Exact prior fighter qualification reused; fresh navigation and browser checks still required.',flush=True)
         run('navigation');return
+    if BOP_BEN_KEYS.intersection(universal_ids):
+        # Large legacy Ben archives and software WebGL can contend for RAM/CPU.
+        # Keep heavyweight matches in fresh browser processes, sequentially.
+        # All original navigation/expansion and full-match gates remain required.
+        print('Heavy fighter qualification: isolated serial browser sessions',flush=True)
+        run('base')
+        for match in bopci_match_plan(universal_ids):run('universal',[match])
+        return
     if not universal_ids or (os.cpu_count() or 1)<4 or os.environ.get('BOP_SMOKE_SERIAL')=='1':
         run('all');return
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
