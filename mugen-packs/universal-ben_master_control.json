@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "fighters": [
+    {
+      "id": "ben_master_control",
+      "universe": "Ben 10",
+      "label": "Ben Tennyson - Master Control",
+      "wave": "universal",
+      "targetHeight": null,
+      "sha256": "b1e5cc0f7cfc8bea3c22b003d15d810d8d71d08f180d466ebc715247373b62b7",
+      "parts": [
+        {
+          "file": "ben_master_control-001.part",
+          "size": 20971520,
+          "sha256": "2af9fa8f4cff9e7df2c9f5a17b07d4e5d4cb1ef03318da60e3310b4d2dfe8808"
+        },
+        {
+          "file": "ben_master_control-002.part",
+          "size": 20971520,
+          "sha256": "cf4c156277812431994c184da04c42759a74d24db0c63549a26c37b6f807273a"
+        },
+        {
+          "file": "ben_master_control-003.part",
+          "size": 20971520,
+          "sha256": "4350beec36712965fe0638ece27cbcdca3bb9d2e27cb605f0a40baf80a494317"
+        },
+        {
+          "file": "ben_master_control-004.part",
+          "size": 20971520,
+          "sha256": "b70a75a76e79b81b44454b616625a0470afa103284f5cba11fb3048d5af7856e"
+        },
+        {
+          "file": "ben_master_control-005.part",
+          "size": 14850315,
+          "sha256": "544da827f552336f51840862ca3dbe24db7750aab039bca740a4ba97041663cd"
+        }
+      ]
+    }
+  ]
+}
