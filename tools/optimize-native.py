@@ -1631,7 +1631,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             assert sum(x[0]=='homeBattleStart' for x in trace)==1,trace
             assert sum(x[0]=='nativeMatchReady' for x in trace)==1,trace
         modes=[('Training','Start training',[False,None],False),('Spectate','Watch battle',[True,True],False),('Spectate','Watch battle',[True,True],True),('Fight','Start fight',[False,True],False)]
-        for mode,launch,ai,custom in (modes[:1] if group=='universal' else modes):
+        for mode,launch,ai,custom in (modes[:1] if group in ('universal','expansion','extended') else modes):
             print('REAL WASM navigation testing:',mode,'custom' if custom else 'default',flush=True)
             reset_trace();btn(mode).click();pick_two();stage_id=None
             if custom:
@@ -1646,7 +1646,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             print('REAL WASM navigation passed:',mode,'custom' if custom else 'default',flush=True)
         # Each expansion fighter must load in a real CPU battle before publishing.
         # Read the actual native home roster; use stable IDs rather than display-name guesses.
-        for offset in range(0,len(expansion_ids) if group not in ('universal','navigation') else 0,2):
+        for offset in range(0,len(expansion_ids) if group in ('all','base','expansion') else 0,2):
             rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
             if not rows:raise RuntimeError('Expansion smoke: native roster callback missing')
             bykey={fields[3]:fields[0] for row in rows.splitlines() if len(fields:=row.split('\t'))>=4}
@@ -1692,7 +1692,11 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
         if qualifications:print('UNIVERSAL QUALIFICATION SUMMARY:',json.dumps(qualifications),flush=True)
         # Run the reported Shanks/Fujitora matchup for a longer interval.
         # Existing smoke still checks all 29 navigation paths; this is a targeted native combat regression.
-        if group in ('all','base') and {'shanks','fujitora'} <= set(expansion_ids):
+        if group in ('all','base','extended') and {'shanks','fujitora'} <= set(expansion_ids):
+            rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
+            if not rows:raise RuntimeError('Extended smoke: native roster callback missing')
+            bykey={fields[3]:fields[0] for row in rows.splitlines() if len(fields:=row.split('\t'))>=4}
+            assert {'shanks','fujitora'} <= set(bykey), 'Extended smoke: missing fighters'
             reset_trace();btn('Spectate').click()
             for key in ('fujitora','shanks'):
                 page.locator('#bop-cup-ui .home-pick[data-id=\"'+bykey[key]+'\"]').click()
@@ -1709,7 +1713,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             if not page.evaluate("()=>window.__bopNavSmoke.calls.some(x=>x[0]==='homeBattleEnd')"):exit_to_home()
             else:btn('Training').wait_for(state='visible',timeout=30000)
             print('REAL WASM extended Shanks/Fujitora matchup completed',flush=True)
-        if group!='universal':
+        if group in ('all','base','navigation'):
             # Test a genuine Cup launch/exit without awarding a winner, preserving the recovery flow.
             reset_trace();btn('Competitions').click();page.get_by_role('button',name='Start Battle of Power Cup',exact=True).wait_for(state='visible')
             # Cup has an explicit Select all control; use two cards only for the validation fixture.
@@ -6038,6 +6042,8 @@ def bopbuild_navigation(args,port,expansion_ids,universal_ids):
     def run(group,plan=None):
         with sync_playwright() as worker:
             browser_navigation_smoke(worker,args,port,expansion_ids,universal_ids,group,plan)
+    if os.environ.get('BOP_CI_NAVIGATION_ONLY')=='1':
+        run('navigation');return
     if os.environ.get('BOP_REUSE_FIGHT_QUALIFICATION')=='1':
         print('Exact prior fighter qualification reused; fresh navigation and browser checks still required.',flush=True)
         run('navigation');return
@@ -6200,6 +6206,57 @@ def bopben_collision_selftest():
     print('Ben melee geometry and single-touch regression tests passed',flush=True)
 
 
+
+# CI-only distributed qualification. No production game settings are changed.
+def bopci_shards(site):
+    status=json.loads((site/'native/roster-status.json').read_text())
+    rows=status.get('expansion',[])
+    expansion=[r['id'] for r in rows if r.get('wave')=='one-piece-01']
+    universal=[r['id'] for r in rows if r.get('universal')]
+    for ids in (expansion,universal):
+        if len(ids)!=len(set(ids)) or any(not re.fullmatch(r'[a-zA-Z0-9_-]+',k) for k in ids):
+            raise ValueError('Invalid or duplicate fighter IDs in CI roster')
+    jobs=[{'name':'navigation','group':'navigation','fighter':'','opponent':''}]
+    if expansion:jobs.append({'name':'expansion','group':'expansion','fighter':'','opponent':''})
+    if {'shanks','fujitora'}<=set(expansion):jobs.append({'name':'extended','group':'extended','fighter':'','opponent':''})
+    for i,(fighter,opponent) in enumerate(bopci_match_plan(universal)):
+        jobs.append({'name':f'match-{i:03d}-{fighter}'+('-vs-'+opponent if opponent else ''),'group':'universal','fighter':fighter,'opponent':opponent or ''})
+    if len(jobs)>256:raise ValueError('Too many required qualification shards for one GitHub matrix')
+    return jobs,expansion,universal
+
+def bopci_plan(site):
+    jobs,_,_=bopci_shards(site)
+    print(json.dumps({'include':jobs},separators=(',',':')))
+
+def bopci_shard(site):
+    import http.server, threading, functools
+    from playwright.sync_api import sync_playwright
+    jobs,expansion,universal=bopci_shards(site)
+    selected=os.environ.get('BOP_CI_SHARD','')
+    job=next((x for x in jobs if x['name']==selected),None)
+    if job is None:raise ValueError('Unknown or stale qualification shard: '+selected)
+    print('Required distributed qualification:',json.dumps(job),flush=True)
+    if job['group']=='navigation':
+        # Version lifecycle, real browser asset recovery, WebGL, UI protocol,
+        # native Training/Spectate/Fight, touch ownership and Cup recovery.
+        os.environ['BOP_CI_NAVIGATION_ONLY']='1'
+        try:browser_smoke(site)
+        finally:os.environ.pop('BOP_CI_NAVIGATION_ONLY',None)
+        return
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self,*args):pass
+    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(site)))
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    args={'headless':True,'args':['--no-sandbox']}
+    if os.environ.get('BOP_CHROMIUM'):args['executable_path']=os.environ['BOP_CHROMIUM']
+    else:args['channel']='chromium'
+    plan=[(job['fighter'],job['opponent'] or None)] if job['group']=='universal' else []
+    try:
+        with sync_playwright() as p:
+            browser_navigation_smoke(p,args,server.server_port,expansion,universal,job['group'],plan)
+    finally:server.shutdown();server.server_close()
+    print('DISTRIBUTED QUALIFICATION PASSED:',selected,flush=True)
+
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke','selftest']); parser.add_argument('path',type=Path); args=parser.parse_args()
-    {'prepare':prepare_v10,'package':package,'finalize':finalize,'verify':verify_site,'smoke':browser_smoke,'selftest':native_selftest}[args.action](args.path)
+    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke','selftest','ci-plan','ci-shard']); parser.add_argument('path',type=Path); args=parser.parse_args()
+    {'prepare':prepare_v10,'package':package,'finalize':finalize,'verify':verify_site,'smoke':browser_smoke,'selftest':native_selftest,'ci-plan':bopci_plan,'ci-shard':bopci_shard}[args.action](args.path)
