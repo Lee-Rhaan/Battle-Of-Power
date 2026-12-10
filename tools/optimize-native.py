@@ -1651,12 +1651,12 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
         # Universal qualification: run each imported fighter against a known baseline
         # with an actual bounded match, not an artificial native-ready signal.
         qualifications={}
-        for key in universal_ids:
+        for key,requested_opponent in [(k,None) for k in universal_ids]+([('ben_master_control','ben_ultimate_alien')] if {'ben_master_control','ben_ultimate_alien'}<=set(universal_ids) else []):
             rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
             if not rows:raise RuntimeError('Universal qualification: missing native roster')
             bykey={f[3]:f[0] for row in rows.splitlines() if len(f:=row.split('\t'))>=4}
             assert key in bykey,'Universal qualification: missing '+key
-            opponent=next(k for k in ('zoro','pain','mihawk','luffy') if k in bykey and k!=key)
+            opponent=requested_opponent or next(k for k in ('zoro','pain','mihawk','luffy') if k in bykey and k!=key)
             reset_trace();btn('Spectate').click()
             for fighter in (key,opponent):page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[fighter]+'"]').click()
             btn('More options').click()
@@ -1667,9 +1667,12 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             page.wait_for_function("()=>window.__bopNavSmoke.calls.some(x=>x[0]==='homeBattleEnd')",timeout=300000)
             trace=page.evaluate('window.__bopNavSmoke');events=trace['events'];result=next(x[1] for x in trace['calls'] if x[0]=='homeBattleEnd')
             assert result in ('completed','draw'),(key,result)
-            qualifications[key]=bop50_match_result(key,events,result)
+            qualification_key=key+' vs '+opponent if requested_opponent else key
+            qualifications[qualification_key]=bop50_match_result(key,events,result)
+            if key in BOP_BEN_KEYS:
+                qualifications[qualification_key]['balanceObservation']=bopben_sample_check(key,events)
             btn('Training').wait_for(state='visible',timeout=30000)
-            print('UNIVERSAL MATCH QUALIFIED:',key,json.dumps(qualifications[key]),flush=True)
+            print('UNIVERSAL MATCH QUALIFIED:',qualification_key,json.dumps(qualifications[qualification_key]),flush=True)
         if qualifications:print('UNIVERSAL QUALIFICATION SUMMARY:',json.dumps(qualifications),flush=True)
         # Run the reported Shanks/Fujitora matchup for a longer interval.
         # Existing smoke still checks all 29 navigation paths; this is a targeted native combat regression.
@@ -4279,6 +4282,17 @@ def apply_bop28(upstream):
             if kind in BOP30_KINDS:known.setdefault(kind,[]).append(n)
         catalog=bop30_discover(directory,files,known)
         if key in BOP50_KEYS:catalog=bop50_discover(files,catalog)
+        if key in BOP_BEN_FORMS:
+            for n in BOP_BEN_FORMS[key]:
+                if n not in catalog:raise ValueError(key+': missing reviewed transformation '+str(n))
+                cost=BOP_BEN_COSTS[key][n]
+                catalog[n].update(kind='form',candidate=True,source='profile',costEvidence=cost)
+                catalog[n].setdefault('universalEvidence',{}).update(literalCost=cost,threshold=cost)
+            if key=='ben_master_control':
+                if 6010 not in catalog:raise ValueError('Ben: missing native charge')
+                catalog[6010].update(kind='charge',candidate=True,source='profile',costEvidence=0)
+                catalog[6010].setdefault('universalEvidence',{}).update(literalCost=0,threshold=0,positiveMeter=True)
+
         names=bop41_audit_catalog(key,catalog,files)
         profile={kind:list(known.get(kind,[])) for kind in BOP30_KINDS}
         for n,item in catalog.items():
@@ -5388,7 +5402,9 @@ def bop50_prepare(upstream):
         if not 45<=target<=115:raise ValueError(d.name+': target height out of bounds')
         BOP50_KEYS.add(d.name)
         scale=bop50_scale(d,refs,target);scale['referenceSampleCount']=len(measured)
+        ben_balance=bopben_balance(d,files,refs) if d.name in BOP_BEN_KEYS else None
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
+        if ben_balance is not None:report[d.name]['benBalance']=ben_balance
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
 
@@ -5460,6 +5476,8 @@ def bop50_clone(key,kind,num,body,item):
         # Add a conservative literal minimum to this cloned branch, rather than
         # inheriting a resource threshold from a different command variant.
         body=_bop25_gate(body,'Power >= '+str(ev['literalCost']))
+    if kind=='form' and num in BOP_BEN_FORMS.get(key,set()):
+        return bop28_clone(key,kind,num,body,manual,strict_manual=False,audited=True,universal=True)
     if manual and kind=='form' and not item.get('universalForm'):return None
     if manual and kind=='charge' and not ev.get('positiveMeter'):return None
     if manual and kind in ('special','super','counter') and not ev.get('attack'):return None
@@ -5536,13 +5554,223 @@ def bop50_go(source,profiles,form=False):
     if form:
         branches=[]
         for key in keys:
+            if key in BOP_BEN_KEYS:continue
             p=profiles[key];forms=[(a['state'],a.get('universalForm')) for a in p.get('catalog',[]) if a['state'] in p.get('form',[]) and a.get('universalForm')]
             pairs=[tuple(x) for _,x in forms]
             # Only unambiguous single-variable forms; never write the pack's variables.
             if forms and len(set(pairs))==len(pairs) and len({v[0] for v in pairs})==1:
                 branches.append(' case '+json.dumps(key)+':\n  switch c.varGet('+str(pairs[0][0])+').ToI() {'+''.join('case '+str(v[1])+':f='+str(n)+';' for n,v in forms)+'}\n')
         if branches:source=once(source,' default:return\n }\n if f!=m.bop41Form',''.join(branches)+' default:return\n }\n if f!=m.bop41Form','Universal form tracking')
-    return source
+    return bopben_track_go(source,profiles) if form else source
+
+
+
+# Ben 10 reviewed balance profile. Keep imported assets unchanged; rebuild from source.
+BOP_BEN_KEYS={'ben_master_control','ben_ultimate_alien'}
+BOP_BEN_ULT={1700,2700,3700,4700,12700,16700,34700}
+BOP_BEN_MASTER_ULT={1001,2001,9800,13001}
+BOP_BEN_FORMS={'ben_master_control':{10001,9111,1001,2001,9800,13001},'ben_ultimate_alien':{300,985,1700,2700,3700,4700,12700,16700,34700}}
+BOP_BEN_COSTS={'ben_master_control':{10001:200,9111:3000,1001:1000,2001:1000,9800:1500,13001:1000},'ben_ultimate_alien':{300:0,985:3000,**{n:1000 for n in BOP_BEN_ULT}}}
+def bopben_balance(d,files,refs):
+    key=d.name
+    if key not in BOP_BEN_KEYS:return {}
+    master=key=='ben_master_control'
+    report={}
+    def mark(k):report[k]=report.get(k,0)+1
+    main=bop27_path(d,refs['cns'])
+    raw=main.read_text(encoding='latin1')
+    a,z,body=bop50_section(raw,'Data')
+    for field,val in [('life','1800'),('attack','90'),('defence','100')]:
+        body=_bop25_set(body,field,val)
+    main.write_bytes((raw[:a]+body+raw[z:]).encode('latin1'))
+    # Inventory custom target states for audit.
+    target_states=set()
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')):
+            if k!='state':continue
+            t=_bop25_field(b,'type').lower()
+            if t=='targetstate':
+                v=_bop25_field(b,'value')
+                if v.isdigit():target_states.add(int(v))
+            if t in ('hitdef','projectile'):
+                for field in ('p2stateno',):
+                    v=_bop25_field(b,field)
+                    if v.isdigit():target_states.add(int(v))
+    report['customTargetStates']=len(target_states)
+    # Native direct-damage is independent of HitDef damage and must be treated separately.
+    def adjust(n,k,h,b):
+        if k=='statedef':
+            # Master Control unlock is retained; ultimate transformations have real costs.
+            if master and n in BOP_BEN_MASTER_ULT:
+                costs={1001:-1000,2001:-1000,9800:-1500,13001:-1000}
+                b=_bop25_set(b,'poweradd',str(costs[n]));mark('ultimateCosts')
+            return b
+        if k!='state':return b
+        t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+        tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
+        if t in ('hitdef','projectile'):
+            damage=_bop25_field(b,'damage')
+            m=re.fullmatch(r'(-?\d+)\s*(?:,\s*(-?\d+))?',damage)
+            if m:
+                hit=int(m[1]);guard=int(m[2]) if m[2] is not None else None
+                # Keep low multi-hit damage; reduce upper tail, retaining technique hierarchy.
+                attr=_bop25_field(b,'attr').upper()
+                cap=100 if re.search(r',\s*H[APT]\b',attr) else 72
+                factor=.72 if master else .84
+                new= min(cap,max(1,round(hit*factor))) if hit>0 else hit
+                g=min(15,max(0,round(guard*.55))) if guard is not None else None
+                if new!=hit or g!=guard:
+                    b=_bop25_set(b,'damage',str(new)+((','+str(g)) if g is not None else ''));mark('hitDamage')
+            elif damage:
+                # Actual audited nonliteral expressions from these two packs only.
+                if re.fullmatch(r'(?i)ceil\(fvar\(0\)\),\s*ceil\(fvar\(0\)\*0\.5\)',damage):
+                    b=_bop25_set(b,'damage','ifelse(Ceil(FVar(0)) > 85, 85, Ceil(FVar(0))), ifelse(Ceil(FVar(0)*0.5) > 15, 15, Ceil(FVar(0)*0.5))');mark('dynamicDamage')
+                elif re.fullmatch(r'(?i)enemy,\s*lifemax/28\.5',damage):
+                    b=_bop25_set(b,'damage','45, 8');mark('dynamicDamage')
+                elif re.fullmatch(r'(?i)ifelse\(root,prevstateno=180030,5,15\)',damage):
+                    pass # already bounded 5/15
+                else:raise ValueError(key+': unexpected damage expression: '+damage)
+            for field,limit in [('getpower',55),('givepower',40)]:
+                val=_bop25_field(b,field)
+                m=re.fullmatch(r'(-?\d+)\s*(?:,\s*(-?\d+))?',val)
+                if m:
+                    vals=[int(x) for x in m.groups() if x is not None]
+                    new=[min(x,limit if i==0 else 15) for i,x in enumerate(vals)]
+                    if vals!=new:b=_bop25_set(b,field,','.join(map(str,new)));mark('hitMeter')
+        if t=='attackmulset':
+            if re.fullmatch(r'[\d.]+',v):
+                new=min(1.20,float(v))
+                if new!=float(v):b=_bop25_set(b,'value',str(new));mark('attackMultipliers')
+            elif re.fullmatch(r'(?i)1\s*\+\s*root,\s*fvar\(2\)(?:\s*\+\s*root,\s*fvar\((?:3|20)\))?',v):
+                # Preserve a bounded form bonus; no stacked root/helper amplifiers.
+                b=_bop25_set(b,'value','1.15');mark('attackMultipliers')
+            else:raise ValueError(key+': unexpected attack multiplier '+v)
+        if t in ('defencemulset','defensemulset') and re.fullmatch(r'[\d.]+',v):
+            new=max(.80,min(1.20,float(v)))
+            if new!=float(v):b=_bop25_set(b,'value',str(new));mark('defenceMultipliers')
+        if t=='targetlifeadd' and re.fullmatch(r'-\d+',v):
+            old=-int(v);new=min(100,max(1,round(old*.60)))
+            if not master and n in (20200,20300):
+                new=85 if n==20200 else 125
+                b=_bop25_gate(b,'NumTarget > 0');b=_bop25_set(b,'persistent','0');mark('instantKillReplaced')
+            elif master and n in (3250,9150):
+                new=95;b=_bop25_set(b,'persistent','0');mark('repeatDirectDamage')
+            b=_bop25_set(b,'value',str(-new))
+            mark('directDamage')
+        if t=='lifeadd':
+            if re.fullmatch(r'-\d+',v):
+                old=-int(v)
+                # A custom victim state runs in the opponent, not the attacker's root.
+                # Explicitly reviewed cinematic victims and continuous drain states.
+                if not master and n==50711:new=180;mark('instantKillReplaced')
+                elif n in (2217,42217,22045,180085):
+                    new=min(4,max(1,round(old*.20)));b=_bop25_gate(b,'Time % 5 = 0');mark('repeatDirectDamage')
+                else:new=min(100,max(1,round(old*.70))) if old>=100 else old
+                if new!=old:b=_bop25_set(b,'value',str(-new));mark('lifeDamage')
+            elif re.fullmatch(r'\d+',v) and int(v)>0:
+                old=int(v);new=min(45,max(1,round(old*.25)))
+                if new!=old:b=_bop25_set(b,'value',str(new));mark('healing')
+                if not master and n==-3 and old==1:
+                    b,count=re.subn(r'(?im)^([ \t]*trigger\d+\s*=\s*)timemod\s*=\s*10\s*,\s*0(?=\s*(?:;|$))',r'\1Time % 30 = 0',b)
+                    if count:mark('passiveHealing')
+            elif master and n==-3 and re.fullmatch(r'(?i)var\(48\)(?:/[234])?',v):
+                # Legacy passive damage refund must not run on every tick.
+                b=_bop25_set(b,'value','0');mark('passiveDamageRefund')
+            elif not master and n==-3 and re.fullmatch(r'(?i)-var\(16\)',v):
+                # The helper writes its damage to parent var(16) on hit, then
+                # clears it on the next helper tick. Consume it on the root
+                # immediately so hitpause cannot apply the same damage repeatedly.
+                b=_bop25_gate(b,'!IsHelper && Var(16) > 0')
+                tr=bop28_triggers(b)
+                stamp='\n[State -3, BOP Ben consume avatar damage]\ntype = VarSet\n'+''.join(g+' = '+x+'\n' for g,x in tr)+'v = 16\nvalue = 0\nignorehitpause = '+(_bop25_field(b,'ignorehitpause') or '0')+'\n\n'
+                mark('avatarDamageRelay');return b+stamp
+            elif master and n==-2 and re.fullmatch(r'(?i)-gethitvar\(damage\)/2',v):
+                b=_bop25_gate(b,'!IsHelper && MoveType = H && Time = 0 && GetHitVar(Damage) > 0')
+                mark('staleDamageRelay')
+        if t=='nothitby' and n in (-1,-2,-3):
+            # Keep brief evasive windows; never make a persistent form untouchable.
+            b=_bop25_gate(b,'IsHelper || GameTime % 120 < 24');mark('passiveInvulnerability')
+        if t in ('changestate','selfstate') and n in (-1,-2,-3) and v.isdigit():
+            dest=int(v)
+            if master:
+                b,count=re.subn(r'(?im)^([ \t]*trigger(?:all|\d+)\s*=\s*)var\(50\)\s*=\s*([01])(?=\s*(?:;|$))',lambda m:m[1]+('AILevel > 0' if m[2]=='1' else 'AILevel = 0'),b)
+                if count:mark('legacyAIEntry')
+            if master and dest==10001:b=_bop25_gate(b,'Power >= 200');mark('baseFormCost')
+            if not master and dest==985:b=_bop25_gate(b,'Power >= 3000');mark('alienXCost')
+            if master and dest in BOP_BEN_MASTER_ULT:
+                cost={1001:1000,2001:1000,9800:1500,13001:1000}[dest]
+                b=_bop25_gate(b,'Power >= '+str(cost));mark('ultimateEntry')
+            if not master and dest in BOP_BEN_ULT and re.search(r'(?i)\bailevel\b',txt) and 'command' not in txt.lower():
+                # Use the same damage-built ultimate meter as the human command.
+                b,count=re.subn(r'(?im)^([ \t]*trigger(?:all|\d+)\s*=\s*)life\s*<\s*300(?=\s*(?:;|$))',r'\1fVar(34) > 90',b)
+                if count:
+                    b=_bop25_gate(b,'!InGuardDist && P2MoveType != A');mark('ultimateAI')
+            if not master and dest==50700:
+                # This is a cinematic hyper, not a persistent form; its statedef costs 3000.
+                b=_bop25_gate(b,'Power >= 3000');mark('wayBigCost')
+        if t=='poweradd':
+            if master and n==321000 and v=='3000':
+                b=_bop25_set(b,'value','180');b=_bop25_set(b,'persistent','0');mark('meterFlood')
+            elif master and n in (6010,11110,111101):
+                b=_bop25_set(b,'value','8');mark('chargeRate')
+            elif not master and n==-3 and v in ('35','15'):
+                b=_bop25_set(b,'value','12' if v=='35' else '8');mark('passiveMeter')
+        if master and n in (6010,11110,111101) and t=='changestate' and re.search(r'(?i)\bvar\(50\)\s*=\s*1',txt):
+            # Native exits remain; also stop charging when threatened.
+            b=b.rstrip()+'\ntrigger3 = Time >= 20 && (InGuardDist || P2BodyDist X < 65 || P2MoveType = A)\n\n';mark('chargeThreatExit')
+        if t=='playsnd':
+            vol=_bop25_field(b,'volume')
+            if re.fullmatch(r'\+?\d+',vol) and int(vol)>100:
+                b=_bop25_set(b,'volume','0');mark('audioVolume')
+        # Only repetitive attack-helper spawns with a verified existing ID and no
+        # one-shot trigger get a same-ID bound. Do not limit unique required helpers.
+        if t=='helper':
+            hid=_bop25_field(b,'id')
+            if hid.isdigit() and not re.search(r'(?i)\b(?:time|animelem(?:time|no)?|animtime|numhelper|movehit|movecontact|random)\b',txt) and _bop25_field(b,'persistent')!='0':
+                b=_bop25_gate(b,'NumHelper('+hid+') < 3');mark('repeatedHelperGuard')
+        return b
+    for p in files:_bop25_modify(p,adjust)
+    # Activate native 2019 form path using existing AI flag. 2024 selects its own
+    # aliens in state 300; its original variable writes and selection remain intact.
+    # Do not synthesize or force alien variable values.
+    if not master:
+        raw=main.read_bytes().decode('latin1')
+        anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-3[ \t]*\][^\r\n]*\r?\n',raw)
+        if not anchor:raise ValueError(key+': missing native AI -3')
+        # Native Alien X has low-life entry in CMD, but no matching CPU branch.
+        # Require full meter and retain the original low-life and human-form restrictions.
+        entry='\n[State -3, BOP Ben native Alien X CPU]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive && Ctrl && MoveType = I && StateType = S\ntriggerall = Map(bop33_own) > 0 && var(2) = 0 && Life < LifeMax * 0.20 && Power >= 3000\ntriggerall = !InGuardDist && P2MoveType != A\ntrigger1 = P2BodyDist X > 90 && Random < 40\nvalue = 985\nctrl = 0\n\n'
+        raw=raw[:anchor.end()]+entry+raw[anchor.end():]
+        main.write_bytes(raw.encode('latin1'));mark('alienXAI')
+    if not report.get('hitDamage') or not report.get('attackMultipliers') or not report.get('directDamage'):
+        raise ValueError(key+': reviewed damage sources missing')
+    if not master and report.get('instantKillReplaced')!=3:raise ValueError(key+': instant kill anchors changed')
+    return dict(report)
+
+def bopben_sample_check(key,events):
+    hp={1:[],2:[]}
+    for e,_,side,v in events:
+        if e=='flightLife' and side in hp:hp[side].append(int(v))
+    result={}
+    for side,values in hp.items():
+        if not values:raise ValueError(key+': missing qualification HP telemetry')
+        peak=max(values);largest=max((a-b for a,b in zip(values,values[1:])),default=0)
+        result[str(side)]={'maxSampleHP':peak,'largestObservedLoss':largest,'fractionOfPeak':round(largest/max(1,peak),4)}
+        # The 90-tick sample cannot attribute a loss to a single hit, but a nearly
+        # full-health disappearance merits investigation, regardless of its cause.
+        if peak>=500 and largest>=peak*.90:
+            raise ValueError(key+': extreme sampled HP loss: '+str(result))
+    return result
+
+
+def bopben_track_go(source,profiles):
+    if not (BOP_BEN_KEYS & profiles.keys()):return source
+    branches=[]
+    if 'ben_master_control' in profiles:
+        branches.append(' case "ben_master_control":\n  if c.varGet(56).ToI()>0 {if c.varGet(10).ToI()>0 {f=100+c.varGet(10).ToI()} else if c.varGet(2).ToI()>0 {f=20+c.varGet(2).ToI()} else if c.varGet(3).ToI()>0 {f=30+c.varGet(3).ToI()} else if c.varGet(4).ToI()>0 {f=40+c.varGet(4).ToI()} else if c.varGet(5).ToI()>0 {f=50+c.varGet(5).ToI()} else if c.varGet(6).ToI()>0 {f=60+c.varGet(6).ToI()} else if c.varGet(7).ToI()>0 {f=70+c.varGet(7).ToI()} else if c.varGet(8).ToI()>0 {f=80+c.varGet(8).ToI()} else if c.varGet(9).ToI()>0 {f=90+c.varGet(9).ToI()} else if c.varGet(11).ToI()>0 {f=110+c.varGet(11).ToI()} else if c.varGet(12).ToI()>0 {f=120+c.varGet(12).ToI()} else if c.varGet(13).ToI()>0 {f=130+c.varGet(13).ToI()} else if c.varGet(14).ToI()>0 {f=140+c.varGet(14).ToI()} else if c.varGet(15).ToI()>0 {f=150+c.varGet(15).ToI()} else if c.varGet(16).ToI()>0 {f=160+c.varGet(16).ToI()} else if c.varGet(17).ToI()>0 {f=170+c.varGet(17).ToI()} else if c.varGet(18).ToI()>0 {f=180+c.varGet(18).ToI()} else if c.varGet(19).ToI()>0 {f=190+c.varGet(19).ToI()} else if c.varGet(20).ToI()>0 {f=200+c.varGet(20).ToI()} else if c.varGet(21).ToI()>0 {f=210+c.varGet(21).ToI()} else if c.varGet(22).ToI()>0 {f=220+c.varGet(22).ToI()}}\n')
+    if 'ben_ultimate_alien' in profiles:
+        branches.append(' case "ben_ultimate_alien":\n  f=c.varGet(2).ToI();if c.ss.sb.playerNo==c.playerNo {switch {case c.ss.no>=1701 && c.ss.no<=1799:f=101;case c.ss.no>=2701 && c.ss.no<=2799:f=102;case c.ss.no>=3701 && c.ss.no<=3799:f=103;case c.ss.no>=4701 && c.ss.no<=4799:f=104;case c.ss.no>=12701 && c.ss.no<=12799:f=106;case c.ss.no>=16701 && c.ss.no<=16799:f=108;case c.ss.no>=34701 && c.ss.no<=34799:f=117}}\n')
+    return once(source,' default:return\n }\n if f!=m.bop41Form',''.join(branches)+' default:return\n }\n if f!=m.bop41Form','Ben native form telemetry')
 
 
 if __name__=='__main__':
