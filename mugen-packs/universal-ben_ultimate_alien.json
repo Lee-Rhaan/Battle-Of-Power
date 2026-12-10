@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "fighters": [
+    {
+      "id": "ben_ultimate_alien",
+      "universe": "Ben 10",
+      "label": "Ben Tennyson - Ultimate Alien",
+      "wave": "universal",
+      "targetHeight": null,
+      "sha256": "e68a7956a05afebc5c4ced8ffecfd3454827110aef0cdcd023af437ef16fcbfe",
+      "parts": [
+        {
+          "file": "ben_ultimate_alien-001.part",
+          "size": 20971520,
+          "sha256": "465acd553b29c9b9d5f025d7968cfb95e94a874396ca8d2ffd50452cd334882e"
+        },
+        {
+          "file": "ben_ultimate_alien-002.part",
+          "size": 20971520,
+          "sha256": "6442df569cf18bdbd7d0d6974a6a814f81d75c2c8a79e44df02ec92eb715fb4d"
+        },
+        {
+          "file": "ben_ultimate_alien-003.part",
+          "size": 20971520,
+          "sha256": "2657e77bbef608eaceeb890ef36c469c1dfa225931f71d1c1c4f476dd7ba16e5"
+        },
+        {
+          "file": "ben_ultimate_alien-004.part",
+          "size": 14951284,
+          "sha256": "fdea3fedfb4f865255114777e802a57a2f60f5f16bc329dbb100f632e6df7f7b"
+        }
+      ]
+    }
+  ]
+}
