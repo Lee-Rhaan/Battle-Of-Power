@@ -1254,7 +1254,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);expansion_tuning=bop43_apply(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);bop43_verify_profiles(v28_report,expansion_tuning);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);expansion_tuning=bop43_apply(upstream);bop44_apply(upstream,expansion_tuning);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);bop43_verify_profiles(v28_report,expansion_tuning);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -1569,7 +1569,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=()):
                     candidate.click(timeout=3000);break
             page.wait_for_timeout(500)
         # Record native callbacks in addition to the UI's normal behaviour.
-        page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>500)l.shift();}return ev(k,n,s,v);};}""")
+        page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap','flightState','flightOwn','expansionRecovery'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>500)l.shift();}return ev(k,n,s,v);};}""")
         def btn(name): return page.get_by_role('button',name=name,exact=True)
         def pick_two():
             cards=page.locator('#bop-cup-ui .home-pick')
@@ -1647,6 +1647,25 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=()):
                 page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[key]+'"]').click()
             btn('Watch battle').click();wait_native('watch',[True,True]);exit_to_home()
             print('REAL WASM expansion passed:',pair,flush=True)
+        # Run the reported Shanks/Fujitora matchup for a longer interval.
+        # Existing smoke still checks all 29 navigation paths; this is a targeted native combat regression.
+        if {'shanks','fujitora'} <= set(expansion_ids):
+            reset_trace();btn('Spectate').click()
+            for key in ('fujitora','shanks'):
+                page.locator('#bop-cup-ui .home-pick[data-id=\"'+bykey[key]+'\"]').click()
+            btn('Watch battle').click();wait_native('watch',[True,True])
+            page.wait_for_function("()=>window.__bopNavSmoke.events.some(x=>x[0]==='heartbeat' && x[2]===2 && x[3]>=2200) || window.__bopNavSmoke.calls.some(x=>x[0]==='homeBattleEnd')",timeout=180000)
+            # A foreign-bank 410 is never a valid sustained Fujitora counter.
+            # Flight pairs are emitted together each 90 rendered frames.
+            events=page.evaluate('window.__bopNavSmoke.events');last_state={};foreign_run={1:0,2:0}
+            for event,_,side,value in events:
+                if event=='flightState':last_state[side]=value
+                elif event=='flightOwn' and side==1:
+                    foreign_run[side]=foreign_run[side]+1 if value==0 and last_state.get(side)==410 else 0
+                    assert foreign_run[side]<4,'Fujitora foreign-bank state 410 persisted for four flight snapshots'
+            if not page.evaluate("()=>window.__bopNavSmoke.calls.some(x=>x[0]==='homeBattleEnd')"):exit_to_home()
+            else:btn('Training').wait_for(state='visible',timeout=30000)
+            print('REAL WASM extended Shanks/Fujitora matchup completed',flush=True)
         # Test a genuine Cup launch/exit without awarding a winner, preserving the recovery flow.
         reset_trace();btn('Competitions').click();page.get_by_role('button',name='Start Battle of Power Cup',exact=True).wait_for(state='visible')
         # Cup has an explicit Select all control; use two cards only for the validation fixture.
@@ -1813,6 +1832,7 @@ def native_selftest(upstream):
     bop32_selftest()
     bop33_selftest()
     bop40_selftest()
+    bop44_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
     # Also compile its WebAssembly finalizer path. This is not a full match test.
     import tempfile
@@ -3060,6 +3080,24 @@ def bop30_tune_clone(clone,kind,num):
 # No direct hitpoint, energy, damage, collision or winner modifications.
 # All values below are preferences and timers consumed by native entry triggers.
 BOP30_GO=r'''
+// Expansion-only: recover verified prolonged foreign-state or extreme-position stalls.
+// No HP/meter edits. Native state transitions execute in CNS, not from render code.
+func bop44Expansion(c *Char) bool {switch bop30Key(c) {case "shanks","akainu","fujitora","doflamingo","kid","lucci","ace","crocodile","kuma","katakuri","enel":return true};return false}
+func bop44Watch(c *Char,m *bop29Memory,own bool) {
+ c.mapArray["bop44_recover"]=0
+ e:=c.p2();if e==nil || !e.alive() || sys.supertime>0 {m.bop44Stall=0;return}
+ dx:=Abs(c.pos[0]*c.localscl-e.pos[0]*e.localscl)
+ y:=c.pos[1]*c.localscl
+ far:=dx>float32(sys.gameWidth)*2.25 || y < -float32(sys.gameHeight)*1.6 || y>float32(sys.gameHeight)*.5
+ suspect:=!own || far
+ if !suspect || c.ss.no!=m.state || c.life!=m.life || (m.bop30Enemy==e.id && m.bop30EnemyLife!=e.life) {m.bop44Stall=0;return}
+ m.bop44Stall++
+ limit:=int32(720);if far {limit=480}
+ if m.bop44Stall<limit {return}
+ m.bop44Stall=0;c.mapArray["bop44_recover"]=1
+ if far {c.mapArray["bop44_recover"]=2}
+ bop29Event("expansionRecovery",c.gi().displayname,c.teamside+1,c.ss.no)
+}
 func bop30Bound(v,lo,hi float32) float32 {if v<lo{return lo};if v>hi{return hi};return v}
 var bop30Sequence uint64 = uint64(time.Now().UnixNano())
 func bop30NextStrategy() int {
@@ -3090,6 +3128,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  own:=c.ss.sb.playerNo==c.playerNo
  c.mapArray["bop33_own"]=0;if own {c.mapArray["bop33_own"]=1}
  c.mapArray["bop40_clock"]=float32(tick+1)
+ if bop44Expansion(c) {bop44Watch(c,m,own)}
  if own {
   if a,ok:=profile.abilities[c.ss.no];ok {
    // Start the recovery window after the active ability finishes, not while it is still animating.
@@ -3256,6 +3295,8 @@ def bop40_native_guards(raw,r):
             if kind in ('super','special','form','paid') and int(v) not in r.get('freeMeterRoutes',[]):
                 guard+=' && (Map(bop33_save) <= 0 || Map(bop40_goal) = '+v+(' || Life < LifeMax * 0.22)' if int(v) in r.get('auditedRoutes',[]) else ' || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)')
             b=_bop25_gate(b,'!AILevel || IsHelper || !Ctrl || MoveType != I || RoundState != 2 || Map(bop33_own) <= 0 || Map(bop33_safe) > 0 || ('+guard+')');count+=1
+            if r.get('expansionTuned') and kind in ('super','special','form','paid') and int(v) not in r.get('freeMeterRoutes',[]):
+                b=_bop25_gate(b,'!AILevel || IsHelper || RoundState != 2 || Map(bop33_safe) > 0 || Map(bop33_save) <= 0 || Map(bop40_goal) = '+v)
         parts.append(h+b)
     parts.append(raw[pos:]);r['nativeGuards']=r.get('nativeGuards',0)+count
     return ''.join(parts)
@@ -3318,7 +3359,10 @@ def bop40_rank_block(raw,r):
         reviewed=num in r.get('auditedRoutes',[])
         expansion=bool(r.get('expansionTuned'))
         common=['!IsHelper','AILevel > 0','RoundState = 2','Alive',('GameTime % 3 = 0' if expansion else ('1' if reviewed else 'GameTime % 4 = 0')),'Map(bop33_scan) > 0','Map(bop33_safe) = 0','Map(bop33_own) > 0',clock+' > 0',rank+' > 0']
-        if kind in ('form','special','super') and num not in r.get('freeMeterRoutes',[]):common+=['(Map(bop33_save) <= 0 || Map(bop40_goal) = '+str(num)+(' || MoveType = A || Life < LifeMax * 0.22)' if reviewed else ' || MoveType = A || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)')]
+        if expansion:common+=['Map(bop44_recover) <= 0']
+        if expansion and kind in ('form','special','super') and num not in r.get('freeMeterRoutes',[]):
+            common+=['(Map(bop33_save) <= 0 || Map(bop40_goal) = '+str(num)+')']
+        elif kind in ('form','special','super') and num not in r.get('freeMeterRoutes',[]):common+=['(Map(bop33_save) <= 0 || Map(bop40_goal) = '+str(num)+(' || MoveType = A || Life < LifeMax * 0.22)' if reviewed else ' || MoveType = A || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)')]
         if kind=='form':gates=[(g,'('+v+' || (P2MoveType = I && !InGuardDist))' if g=='triggerall' and v.startswith('(P2BodyDist X >= 45 || P2MoveType = H') else v) for g,v in gates]
         first=lines([('triggerall',v) for v in common]);base=lines(gates)
         probe=f'\n[State -2, BOP40 eligible {kind} {num}]\ntype = MapSet\n'+first+base+f'map = "bop40_eligible_{num}"\nvalue = {stamp}\n\n'
@@ -3344,7 +3388,7 @@ def bop40_rank_block(raw,r):
                 global_pairs=[bop40_strip_power(v) for v in glob]
                 group_pairs=[[bop40_strip_power(v) for v in group] for group in neutral]
                 cost=max([c for _,c in global_pairs]+[c for group in group_pairs for _,c in group],default=0)
-                if cost>0 and (kind!='special' or cost>=1500):
+                if cost>0 and (kind!='special' or cost>=1500 or expansion):
                     # Ignore mixed zero-cost alternatives for this expensive goal.
                     gp=max((c for _,c in global_pairs),default=0)
                     group_pairs=[x for x in group_pairs if max([gp]+[c for _,c in x])>0]
@@ -3460,6 +3504,7 @@ func bop33Key(def string) string {
 // Persistent, bounded objective selection. Only native non-energy readiness probes
 // nominate objectives; no stats, command predicates or form variables are changed.
 func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
+ expansion:=bop44Expansion(c)
  if m.state==-999 {c.mapArray["bop33_safe"]=0;if bop33Safe(){c.mapArray["bop33_safe"]=1}}
  if tick%12!=0 && m.state!=-999{return}
  routes:=bop33Routes[bop30Key(c)];if len(routes)==0{return}
@@ -3471,7 +3516,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  // Track actual energy progress, not just elapsed time. A stalled objective must not monopolize combat.
  if m.bop40Goal>0 && power>=m.bop42GoalPower+100 {m.bop42GoalPower=power;m.bop42GoalProgress=tick}
  stallCost:=routes[m.bop40Goal].cost;if bop30Key(c)=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {stallCost=1000}
- goalStalled:=m.bop40Goal>0 && tick-m.bop42GoalProgress>360 && power<stallCost
+ stallLimit:=int32(360);if expansion {stallLimit=720};goalStalled:=m.bop40Goal>0 && tick-m.bop42GoalProgress>stallLimit && power<stallCost
  // Release a goal when entered, interrupted by danger, or its deadline expires.
  if m.bop40Goal>0 && (m.bop31Counts[m.bop40Goal]>0 || tick>=m.bop40Deadline || goalStalled || c.life*5<c.lifeMax || c.mapArray["bop33_safe"]>0) {
   if m.bop31Counts[m.bop40Goal]>0 {bop29Event("objectiveReached","",c.teamside+1,m.bop40Goal)} else {bop29Event("objectiveEnd","",c.teamside+1,m.bop40Goal)};m.bop40Tried[m.bop40Goal]=tick+540;m.bop40Goal=0;m.bop40RestUntil=tick+120
@@ -3483,10 +3528,11 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
    ready:=int32(c.mapArray[r.ready]);if ready<=0 || tick+1-ready>90 {continue}
    score:=int32(100)+int32(w[r.kind])+r.unlocks*3
    if r.kind==0 {score+=180};if r.kind==5 {score-=90};if power>=r.cost {score+=35}
+   if expansion && r.kind==1 {score+=r.cost/12;if power>=r.cost {score+=120}}
    score+=bop41Priority(c,m,n,r.kind)
    if score>best || (score==best && n<goal) {best=score;goal=n}
   }
-  if goal>0 {m.bop40Goal=goal;m.bop42GoalPower=power;m.bop42GoalProgress=tick;m.bop40Deadline=tick+660;if bop41Adapted(c) {m.bop40Deadline=tick+960};bop29Event("objectiveStart","",c.teamside+1,goal)}
+  if goal>0 {m.bop40Goal=goal;m.bop42GoalPower=power;m.bop42GoalProgress=tick;m.bop40Deadline=tick+660;if bop41Adapted(c) {m.bop40Deadline=tick+960};if expansion {m.bop40Deadline=tick+1500};bop29Event("objectiveStart","",c.teamside+1,goal)}
  }
  c.mapArray["bop40_goal"]=float32(m.bop40Goal)
  reserve:=m.bop40Goal>0 && c.life*5>=c.lifeMax
@@ -3501,6 +3547,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
   if bop41Adapted(c) {if used==0 {if r.kind!=2 {score+=265};if r.kind==0 {score+=155+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=85}} else {score-=Min(used,int32(5))*28+Min(recent,int32(5))*65}} else {if used==0 {score+=90;if r.kind==0 {score+=135+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=55}} else {score-=Min(used,int32(8))*38}}
   if r.kind==0 && m.bop31Form>=0 && n!=m.bop31Form && used==0 {score+=90}
   score+=bop41Priority(c,m,n,r.kind)
+  if expansion && used==0 && r.kind==1 && r.cost>0 && power>=r.cost {score+=200+r.cost/20}
   if n==m.bop40Goal && !save {score+=550}
   if r.kind==2 {score-=75;if save {score+=470};if maxPower>0 && power*4>=maxPower*3 && !save {score-=180}}
   if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=55}
@@ -3535,6 +3582,7 @@ func bop41Track(c *Char,m *bop29Memory,tick int32) {
  key:=bop30Key(c);var f int32
  switch key {
  case "naruto","minato","mihawk":f=c.varGet(2).ToI()
+ case "shanks":f=c.varGet(14).ToI()
  case "obito":f=c.varGet(2).ToI();if f==1 && c.varGet(3).ToI()>0 {f=2}
  case "itachi":if c.varGet(16).ToI()>0 {f=1}
  case "luffy":
@@ -3692,6 +3740,7 @@ def patch_bop30(upstream,profiles):
  bop42LastUse map[int32]int32
  bop42Recent map[int32]int32
  bop42GoalPower,bop42GoalProgress int32
+ bop44Stall int32
  bop40Tried map[int32]int32
  bop40Eligible map[int32]bool
  bop40Ready map[int32]bool''','V3.0 strategy memory')
@@ -3883,6 +3932,10 @@ BOP43_ROUTES.update({
  'enel':{1500:'super',3000:'super',3050:'super',
          **{i:'special' for i in (1000,1010,1020,1050,1060,1070,1100,1110,1120,1200,1210,1220)}}
 })
+BOP43_ROUTES['katakuri'].update({n:'special' for n in (250,270,450,630,640,650,1200,1280)})
+BOP43_ROUTES['ace'][452]='special'
+BOP43_ROUTES['kid'][451]='special'
+BOP43_ROUTES['shanks'][220]='special'
 BOP43_NAMES = {
  'akainu':('Inugami Guren','Ryusei Kazan','Kazan Bakuhatsu','Magma Eruption'),
  'fujitora':('Jigoku Tabi','Unseen Amusements','Abare Himatsuri','Gravito'),
@@ -3898,9 +3951,13 @@ BOP41_NAMES['shanks']={2600:'Busoshoku Haki',3000:'Slave Mutilation',3100:'Drunk
 BOP41_NAMES['kuma']={900:'Teleport',3000:'Paw Guard',1400:'Teleport Attack',3100:'Pacifista Cyborg',3200:'Ursus Shock',1000:'Pad Ho',1100:'Jump Pad Ho',1200:'Tsuppari Pad Ho',1300:'Jump Tsuppari Pad Ho',1500:'Jump Upper Attack',1600:'Laser Beam down',1650:'Laser Beam up',1700:'Jump Laser Beam'}
 BOP41_NAMES['katakuri']={1700:'Kenbunshoku Haki',1800:'Haoushoku Haki',3000:'Zan Giri Mochi',500:'Power Charge',1000:'Crushing Mochi',1100:'Mochi Ginchaku',1300:'Yaki Mochi',1400:'Amadare Mochi',1500:'Musou Donuts',1600:'Elephant Combination'}
 BOP41_NAMES['enel']={1500:'Super God Palm',3000:'Triple Kung Fu Palm',3050:'Smash Kung Fu Upper',1000:'Light Palm',1010:'Strong Palm',1020:'Fast Palm',1050:'Light Knee',1060:'Strong Knee',1070:'Fast Knee',1100:'Light Upper',1110:'Strong Upper',1120:'Fast Upper',1200:'Light Blow',1210:'Strong Blow',1220:'Fast Blow'}
+BOP41_NAMES['katakuri'].update({250:'Nagare Mochi',270:'Nagare Mochi Fin',450:'Mochi Hadan',630:'Kagami Mochi',640:'Yanagi Mochi',650:'Bean Throw',1200:'Mochi Tsuki',1280:'Mochi Tsuki (air)'})
+BOP41_NAMES['shanks'][220]='Haoshoku Haki'
+BOP41_NAMES['ace'][452]='Down special follow-up'
+BOP41_NAMES['kid'][451]='Down special follow-up'
 BOP41_FORMS['shanks']={2600:'Busoshoku Haki'}
 BOP41_FAMILIES.update({'shanks':{3305:3300,2050:2000,1500:2100,1700:2300,1800:2400},
-                       'kuma':{1100:1000,1300:1200,1650:1600,1700:1600},
+                       'kuma':{1100:1000,1300:1200,1650:1600,1700:1600},'katakuri':{1280:1200},
                        'enel':{1010:1000,1020:1000,1060:1050,1070:1050,1110:1100,1120:1100,1210:1200,1220:1200}})
 for _key,_routes in BOP43_ROUTES.items():
     BOP41_OVERRIDES.setdefault(_key,{}).update(_routes)
@@ -4005,19 +4062,154 @@ def bop43_apply(upstream):
     print('Expansion 01 engine tuning:' ,json.dumps(report),flush=True)
     return report
 
+# Expansion stability: corrections applied to installed source copies only.
+BOP44_RECOVERY = """
+[State -2, BOP44 recovery horizontal]
+type = PosSet
+triggerall = !IsHelper && Alive && RoundState = 2 && NumEnemy > 0 && !NumPartner
+trigger1 = Map(bop44_recover) = 2
+trigger1 = Abs(P2Dist X) > 400
+x = Pos X + (P2Dist X - ifelse(P2Dist X >= 0,60,-60)) * Facing
+
+[State -2, BOP44 recovery vertical]
+type = PosSet
+triggerall = !IsHelper && Alive && RoundState = 2 && NumEnemy > 0 && !NumPartner
+trigger1 = Map(bop44_recover) = 2
+trigger1 = Pos Y > 20 || Pos Y < -300
+y = 0
+
+[State -2, BOP44 recovery velocity]
+type = VelSet
+triggerall = !IsHelper && Alive && RoundState = 2 && NumEnemy > 0 && !NumPartner
+trigger1 = Map(bop44_recover) > 0
+x = 0
+y = 0
+
+[State -2, BOP44 restore native ownership]
+type = SelfState
+triggerall = !IsHelper && Alive && RoundState = 2 && NumEnemy > 0 && !NumPartner
+trigger1 = Map(bop44_recover) > 0
+value = ifelse(Pos Y < -5,5050,0)
+ctrl = ifelse(Pos Y < -5,0,1)
+
+"""
+
+def bop44_haki_reset(b):
+    # CPU does not hold a human button. Make the FX and reset use the exact same condition.
+    b=re.sub(r'(?im)^([ \t]*trigger1\s*=\s*)[^;\r\n]+',r'\g<1>AILevel = 0 && command != "hold_c"',b)
+    b=re.sub(r'(?im)^([ \t]*trigger2\s*=\s*)[^;\r\n]+',r'\g<1>NumExplod(2630) = 0',b)
+    return b.rstrip()+'\ntrigger3 = AILevel > 0 && Ctrl && MoveType = I && (Power <= 0 || (Map(bop41_age) >= 480 && Power >= 2500))\ntrigger4 = RoundState != 2 || !Alive\n\n'
+
+def bop44_shanks_sound(b,channel):
+    b=_bop25_set(b,'volume','0')  # legacy volume is an offset; 0 is nominal volume
+    b=_bop25_set(b,'channel',str(channel))
+    b=_bop25_set(b,'lowpriority','1')
+    b=_bop25_set(b,'loop','0')
+    return b
+
+def bop44_apply(upstream,report):
+    for d in bop30_playable_dirs(upstream):
+        key=d.name
+        if key not in report:continue
+        r=report[key];files=bop28_scripts(d,bop27_def(d));stats={'counterSelfState':0,'tagGuards':0,'nativeOwnerGuards':0,'hakiFixes':0,'splitMochi':0,'recovery':1}
+        insertion=None
+        for p in files:
+            raw=p.read_bytes().decode('latin1')
+            if insertion is None and re.search(r'(?im)^\s*\[statedef\s+-2\]',raw):insertion=p
+            parts=[];pos=0
+            for a,z,n,k,h,b in _bop25_blocks(raw):
+                parts.append(raw[pos:a]);pos=z;t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');tr=' '.join(x for _,x in bop28_triggers(b))
+                if k=='state' and n in (-1,-2,-3):
+                    if key in BOP43_G6 and t=='changestate' and v=='410' and re.search(r'(?i)movetype\s*=\s*H',tr):
+                        # This counter is a legitimate hit escape. ChangeState inherits the attacker's state bank.
+                        # SelfState preserves all original cost/hit/stance gates and restores the fighter's own state bank.
+                        b=_bop25_set(b,'type','SelfState');stats['counterSelfState']+=1
+                    elif key in BOP43_G6 and t in ('changestate','selfstate') and v.isdigit() and 1251100<=int(v)<1251200:
+                        b=_bop25_gate(b,'NumPartner > 0');stats['tagGuards']+=1
+                    elif t=='changestate' and re.search(r'(?i)\bailevel\b|\bcommand\b',tr):
+                        # CPU cannot use an ordinary self-authored attack while in the opponent's state bank.
+                        # Do not change native state/animation chains or human inputs.
+                        b=_bop25_gate(b,'!AILevel || IsHelper || Map(bop33_own) > 0');stats['nativeOwnerGuards']+=1
+                    if key=='katakuri' and t=='changestate' and re.fullmatch(r'(?i)ifelse\(pos y < 0,1280,1200\)',v):
+                        ground=_bop25_gate(_bop25_set(b,'value','1200'),'Pos Y >= 0 && StateType != A')
+                        air=_bop25_gate(_bop25_set(b,'value','1280'),'Pos Y < 0 && StateType = A')
+                        parts.append(h+ground+'\n'+h+air);stats['splitMochi']+=1;continue
+                    if key=='shanks' and p.name.lower()=='ia.cns' and n==-2 and 'var(14)' in tr.lower():
+                        if t in ('palfx','playsnd','varset') and 'hold_c' in tr:
+                            b=bop44_haki_reset(b);stats['hakiFixes']+=1
+                            if t=='palfx':
+                                # A short coloured flash on actual exit, not every CPU tick.
+                                for field,value in [('time','5'),('add','25,25,35'),('mul','256,256,256'),('sinadd','0,0,0,1'),('invertall','0'),('color','256')]:b=_bop25_set(b,field,value)
+                            elif t=='playsnd':b=bop44_shanks_sound(b,7)
+                            elif t=='varset' and _bop25_field(b,'v')=='14':
+                                b=_bop25_set(b,'ignorehitpause','1')
+                                # Record re-entry cooldown before clearing the native form flag.
+                                stamp='\n[State -2, BOP44 Haki exit cooldown]\ntype = MapSet\n'+''.join(g+' = '+x+'\n' for g,x in bop28_triggers(b))+'map = "bop44_haki_until"\nvalue = GameTime + 240\nignorehitpause = 1\n\n'
+                                parts.append(stamp)
+                        elif t=='palfx':
+                            # Legacy negative multiply/invert on every tick is unsafe in WebGL. Keep a subdued coloured aura.
+                            hit='helper(2640)' in tr.lower()
+                            for field,value in [('time','2'),('add','12,12,20' if hit else '0,0,0'),('mul','210,210,235' if hit else '185,185,205'),('sinadd','0,0,0,1'),('invertall','0'),('color','256')]:b=_bop25_set(b,field,value)
+                            if hit:b=_bop25_gate(b,'NumHelper(2640) > 0')
+                            stats['hakiFixes']+=1
+                        elif t=='playsnd' and 'helper(2640)' in tr.lower():
+                            b=_bop25_gate(b,'NumHelper(2640) > 0 && GameTime >= Map(bop44_haki_sound)')
+                            b=bop44_shanks_sound(b,7)
+                            # Set the next allowed tick after the exact same sound condition, without a per-frame loop.
+                            parts.append(h+b+'\n[State -2, BOP44 Haki impact audio cooldown]\ntype = MapSet\n'+''.join(g+' = '+x+'\n' for g,x in bop28_triggers(b))+'map = "bop44_haki_sound"\nvalue = GameTime + 24\nignorehitpause = 1\n\n');stats['hakiFixes']+=1;continue
+                    if key=='shanks' and t in ('changestate','selfstate') and v=='2600':
+                        b=_bop25_gate(b,'!AILevel || GameTime >= Map(bop44_haki_until)')
+                parts.append(h+b)
+            parts.append(raw[pos:]);new=''.join(parts)
+            if new!=raw:p.write_bytes(new.encode('latin1'))
+        if insertion is None:raise ValueError('BOP44 no recovery insertion for '+key)
+        raw=insertion.read_bytes().decode('latin1');anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2\][^\r\n]*\r?\n',raw)
+        extra=BOP44_RECOVERY
+        if key=='shanks':
+            # Clear only the Haki marker after a genuine exit; base attacks can resume immediately.
+            extra+="""
+[State -2, BOP44 remove expired Haki marker]
+type = RemoveExplod
+triggerall = !IsHelper && Var(14) = 0 && StateNo != 2600
+trigger1 = NumExplod(2630) > 0
+id = 2630
+ignorehitpause = 1
+
+"""
+            assert stats['hakiFixes']>=6,stats
+        if key in BOP43_G6:assert stats['counterSelfState']==2,(key,stats)
+        if key=='katakuri':assert stats['splitMochi']==2,stats
+        insertion.write_bytes((raw[:anchor.end()]+extra+raw[anchor.end():]).encode('latin1'))
+        r['stability']=stats
+    print('Expansion stability repairs:',json.dumps({k:v['stability'] for k,v in report.items()}),flush=True)
+
+
+def bop44_selftest():
+    b='\ntype = VarSet\ntriggerall = var(14) = 1\ntrigger1 = AILevel = 0 && command != "hold_c"\ntrigger2 = NumExplod(2630) = 0\nv = 14\nvalue = 0\n'
+    fixed=bop44_haki_reset(b)
+    assert 'AILevel = 0 && command != "hold_c"' in fixed and 'NumExplod(2630) = 0' in fixed
+    assert 'trigger3 = AILevel > 0 && Ctrl' in fixed and 'trigger4 = RoundState != 2' in fixed
+    assert 'type = SelfState' in BOP44_RECOVERY and BOP44_RECOVERY.count('!NumPartner')==4
+    print('Expansion Haki exit and recovery predicate selftest passed',flush=True)
+
+
 def bop43_clone(key,kind,num,body,manual):
     # Do not turn combo-only hit escapes into neutral actions.
     if key in BOP43_G6 and num==410:return None
     if kind not in ('form','super','special','counter','charge','mobility'):return None
     if num not in BOP43_ROUTES[key]:return None
-    if manual and key not in ('enel','shanks'):return None
-    if manual and key=='shanks' and num not in (1500,1700,1800,3200,2000):return None
+    if manual and key not in ('enel','shanks','kuma','katakuri'):return None
+    if manual and key=='kuma' and num!=1650:return None
+    if manual and key=='katakuri' and num not in (1200,1280,3000,1600):return None
+    if manual and key=='shanks' and num not in (1500,1700,1800,3200,2000,3300,3305):return None
     # Source-reviewed command-only entries use the existing command/form/stance
     # prerequisites, plus conservative range; no charge or transformation fabricated.
     if manual:
         if key=='enel':
             reach=70 if num in (1050,1060,1070,1500) else 40
             body=_bop25_gate(body,f'P2BodyDist X = [-10,{reach}] && P2BodyDist Y = [-45,15]')
+        elif key=='kuma':body=_bop25_gate(body,'P2StateType = A && P2BodyDist X = [25,170]')
+        elif key=='katakuri':body=_bop25_gate(body,'P2BodyDist X = [20,220] && P2BodyDist Y = [-50,30]')
         else:body=_bop25_gate(body,'P2BodyDist X = [-10,85] && P2BodyDist Y = [-45,20]')
     if key=='shanks' and not manual:
         # Only standalone range RNG; do not remove conditionals that select a branch.
@@ -4081,10 +4273,11 @@ def apply_bop28(upstream):
                 candidates.setdefault(int(v),[]).append((path,h,b))
         r=bop30_profile(key,{**{kind:[] for kind in BOP30_KINDS},'reserve':0,'chargeExit':0,'commandFallback':[],'skipped':[],'catalog':list(catalog.values())}); new=[]
         if key in BOP43_ROUTES:r['expansionTuned']=True
-        if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,480,490,620]
+        if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,451,452,480,490,620]
+        if key=='katakuri':r['freeMeterRoutes']=[250,270,450,630,640,650]
         if key=='enel':r['freeMeterRoutes']=[1000,1010,1050,1060,1100,1110,1200,1210]
         if key=='kuma':r['freeMeterRoutes']=[1000,1100,1200,1300,1500,1600,1650,1700]
-        if key=='shanks':r['freeMeterRoutes']=[2000,2050,2100,2200,2300,2400,2500,2700,1500,1700,1800]
+        if key=='shanks':r['freeMeterRoutes']=[220,2000,2050,2100,2200,2300,2400,2500,2700,1500,1700,1800]
         if key=='pain':r['freeMeterRoutes']=[640] # audited StateDef 640 grants +100 Power
         if insertion is None:
             r['skipped'].append(['all',None,'no loaded -2 insertion point']);report[key]=r;continue
@@ -4109,7 +4302,7 @@ def apply_bop28(upstream):
                             (manual_variants if command else native_variants).append(c)
                     if key in BOP42_REVIEW and native_variants and kind!='charge' and not (key=='minato' and num in (3000,3100,30000)):
                         variants=native_variants;used_command=False
-                    if key in BOP43_ROUTES and native_variants:variants=native_variants;used_command=False
+                    if key in BOP43_ROUTES and native_variants and not ((key=='kuma' and num==1650) or (key=='katakuri' and num in (1200,1280,3000,1600)) or (key=='shanks' and num in (3300,3305))):variants=native_variants;used_command=False
                     clone=bop41_merge_routes(variants)
                     if clone:r.setdefault('auditedRoutes',[]).append(num)
                 for path,h,body in candidates.get(num,[]):
