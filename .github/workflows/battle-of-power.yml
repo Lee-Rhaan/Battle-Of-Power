@@ -1,4 +1,4 @@
-name: Battle of Power - Cached native build and Cloudflare deploy
+name: Battle of Power - Distributed qualification and Cloudflare deploy
 on:
   push:
     branches: [main]
@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       serial_smoke:
-        description: 'Run all required browser tests sequentially (low-memory fallback)'
+        description: 'Run every browser shard sequentially without reusing qualification records'
         type: boolean
         default: false
 permissions:
@@ -24,6 +24,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      qualification: ${{ steps.plan.outputs.qualification }}
+      asset_deploy: ${{ steps.asset_plan.outputs.deploy }}
+      native: ${{ steps.keys.outputs.native }}
     steps:
       - uses: actions/checkout@v4
       - name: Fetch upstream Ikemen GO browser port
@@ -50,7 +55,7 @@ jobs:
           # native inputs without re-reading gigabytes of checked-out assets.
           # Only known browser-only inputs may be excluded. No old native cache
           # may be used if a native input, upstream revision or toolchain changes.
-          native_inputs=$(git ls-tree HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/')
+          native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\//')
           upstream=$(git -C _fiiight rev-parse HEAD)
           codec=$(python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("bop", "tools/optimize-native.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.range_cache_identity())')
           native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
@@ -200,63 +205,168 @@ jobs:
         with:
           path: _bop-native
           key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
-      - name: Set up real Chromium regression environment
-        id: chromium
+      - name: Plan required independent browser qualifications
+        id: plan
+        env:
+          BOP_NATIVE_ID: ${{ steps.keys.outputs.native }}
         run: |
           set -euo pipefail
-          python3 -m pip install playwright
-          # Full Chromium in its modern headless mode for service-worker lifecycle tests.
-          python3 -m playwright install --with-deps --no-shell chromium
-          # The native cache stores native outputs only. The qualification cache
-          # also binds the exact browser scripts and runner/browser environment.
-          for f in _bop-native/bop-manifest.json _bop-native/roster-status.json bop-assets.js bop-worker.js; do test -s "$f"; done
+          matrix=$(python3 tools/optimize-native.py ci-plan _site)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          # Bind reuse to the complete native output/input identity, actual browser
+          # scripts, launcher and qualification source. Fresh navigation always runs.
           qualification=$({
-            printf '%s\n' '${{ steps.keys.outputs.native }}' "${ImageOS:-}" "${ImageVersion:-}"
-            sha256sum _bop-native/bop-manifest.json _bop-native/roster-status.json bop-assets.js bop-worker.js
+            printf '%s\n' "$BOP_NATIVE_ID"
+            sha256sum index.html bop-assets.js bop-worker.js tools/optimize-native.py
+            find _bop-native -type f ! -path '*/asset-blobs/*' -print0 | sort -z | xargs -0 sha256sum
+          } | sha256sum | cut -d ' ' -f1)
+          echo "qualification=$qualification" >> "$GITHUB_OUTPUT"
+          echo "Required matrix: $matrix"
+      - name: Create immutable test and deployment handoff
+        run: |
+          set -euo pipefail
+          mkdir -p _handoff
+          # Both directories contain content-addressed blobs. Hardlink matching
+          # full chunks before tarring so the ~1 GiB payload is transferred once.
+          # Split chunks and retained prior-release chunks remain independent.
+          python3 - <<'PY'
+          import os, hashlib
+          from pathlib import Path
+          source=Path('_site/native/asset-blobs')
+          count=0
+          for target in Path('_cloudflare-assets/public/assets').glob('*.bin'):
+              original=source/target.name
+              if original.is_file() and original.stat().st_size==target.stat().st_size:
+                  expected=target.stem
+                  if hashlib.sha256(original.read_bytes()).hexdigest()!=expected or hashlib.sha256(target.read_bytes()).hexdigest()!=expected:
+                      raise SystemExit('Content-addressed handoff mismatch: '+target.name)
+                  tmp=target.with_suffix('.link')
+                  os.link(original,tmp)
+                  os.replace(tmp,target)
+                  count+=1
+          print('Deduplicated identical deployment blobs:',count)
+          PY
+          tar -cf _handoff/site.tar _site _cloudflare-assets tools/optimize-native.py tools/cloudflare-assets.py
+          (cd _handoff && sha256sum site.tar > site.tar.sha256)
+      - name: Upload exact release to independent runners
+        uses: actions/upload-artifact@v4
+        with:
+          name: bop-site-${{ github.run_id }}
+          path: |
+            _handoff/site.tar
+            _handoff/site.tar.sha256
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Build summary
+        run: |
+          {
+            echo '## Battle of Power build preparation'
+            echo '- Native cache hit: ${{ steps.native_cache.outputs.cache-hit }}'
+            echo '- Required browser tests are distributed across separate runners.'
+            echo '- Deployment requires every qualification job to succeed.'
+          } >> "$GITHUB_STEP_SUMMARY"
+  qualify:
+    name: Qualify / ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.serial_smoke && 1 || 6 }}
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bop-site-${{ github.run_id }}
+          path: _handoff
+      - name: Verify and unpack exact packaged site
+        run: |
+          (cd _handoff && sha256sum -c site.tar.sha256)
+          tar -xf _handoff/site.tar
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up real Chromium regression environment
+        id: browser
+        env:
+          BOP_INPUT_ID: ${{ needs.build.outputs.qualification }}
+          BOP_SHARD: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright==1.65.3
+          python3 -m playwright install --with-deps --no-shell chromium
+          key=$({
+            printf '%s\n' "$BOP_INPUT_ID" "$BOP_SHARD" "${ImageOS:-}" "${ImageVersion:-}"
+            python3 --version
             python3 -m playwright --version
             python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()'
           } | sha256sum | cut -d ' ' -f1)
-          echo "qualification=$qualification" >> "$GITHUB_OUTPUT"
-      - name: Restore exact prior fighter qualification
-        id: qualification_cache
-        if: ${{ steps.native_cache.outputs.cache-hit == 'true' && !inputs.force_rebuild }}
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore exact prior successful shard
+        id: prior
+        if: ${{ matrix.group != 'navigation' && !inputs.force_rebuild && !inputs.serial_smoke }}
         uses: actions/cache/restore@v4
         continue-on-error: true
         with:
-          path: .bop-qualification
-          key: bop-fighter-qualification-v1-${{ steps.chromium.outputs.qualification }}
-      - name: Test actual packaged assets in Chromium before deploy
+          path: .bop-shard-pass
+          key: bop-qualified-shard-v1-${{ steps.browser.outputs.key }}
+      - name: Run required live browser qualification
         env:
-          BOP_QUALIFICATION_ID: ${{ steps.chromium.outputs.qualification }}
-          BOP_SMOKE_SERIAL: ${{ inputs.serial_smoke && '1' || '0' }}
+          BOP_CI_SHARD: ${{ matrix.name }}
+          BOP_SHARD_KEY: ${{ steps.browser.outputs.key }}
+          BOP_PRIOR_HIT: ${{ steps.prior.outputs.cache-hit }}
         run: |
-          unset BOP_REUSE_FIGHT_QUALIFICATION
-          if [ '${{ steps.native_cache.outputs.cache-hit }}' = 'true' ] && [ '${{ steps.qualification_cache.outputs.cache-hit }}' = 'true' ] && [ "${{ inputs.force_rebuild }}" != 'true' ] && [ "$BOP_SMOKE_SERIAL" != '1' ] && [ -f .bop-qualification/pass ] && [ "$(cat .bop-qualification/pass)" = "$BOP_QUALIFICATION_ID" ]; then
-            export BOP_REUSE_FIGHT_QUALIFICATION=1
+          set -euo pipefail
+          if [ "$BOP_PRIOR_HIT" = 'true' ] && [ -f .bop-shard-pass/pass ] && [ "$(cat .bop-shard-pass/pass)" = "$BOP_SHARD_KEY" ]; then
+            echo "Exact previously successful qualification reused: $BOP_CI_SHARD"
+          else
+            rm -rf .bop-shard-pass
+            python3 tools/optimize-native.py ci-shard _site
+            mkdir -p .bop-shard-pass
+            printf '%s\n' "$BOP_SHARD_KEY" > .bop-shard-pass/pass
           fi
-          python3 tools/optimize-native.py smoke _site
-          mkdir -p .bop-qualification
-          printf '%s\n' "$BOP_QUALIFICATION_ID" > .bop-qualification/pass
-      - name: Save successful fighter qualification
-        if: ${{ steps.qualification_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+      - name: Save successful independent qualification
+        if: ${{ matrix.group != 'navigation' && steps.prior.outputs.cache-hit != 'true' && !inputs.force_rebuild && !inputs.serial_smoke }}
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
-          path: .bop-qualification
-          key: bop-fighter-qualification-v1-${{ steps.chromium.outputs.qualification }}
+          path: .bop-shard-pass
+          key: bop-qualified-shard-v1-${{ steps.browser.outputs.key }}
+  publish:
+    name: Publish qualified release
+    needs: [build, qualify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bop-site-${{ github.run_id }}
+          path: _handoff
+      - name: Verify and unpack qualified release
+        run: |
+          (cd _handoff && sha256sum -c site.tar.sha256)
+          tar -xf _handoff/site.tar
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up production-loader browser verification
+        run: |
+          python3 -m pip install playwright==1.65.3
+          python3 -m playwright install --with-deps --no-shell chromium
       - name: Set up Cloudflare deployment tooling
-        if: ${{ steps.asset_plan.outputs.deploy == 'true' }}
+        if: ${{ needs.build.outputs.asset_deploy == 'true' }}
         uses: actions/setup-node@v6
         with:
           node-version: '24'
       - name: Install static asset deployment CLI
-        if: ${{ steps.asset_plan.outputs.deploy == 'true' }}
+        if: ${{ needs.build.outputs.asset_deploy == 'true' }}
         working-directory: _cloudflare-assets
         run: |
           npm init -y >/dev/null
           npm install --no-save --package-lock=false wrangler@4
       - name: Deploy production Cloudflare static assets
-        if: ${{ steps.asset_plan.outputs.deploy == 'true' }}
+        if: ${{ needs.build.outputs.asset_deploy == 'true' }}
         working-directory: _cloudflare-assets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -269,25 +379,16 @@ jobs:
           python3 tools/cloudflare-assets.py prune _site
           python3 tools/cloudflare-assets.py verify _site _cloudflare-assets
           python3 tools/cloudflare-assets.py report _site _cloudflare-assets
-      - name: Build summary
+      - name: Qualification and deployment summary
         run: |
-          {
-            echo '## Battle of Power build'
-            if [ '${{ steps.native_cache.outputs.cache-hit }}' = 'true' ]; then
-              echo '- Native cache: HIT — roster preparation, native patching, Go self-test, WASM compilation and asset packaging reused.'
-            else
-              echo '- Native cache: MISS — rebuilt native engine and roster.'
-            fi
-            echo '- Range cache match: ${{ steps.range_cache.outputs.cache-matched-key }}'
-            echo '- Browser scripts, release identity, asset validation and required Chromium smoke tests: refreshed.'
-            echo "- Published size: $(du -sh _site | cut -f1)"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo 'All required independent browser qualifications passed.' >> "$GITHUB_STEP_SUMMARY"
+          echo "Published size: $(du -sh _site | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
   deploy:
-    needs: build
+    needs: publish
     runs-on: ubuntu-latest
     environment:
       name: github-pages
