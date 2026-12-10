@@ -1,4 +1,4 @@
-name: Battle of Power - Distributed qualification and Cloudflare deploy
+name: Battle of Power - Fast cached distributed build and Cloudflare deploy
 on:
   push:
     branches: [main]
@@ -30,7 +30,19 @@ jobs:
       asset_deploy: ${{ steps.asset_plan.outputs.deploy }}
       native: ${{ steps.keys.outputs.native }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout lightweight build inputs
+        uses: actions/checkout@v4
+        with:
+          # Non-cone patterns avoid downloading large root archives or roster
+          # parts until the exact native cache has actually missed.
+          sparse-checkout: |
+            /index.html
+            /README.md
+            /bop-assets.js
+            /bop-worker.js
+            /tools/
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
       - name: Fetch upstream Ikemen GO browser port
         uses: actions/checkout@v4
         with:
@@ -63,6 +75,9 @@ jobs:
           echo "codec=$codec" >> "$GITHUB_OUTPUT"
           media=$({ python3 --version; python3 -c 'import PIL,zlib,platform; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION,platform.machine())'; ffmpeg -version; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
           echo "media=$media" >> "$GITHUB_OUTPUT"
+          # Immutable Git tree ID for source objects, separate from the optimizer.
+          roster=$(git rev-parse HEAD:mugen-packs)
+          echo "roster=$roster" >> "$GITHUB_OUTPUT"
           echo "Upstream: $upstream"
           echo "Native cache identity: $native"
       - name: Restore exact native build
@@ -73,6 +88,34 @@ jobs:
         with:
           path: _bop-native
           key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
+      - name: Restore reusable Git source objects on native miss
+        id: source_cache
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          # Only immutable Git object packs; never cache Git config, credentials,
+          # refs, index, working files, or the upstream checkout.
+          path: .git/objects/pack
+          key: bop-source-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.roster }}
+          restore-keys: |
+            bop-source-objects-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Materialize exact source tree only on native miss
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          # Git resolves the current commit and fetches missing objects, even
+          # after a partial cache hit. Never use a stale working-tree archive.
+          git sparse-checkout disable
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -d mugen-packs
+      - name: Save reusable Git source objects
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.source_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .git/objects/pack
+          key: bop-source-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.roster }}
       - name: Restore reusable asset compression cache
         id: range_cache
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
@@ -259,6 +302,29 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      - name: Create lightweight publish handoff when remote assets are unchanged
+        if: ${{ steps.asset_plan.outputs.deploy == 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p _publish_handoff
+          # The complete test tar is already immutable and uploaded. Only prune
+          # the publication copy after that; publish still verifies all remote
+          # chunks and the production browser loader before Pages deployment.
+          python3 tools/cloudflare-assets.py prune _site
+          tar --exclude='_cloudflare-assets/public/assets' -cf _publish_handoff/site.tar _site _cloudflare-assets tools/optimize-native.py tools/cloudflare-assets.py
+          (cd _publish_handoff && sha256sum site.tar > site.tar.sha256)
+      - name: Upload lightweight publish handoff
+        if: ${{ steps.asset_plan.outputs.deploy == 'false' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bop-publish-${{ github.run_id }}
+          path: |
+            _publish_handoff/site.tar
+            _publish_handoff/site.tar.sha256
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
       - name: Build summary
         run: |
           {
@@ -277,18 +343,10 @@ jobs:
       max-parallel: ${{ inputs.serial_smoke && 1 || 6 }}
       matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: bop-site-${{ github.run_id }}
-          path: _handoff
-      - name: Verify and unpack exact packaged site
-        run: |
-          (cd _handoff && sha256sum -c site.tar.sha256)
-          tar -xf _handoff/site.tar
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Set up real Chromium regression environment
+      - name: Resolve exact qualification key before downloading assets
         id: browser
         env:
           BOP_INPUT_ID: ${{ needs.build.outputs.qualification }}
@@ -296,7 +354,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install playwright==1.65.3
-          python3 -m playwright install --with-deps --no-shell chromium
           key=$({
             printf '%s\n' "$BOP_INPUT_ID" "$BOP_SHARD" "${ImageOS:-}" "${ImageVersion:-}"
             python3 --version
@@ -312,7 +369,8 @@ jobs:
         with:
           path: .bop-shard-pass
           key: bop-qualified-shard-v1-${{ steps.browser.outputs.key }}
-      - name: Run required live browser qualification
+      - name: Decide whether live qualification is required
+        id: decision
         env:
           BOP_CI_SHARD: ${{ matrix.name }}
           BOP_SHARD_KEY: ${{ steps.browser.outputs.key }}
@@ -320,15 +378,64 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$BOP_PRIOR_HIT" = 'true' ] && [ -f .bop-shard-pass/pass ] && [ "$(cat .bop-shard-pass/pass)" = "$BOP_SHARD_KEY" ]; then
+            echo "live=false" >> "$GITHUB_OUTPUT"
             echo "Exact previously successful qualification reused: $BOP_CI_SHARD"
           else
             rm -rf .bop-shard-pass
-            python3 tools/optimize-native.py ci-shard _site
-            mkdir -p .bop-shard-pass
-            printf '%s\n' "$BOP_SHARD_KEY" > .bop-shard-pass/pass
+            echo "live=true" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/download-artifact@v4
+        if: ${{ steps.decision.outputs.live == 'true' }}
+        with:
+          name: bop-site-${{ github.run_id }}
+          path: _handoff
+      - name: Verify and unpack exact packaged site
+        if: ${{ steps.decision.outputs.live == 'true' }}
+        run: |
+          set -euo pipefail
+          (cd _handoff && sha256sum -c site.tar.sha256)
+          tar -xf _handoff/site.tar
+      - name: Restore pinned Chromium download
+        if: ${{ steps.decision.outputs.live == 'true' && !inputs.force_rebuild }}
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/ms-playwright
+          key: bop-playwright-v1-${{ runner.os }}-${{ runner.arch }}-1.65.3-chromium
+      - name: Install and probe exact Chromium only when needed
+        if: ${{ steps.decision.outputs.live == 'true' }}
+        run: |
+          set -euo pipefail
+          # Hosted runners normally include most dependencies. Probe the exact
+          # browser/channel and install missing OS packages only if required.
+          probe() {
+            python3 - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser=p.chromium.launch(channel='chromium',headless=True,args=['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage'])
+              try:
+                  page=browser.new_page()
+                  assert page.evaluate('Boolean(document.createElement("canvas").getContext("webgl2"))'), 'WebGL2 unavailable'
+              finally:
+                  browser.close()
+          PY
+          }
+          if ! python3 -m playwright install --no-shell chromium || ! probe; then
+            python3 -m playwright install --with-deps --no-shell chromium
+            probe
+          fi
+      - name: Run required live browser qualification
+        if: ${{ steps.decision.outputs.live == 'true' }}
+        env:
+          BOP_CI_SHARD: ${{ matrix.name }}
+          BOP_SHARD_KEY: ${{ steps.browser.outputs.key }}
+        run: |
+          set -euo pipefail
+          python3 tools/optimize-native.py ci-shard _site
+          mkdir -p .bop-shard-pass
+          printf '%s\n' "$BOP_SHARD_KEY" > .bop-shard-pass/pass
       - name: Save successful independent qualification
-        if: ${{ matrix.group != 'navigation' && steps.prior.outputs.cache-hit != 'true' && !inputs.force_rebuild && !inputs.serial_smoke }}
+        if: ${{ matrix.group != 'navigation' && steps.decision.outputs.live == 'true' && steps.prior.outputs.cache-hit != 'true' && !inputs.force_rebuild && !inputs.serial_smoke }}
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
@@ -341,19 +448,45 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: bop-site-${{ github.run_id }}
+          name: ${{ needs.build.outputs.asset_deploy == 'false' && format('bop-publish-{0}', github.run_id) || format('bop-site-{0}', github.run_id) }}
           path: _handoff
       - name: Verify and unpack qualified release
         run: |
+          set -euo pipefail
           (cd _handoff && sha256sum -c site.tar.sha256)
           tar -xf _handoff/site.tar
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Restore pinned Chromium download
+        if: ${{ !inputs.force_rebuild }}
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/ms-playwright
+          key: bop-playwright-v1-${{ runner.os }}-${{ runner.arch }}-1.65.3-chromium
       - name: Set up production-loader browser verification
         run: |
           python3 -m pip install playwright==1.65.3
-          python3 -m playwright install --with-deps --no-shell chromium
+          set -euo pipefail
+          # Hosted runners normally include most dependencies. Probe the exact
+          # browser/channel and install missing OS packages only if required.
+          probe() {
+            python3 - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser=p.chromium.launch(channel='chromium',headless=True,args=['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage'])
+              try:
+                  page=browser.new_page()
+                  assert page.evaluate('Boolean(document.createElement("canvas").getContext("webgl2"))'), 'WebGL2 unavailable'
+              finally:
+                  browser.close()
+          PY
+          }
+          if ! python3 -m playwright install --no-shell chromium || ! probe; then
+            python3 -m playwright install --with-deps --no-shell chromium
+            probe
+          fi
       - name: Set up Cloudflare deployment tooling
         if: ${{ needs.build.outputs.asset_deploy == 'true' }}
         uses: actions/setup-node@v6
