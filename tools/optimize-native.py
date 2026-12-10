@@ -241,6 +241,10 @@ def patch_shell(web):
         r"<script\b(?=[^>]*\bsrc\s*=\s*[\"'](?:\./)?loader\.js(?:\?[^\"']*)?[\"'])[^>]*>\s*</script\s*>",
         '', text, flags=re.I)
     print(f'Optional upstream ZIP importer disabled ({removed} script includes removed)')
+    # Battle of Power owns touch input through BOP422TouchMask. Upstream touch.js
+    # independently creates #ikemen-touch and synthesizes keyboard events.
+    # Do not load a second input system (CSS alone leaves its listeners alive).
+    text=bopben_single_touch(text)
     # The modern UI owns fullscreen and the optional battle-only orientation lock.
     text=re.sub(r'<script\b[^>]*\bsrc=["\'](?:\./)?fullscreen\.js["\'][^>]*>\s*</script\s*>','',text,flags=re.I)
     text=text.replace('</head>','<style>#credit{display:none}html.bop-dev #credit{display:block}</style><script>if(new URLSearchParams(location.search).get("dev")==="1")document.documentElement.classList.add("bop-dev")</script></head>',1)
@@ -1332,6 +1336,7 @@ def verify_site(site):
     build=json.loads((site/'build.json').read_text())
     assert build['version']==m['release']==GAME_VERSION and build['id']==m['buildId'] and build['id'] in (site/'sw.js').read_text() and build['id'] in (web/'index.html').read_text(), 'Build identity mismatch'
     assert f"COMBAT_REV='{GAME_VERSION}'" in (web/'bop-assets.js').read_text(), 'Browser/native release mismatch: upload both update files before deploying'
+    assert not BOPBEN_LEGACY_TOUCH.search((web/'index.html').read_text()), 'Upstream duplicate touch script packaged'
     assert not (web/'content.zip').exists() and not (web/'ikemen.wasm').exists()
     motif_entry=next((e for e in m['entries'] if e['path'].lower()=='data/ikemen1/system.def'),None)
     if motif_entry:
@@ -1605,6 +1610,11 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                 if seconds is not None:assert seconds*stage[3]<=rule[3]<(seconds+1)*stage[3],(mode,rule,stage)
                 if stage_id is not None:assert stage[2]==stage_id,(mode,stage,stage_id)
             page.locator('#bop-touch-pad').wait_for(state='visible',timeout=30000)
+            assert page.locator('#bop-touch-pad').count()==1, 'Duplicate Battle of Power pad'
+            assert page.locator('#ikemen-touch').count()==0, 'Upstream duplicate touch overlay mounted'
+            assert page.evaluate("typeof window.__ikemenTouch === 'undefined'"), 'Upstream touch listeners loaded'
+            assert page.locator('#bop-touch-pad .bop-dpad').count()==1, 'Duplicate movement pad'
+            assert page.locator('#bop-touch-pad button').count()==7, 'Unexpected battle button count'
             page.locator('#bop-battle-exit').wait_for(state='visible',timeout=30000)
             # Touch attack button during intro, then wait for a real active-round heartbeat.
             key=page.locator('#bop-touch-pad button[aria-label="A"]')
@@ -1868,6 +1878,7 @@ def native_selftest(upstream):
     bop40_selftest()
     bop44_selftest()
     bop50_selftest()
+    bopben_collision_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
     # Also compile its WebAssembly finalizer path. This is not a full match test.
     import tempfile
@@ -5412,6 +5423,7 @@ def bop50_prepare(upstream):
         ben_balance=bopben_balance(d,files,refs) if d.name in BOP_BEN_KEYS else None
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
         if ben_balance is not None:report[d.name]['benBalance']=ben_balance
+        if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
 
@@ -6046,6 +6058,146 @@ def bopbuild_navigation(args,port,expansion_ids,universal_ids):
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         futures=[pool.submit(run,group) for group in ('base','universal')]
         for future in futures:future.result()
+
+
+
+# BOP 4.2.3: final Ben melee geometry pass and single touch owner.
+BOPBEN_LEGACY_TOUCH=re.compile(r"<script\b(?=[^>]*\bsrc\s*=\s*['\"](?:\./)?touch\.js(?:\?[^'\"]*)?['\"])[^>]*>\s*</script\s*>",re.I)
+def bopben_single_touch(html):
+    html,n=BOPBEN_LEGACY_TOUCH.subn('',html)
+    print('Upstream duplicate touch script disabled:',n,flush=True)
+    return html
+
+# Reviewed literal animation IDs from physical strike / combo states in the
+# 2019 and 2024 packs. Master Control labels many ordinary punches as SP, so
+# blindly filtering HitDef attr=NA would miss most of that character's melee.
+# Exclude transformation bursts, beam/sonic attacks, independent projectiles,
+# grabs, fullscreen hypers and other ambiguous special attacks.
+BOPBEN_MELEE_ANIMS={
+ 'ben_master_control':{200,300,400,1020,1030,1040,2020,2030,2040,3020,3030,3040,4020,4030,6020,6030,7021,7030,7040,8020,8030,9020,9030,9040,9520,13020,13030,13040,14020,14030,22020,22030,22040,110022,110030,133020,133040,150020,150030,150040,160020,160030,160040,170020,180020,180030,316020,316030,326020,326030,326040,336020,336040},
+ 'ben_ultimate_alien':{200,210,220,1600,1705,1706,1707,2200,2205,2210,2215,2230,2240,2600,3200,3205,3210,3215,3220,3600,4200,4205,4210,4220,4600,10200,10220,12200,12205,12210,14200,14205,14210,14220,14230,14240,14600,16200,16205,16210,16225,16240,16706,16707,16708,18220,22200,22210,22220,22230,24200,24205,24210,24230,24600,26200,26205,26210,26600,26601,28200,28205,28210,28600,28601,30200,30205,30220,34200,34210,36200,36205,36210,38200,38205,38210,40200,40205,40210,40215,40220,40225,40230,40600,42200,42205,42210,42215,42230,42240,42600,44200,44205,44210,44215,44230,44600,46200,46205,46600,48200,48205,48210,48220,50200,52200,52205,52220,52230,52600,54200,54205,54210,54220,54230,54240,56200,58200,58205,58210,58220}
+}
+
+def bopben_sprite_extents(data):
+    # Real SFF sprite dimensions and signed origin, not global attack.dist
+    # (that field determines guard detection, not physical hit overlap).
+    dims=bop50_sprite_sizes(data);out={}
+    if data[15]==1:
+        count,off=struct.unpack_from('<II',data,20)
+        for i in range(count):
+            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,off)
+            dim=dims.get((g,n))
+            if dim and size:out.setdefault((g,n),(*dim,x,y))
+            off=nxt
+    else:
+        off,count=struct.unpack_from('<II',data,36)
+        for i in range(count):
+            g,n,w,h,x,y,link,fmt,depth,offset,size,pal,flags=struct.unpack_from('<4H2hHBBIIHH',data,off+i*28)
+            if size and w and h:out.setdefault((g,n),(w,h,x,y))
+    return out
+
+BOPBEN_ACTION=re.compile(r'^\s*\[Begin Action\s+(-?\d+)\s*\]',re.I)
+BOPBEN_BOX_DECL=re.compile(r'^\s*Clsn1(Default)?\s*:\s*(\d+)\s*$',re.I)
+BOPBEN_BOX=re.compile(r'^(\s*Clsn1\[\d+\]\s*=\s*)(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)(\s*)$',re.I)
+BOPBEN_FRAME=re.compile(r'^\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*(?:,\s*(.*))?$',re.I)
+
+def bopben_trim_air(raw,extents,reviewed):
+    # Change only horizontal overhang of authored attack rectangles on known
+    # melee animations. Leave Clsn2, timings, animation order, flips, offsets,
+    # invisible/linked sprites, projectiles and non-melee actions unchanged.
+    # Use a conservative margin; do not tighten small hand-drawn discrepancies.
+    lines=raw.splitlines(keepends=True);output=[]; action=None; default=[]; local=None; active=None; expected=0
+    report={'reviewedActions':len(reviewed),'foundActions':0,'meleeFramesInspected':0,'framesCorrected':0,'attackBoxesCorrected':0,'maxOverhangRemovedSourcePixels':0,'disjointBoxesPreserved':0,'unresolvedOrTransformedFrames':0,'actionsCorrected':[]}
+    seen=set();changed=set()
+    def finish_decl():
+        nonlocal active
+        if active is not None and len(active)!=expected:raise ValueError('Incomplete Clsn1 block, action '+str(action))
+        active=None
+    for line in lines:
+        code=line.rstrip('\r\n').split(';',1)[0]
+        match=BOPBEN_ACTION.match(code)
+        if match:
+            if action in reviewed:finish_decl()
+            action=int(match[1]);default=[];local=None;active=None;expected=0
+            if action in reviewed:seen.add(action)
+        if action not in reviewed:output.append(line);continue
+        decl=BOPBEN_BOX_DECL.fullmatch(code)
+        if decl:
+            finish_decl();expected=int(decl[2]);active=[]
+            if decl[1]:default=active
+            else:local=active
+            output.append(line);continue
+        box=BOPBEN_BOX.fullmatch(code)
+        if box and active is not None:
+            active.append((len(output),tuple(int(box[i]) for i in (2,3,4,5))))
+            output.append(line);continue
+        frame=BOPBEN_FRAME.fullmatch(code)
+        if frame:
+            finish_decl();boxes=default if local is None else local
+            if boxes:
+                g,n,dx,dy,duration=map(int,frame.groups()[:5]);options=(frame[6] or '').strip().upper()
+                sprite=extents.get((g,n))
+                # AIR offsets/flip/scaling semantics vary across legacy formats;
+                # only correct untransformed sprite frames with reliable origins.
+                if not sprite or dx or dy or options.strip(', '):report['unresolvedOrTransformedFrames']+=1
+                else:
+                    w,h,x,y=sprite;report['meleeFramesInspected']+=1
+                    margin=max(6,min(12,round(w*.12)));lo=-x-margin;hi=w-x+margin
+                    edits=[]
+                    for idx,coords in boxes:
+                        a,b,c,d=coords;left,right=sorted((a,c));nl=max(left,lo);nr=min(right,hi)
+                        excess=max(0,lo-left,right-hi)
+                        if nr<=nl:
+                            report['disjointBoxesPreserved']+=1;edits.append((idx,coords,False));continue
+                        if excess<8:edits.append((idx,coords,False));continue
+                        new=(nl,b,nr,d) if a<=c else (nr,b,nl,d)
+                        edits.append((idx,new,True));report['attackBoxesCorrected']+=1
+                        report['maxOverhangRemovedSourcePixels']=max(report['maxOverhangRemovedSourcePixels'],excess)
+                    if any(e[2] for e in edits):
+                        report['framesCorrected']+=1;changed.add(action)
+                        if local is None:
+                            # Clsn1Default persists across frames: create a local
+                            # override only for the affected frame, never rewrite
+                            # the default or alter following frames.
+                            nl='\r\n' if line.endswith('\r\n') else '\n'
+                            output.append(f'Clsn1: {len(edits)}'+nl)
+                            for i,(_,coords,_) in enumerate(edits):output.append(f'  Clsn1[{i}] = '+', '.join(map(str,coords))+nl)
+                        else:
+                            for idx,coords,edited in edits:
+                                if not edited:continue
+                                old=output[idx];eol='\r\n' if old.endswith('\r\n') else '\n' if old.endswith('\n') else ''
+                                base=old.rstrip('\r\n');body,sep,comment=base.partition(';');m=BOPBEN_BOX.fullmatch(body)
+                                output[idx]=m[1]+', '.join(map(str,coords))+m[6]+(sep+comment if sep else '')+eol
+            local=None
+        output.append(line)
+    if action in reviewed:finish_decl()
+    report['foundActions']=len(seen);report['actionsCorrected']=sorted(changed)
+    return ''.join(output),report
+
+
+def bopben_melee_collision(d,refs,files):
+    air=bop27_path(d,refs['anim']);sprite=bop27_path(d,refs['sprite'])
+    raw=air.read_bytes().decode('latin1');extents=bopben_sprite_extents(sprite.read_bytes())
+    new,report=bopben_trim_air(raw,extents,BOPBEN_MELEE_ANIMS[d.name])
+    if report['foundActions']<30 or not report['meleeFramesInspected']:raise ValueError(d.name+': melee audit anchors missing')
+    if new!=raw:air.write_bytes(new.encode('latin1'))
+    print('Ben melee collision audit:',d.name,json.dumps(report),flush=True)
+    return report
+
+
+def bopben_collision_selftest():
+    fixture='[Begin Action 200]\nClsn1Default: 1\n Clsn1[0] = -10, -20, 95, 0\n0,0,0,0,3\n0,1,0,0,3\nClsn1: 1\n Clsn1[0] = -10, -20, 95, 0 ; local\n0,0,0,0,3\n[Begin Action 999]\nClsn1: 1\n Clsn1[0] = -500, -50, 500, 0\n0,0,0,0,3\n'
+    extents={(0,0):(40,50,20,50),(0,1):(120,50,20,50)}
+    patched,r=bopben_trim_air(fixture,extents,{200})
+    assert r['framesCorrected']==2 and r['attackBoxesCorrected']==2,r
+    assert 'Clsn1Default: 1\n Clsn1[0] = -10, -20, 95, 0' in patched
+    assert 'Clsn1[0] = -10, -20, 26, 0' in patched and '; local' in patched
+    assert patched.split('[Begin Action 999]')[1]==fixture.split('[Begin Action 999]')[1]
+    assert bopben_trim_air(patched,extents,{200})[0]==patched
+    html='<script src="main.js"></script>\n<script src="touch.js"></script>\n<script src="bop-assets.js"></script>'
+    cleaned=bopben_single_touch(html)
+    assert 'touch.js' not in cleaned and 'main.js' in cleaned and 'bop-assets.js' in cleaned
+    print('Ben melee geometry and single-touch regression tests passed',flush=True)
 
 
 if __name__=='__main__':
