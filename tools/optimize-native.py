@@ -1685,6 +1685,8 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             assert result in ('completed','draw'),(key,result)
             qualification_key=key+' vs '+opponent if requested_opponent else key
             qualifications[qualification_key]=bop50_match_result(key,events,result)
+            if key in BOP_BEN_KEYS or opponent in BOP_BEN_KEYS:
+                qualifications[qualification_key]['omnitrixObservation']=bopben_watch_samples(key,opponent,events)
             if key in BOP_BEN_KEYS:
                 qualifications[qualification_key]['balanceObservation']=bopben_sample_check(key,events)
             btn('Training').wait_for(state='visible',timeout=30000)
@@ -1883,6 +1885,7 @@ def native_selftest(upstream):
     bop44_selftest()
     bop50_selftest()
     bopben_collision_selftest()
+    bopben_watch_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
     # Also compile its WebAssembly finalizer path. This is not a full match test.
     import tempfile
@@ -3414,6 +3417,8 @@ def bop40_rank_block(raw,r):
             common+=['(Map(bop33_save) <= 0 || Map(bop40_goal) = '+str(num)+')']
         elif kind in ('form','special','super') and num not in r.get('freeMeterRoutes',[]):common+=['(Map(bop33_save) <= 0 || Map(bop40_goal) = '+str(num)+(' || MoveType = A || Life < LifeMax * 0.22)' if reviewed else ' || MoveType = A || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)')]
         if kind=='form':gates=[(g,'('+v+' || (P2MoveType = I && !InGuardDist))' if g=='triggerall' and v.startswith('(P2BodyDist X >= 45 || P2MoveType = H') else v) for g,v in gates]
+        # Ben's watch cooldown is also checked at same-pass ranked execution.
+        if any('Map(bop_ben_watch_until)' in v for _,v in gates):common+=['GameTime >= Map(bop_ben_watch_until)']
         first=lines([('triggerall',v) for v in common]);base=lines(gates)
         probe=f'\n[State -2, BOP40 eligible {kind} {num}]\ntype = MapSet\n'+first+base+f'map = "bop40_eligible_{num}"\nvalue = {stamp}\n\n'
         choose=f'\n[State -2, BOP40 rank {kind} {num}]\ntype = MapSet\n'+first+f'triggerall = {elig} = {stamp}\ntrigger1 = {rank} > Map(bop33_pick)\nmap = "bop33_pick"\nvalue = {rank}\n\n'
@@ -5490,6 +5495,8 @@ def bop50_discover(files,catalog):
 
 
 def bop50_clone(key,kind,num,body,item):
+    if key=='ben_master_control' and num==10000:return None # manual Omnitrix menu is not a CPU route
+    if key=='ben_ultimate_alien' and num==301:return None # stale selector, native 300 is authoritative
     tr=' '.join(x for _,x in bop28_triggers(body));manual=bool(re.search(r'(?i)\bcommand\b',tr))
     if re.search(r'(?i):=|\b(?:debug|cheat|testmode|partner)\b',tr) or not re.search(r'(?i)\b(?:command|ailevel)\b',tr):return None
     ev=item.get('universalEvidence',{})
@@ -5607,6 +5614,120 @@ def bopben_round_flags(body):
     body=re.sub(r'(?im)^[ \t]*flag(?:2|3)?[ \t]*=[^\r\n]*(?:\r?\n|$)','',body)
     for k,v in zip(fields,kept):body=_bop25_set(body,k,v)
     return body,True
+
+
+# Omnitrix browsing must be interruptible and must never depend on cosmetic helpers.
+BOPBEN_WATCH_STATES={'ben_master_control':{10000,10001},'ben_ultimate_alien':{300,301}}
+BOPBEN_MASTER_TRANSFORM=set(range(9001,9010))|set(range(9991,9998))|{99999,10000000}
+BOPBEN_WATCH_COOLDOWN=240
+
+def bopben_watch_fix(d,files):
+    key=d.name; master=key=='ben_master_control'; watch=BOPBEN_WATCH_STATES[key]
+    report={}
+    def mark(k):report[k]=report.get(k,0)+1
+    def replace_triggers(b,expr):
+        b=re.sub(r'(?im)^[ \t]*trigger(?:all|\d+)[ \t]*=[^\r\n]*(?:\r?\n|$)','',b)
+        return _bop25_gate(b,expr).replace('triggerall = '+expr,'trigger1 = '+expr,1)
+    def next_trigger(b,expr):
+        nums=[int(g[7:]) for g,_ in bop28_triggers(b) if g!='triggerall']
+        return b.rstrip()+f'\ntrigger{max(nums,default=0)+1} = {expr}\n\n'
+    def stamp(n):
+        return f'\n[State {n}, BOP Omnitrix retry cooldown]\ntype = MapSet\ntriggerall = !IsHelper && RoundState = 2\ntrigger1 = 1\nmap = "bop_ben_watch_until"\nvalue = GameTime + {BOPBEN_WATCH_COOLDOWN}\nignorehitpause = 1\n\n'
+    def fix(n,k,h,b):
+        if n is None:return b
+        if k=='statedef' and n in watch:
+            mark('watchStates');return b.rstrip()+'\n'+stamp(n)
+        if k!='state':return b
+        t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
+        # All literal entry routes, including positive-state common movement routes,
+        # inherit the same guard. The AI route compiler retains this non-input predicate.
+        if t in ('changestate','selfstate') and v.isdigit() and int(v) in watch and n not in watch:
+            b=_bop25_gate(b,'!AILevel || (!IsHelper && GameTime >= Map(bop_ben_watch_until) && !InGuardDist && P2MoveType != A)');mark('entryCooldown')
+            if master and v=='10000':b=_bop25_gate(b,'AILevel = 0')
+            if not master and v=='300':b=_bop25_gate(b,'!AILevel || (Var(2) = 0 && Var(53) >= 950)')
+        if n in (-1,-2,-3) and t=='nothitby':
+            b=_bop25_gate(b,'IsHelper || ('+' && '.join('StateNo != '+str(x) for x in sorted(watch))+')');mark('passiveImmunityExcludedFromWatch')
+        if n in watch and t=='nothitby':
+            mark('watchImmunityRemoved');return _bop25_set(b,'type','Null')
+        if master and n==10001 and t=='changestate' and v in {str(x) for x in BOPBEN_MASTER_TRANSFORM}:
+            b,c=re.subn(r'(?im)^[ \t]*triggerall[ \t]*=[ \t]*numhelper\(9050\)\s*=\s*1[ \t]*(?:;[^\r\n]*)?(?:\r?\n|$)','',b)
+            if c:mark('cosmeticHelperDependenciesRemoved')
+            if v=='9997' and re.search(r'(?i)var\(1\)\s*=\s*15\b',txt):
+                b=_bop25_set(b,'value','9996');mark('nativeForm15RouteRestored')
+            if v=='9001':
+                # At tick 45 the native RNG has finished. Recover only an invalid
+                # selection, keeping the original unlocked-form conditions otherwise.
+                fallback='type = VarSet\ntriggerall = Time >= 45\ntrigger1 = Var(1) < 1 || Var(1) > 17 && Var(1) != 22\nv = 1\nvalue = 1 + Random % 16\n\n'
+                return fallback+h+b
+        if master and n in (10000,10001) and t=='changestate' and v=='0' and re.search(r'(?i)numhelper\(9050\)\s*=\s*0',txt):
+            mark('boundedWatchExit')
+            if n==10001:return replace_triggers(b,'Time >= 65')
+            return next_trigger(b,'Time >= ifelse(AILevel > 0,65,300)')
+        if not master and n==300 and t=='varset' and _bop25_field(b,'v')=='2' and v=='1+random%28':
+            b=replace_triggers(b,'Time >= 25 && Var(2) = 0');mark('robustFormCommit')
+        if not master and n==300 and t=='changestate' and v=='0':
+            b=next_trigger(b,'Time >= 50');mark('boundedWatchExit')
+        if master and n in BOPBEN_MASTER_TRANSFORM:
+            if t=='nothitby':
+                b=_bop25_gate(b,'Time < 45');mark('cinematicImmunityBounded')
+            if t=='changestate' and v in ('0','11011') and re.search(r'(?i)animtime\s*=\s*0',txt):
+                b=next_trigger(b,'Time >= '+str(145 if n==10000000 else 110));mark('boundedTransformationExit')
+        if master and n in (9050,9054) and t=='changeanim' and v.isdigit():
+            b=_bop25_gate(b,'Anim != '+v);mark('selectorAnimationRestartRemoved')
+        if master and n==10001 and t in ('playsnd','envshake') and re.search(r'(?i)var\(1\)|numhelper\(9050\)',txt):
+            b=_bop25_set(b,'persistent','0');mark('selectionEffectThrottle')
+        if master and n in watch and t=='helper' and _bop25_field(b,'id')=='9050':
+            b=_bop25_gate(b,'NumHelper(9050) = 0');b=_bop25_set(b,'persistent','0');mark('selectorHelperGuard')
+        return b
+    for p in files:
+        if not master:
+            # State 301 is an unused copied selector with destinations that are
+            # not valid root transformation states in this pack. Route it to the
+            # actual native state 300 (which commits Var(2)), not those stale IDs.
+            raw=p.read_bytes().decode('latin1');blocks=_bop25_blocks(raw)
+            for i,(a,z,n,k,h,b) in enumerate(blocks):
+                if n==301 and k=='statedef':
+                    end=next((x[0] for x in blocks[i+1:] if x[3]=='statedef'),len(raw))
+                    bridge='\n[State 301, BOP native selector bridge]\ntype = ChangeState\ntrigger1 = 1\nvalue = ifelse(Var(2) = 0,300,0)\nctrl = ifelse(Var(2) = 0,0,1)\n\n'
+                    raw=raw[:a]+h+b.rstrip()+'\n'+bridge+raw[end:]
+                    p.write_bytes(raw.encode('latin1'));mark('legacySelectorBridge');break
+        _bop25_modify(p,fix)
+    # The bridge must not create an immunity window; it immediately enters 300.
+    if report.get('watchStates')!=2 or report.get('boundedWatchExit',0)<1 or report.get('watchImmunityRemoved',0)!=(2 if master else 1):
+        raise ValueError(key+': unexpected Omnitrix script anchors '+str(report))
+    if master and (report.get('cosmeticHelperDependenciesRemoved')!=18 or report.get('cinematicImmunityBounded')!=18):
+        raise ValueError(key+': incomplete native selector/transform routes '+str(report))
+    if not master and (report.get('legacySelectorBridge')!=1 or report.get('robustFormCommit')!=1):
+        raise ValueError(key+': incomplete native selector route '+str(report))
+    return report
+
+
+def bopben_watch_samples(key,opponent,events):
+    # Flight snapshots arrive every 90 ticks. Three uninterrupted observations
+    # of an owned browsing state exceed the 65-tick CPU limit by a wide margin.
+    # Paused/foreign-state samples do not count. No requirement that RNG selects
+    # an alien during a particular short qualification match.
+    watch={i:BOPBEN_WATCH_STATES.get(k,set()) for i,k in ((1,key),(2,opponent))}
+    pause=0;states={};streak={1:0,2:0};peak={1:0,2:0}
+    for event,_,side,value in events:
+        if event=='flightPause':pause=value
+        elif event=='flightState':states[side]=value
+        elif event=='flightOwn' and side in watch:
+            streak[side]=streak[side]+1 if value==1 and pause<=0 and states.get(side) in watch[side] else 0
+            peak[side]=max(peak[side],streak[side])
+            if streak[side]>=3:raise ValueError(f'Omnitrix selection loop: side={side}, state={states.get(side)}')
+    return {'maxConsecutiveWatchSamples':peak,'samplingTicks':90}
+
+
+def bopben_watch_selftest():
+    row=lambda s:[['flightPause','',0,0],['flightState','',1,s],['flightOwn','',1,1]]
+    assert bopben_watch_samples('ben_master_control','zoro',row(10001)+row(0)+row(10001))['maxConsecutiveWatchSamples'][1]==1
+    try:bopben_watch_samples('ben_master_control','zoro',row(10001)*3)
+    except ValueError:pass
+    else:raise AssertionError('Omnitrix browsing loop accepted')
+    # Do not generate CPU routes for the human command-only selector.
+    assert bop50_clone('ben_master_control','form',10000,'type = ChangeState\ntrigger1 = command = "start"\nvalue = 10000\n',{}) is None
+    print('Omnitrix selection regression tests passed',flush=True)
 
 
 def bopben_balance(d,files,refs):
@@ -5863,6 +5984,7 @@ def bopben_balance(d,files,refs):
         entry='\n[State -3, BOP Ben native Alien X CPU]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive && Ctrl && MoveType = I && StateType = S\ntriggerall = Map(bop33_own) > 0 && var(2) = 0 && Life < LifeMax * 0.20 && Power >= 3000\ntriggerall = !InGuardDist && P2MoveType != A\ntrigger1 = P2BodyDist X > 90 && Random < 40\nvalue = 985\nctrl = 0\n\n'
         raw=raw[:anchor.end()]+entry+raw[anchor.end():]
         main.write_bytes(raw.encode('latin1'));mark('alienXAI')
+    report['omnitrixWatch']=bopben_watch_fix(d,files)
     if not report.get('hitDamage') or not report.get('attackMultipliers') or not report.get('directDamage'):
         raise ValueError(key+': reviewed damage sources missing')
     if not master and report.get('instantKillReplaced')!=3:raise ValueError(key+': instant kill anchors changed')
