@@ -176,6 +176,21 @@ jobs:
           node --check _site/native/main.js
           node --check _site/sw.js
           python3 tools/optimize-native.py verify _site
+      # Asset caches are independently verified; keep them even if a later match fails.
+      - name: Save reusable media conversion cache
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.media_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .bop-media-cache
+          key: bop-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.media }}-${{ steps.keys.outputs.native }}
+      - name: Save reusable asset compression cache
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.range_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .bop-range-cache
+          key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-${{ steps.keys.outputs.native }}
       - name: Set up real Chromium regression environment
         id: chromium
         run: |
@@ -220,20 +235,6 @@ jobs:
         with:
           path: .bop-qualification
           key: bop-fighter-qualification-v1-${{ steps.chromium.outputs.qualification }}
-      - name: Save reusable media conversion cache
-        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.media_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: .bop-media-cache
-          key: bop-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.media }}-${{ steps.keys.outputs.native }}
-      - name: Save reusable asset compression cache
-        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.range_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: .bop-range-cache
-          key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-${{ steps.keys.outputs.native }}
       - name: Save validated reusable native build
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
         uses: actions/cache/save@v4
