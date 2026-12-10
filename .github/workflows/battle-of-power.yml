@@ -191,6 +191,15 @@ jobs:
         with:
           path: .bop-range-cache
           key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-${{ steps.keys.outputs.native }}
+      # Reuse exact compiled artifacts on reruns, even when live qualification fails.
+      # Deployment and the independent qualification cache still require all browser tests.
+      - name: Save statically validated reusable native build
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: _bop-native
+          key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
       - name: Set up real Chromium regression environment
         id: chromium
         run: |
@@ -235,13 +244,6 @@ jobs:
         with:
           path: .bop-qualification
           key: bop-fighter-qualification-v1-${{ steps.chromium.outputs.qualification }}
-      - name: Save validated reusable native build
-        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: _bop-native
-          key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
       - name: Set up Cloudflare deployment tooling
         if: ${{ steps.asset_plan.outputs.deploy == 'true' }}
         uses: actions/setup-node@v6
