@@ -157,18 +157,21 @@ EXPANSION_IDS = (
     'fujitora','doflamingo','lucci','ace','crocodile','kuma','katakuri','enel'
 )
 
-def install_expansion(upstream, packs, manifest_name='expansion.json'):
+def install_expansion(upstream, packs, manifest_name='expansion.json', universal=False, manifest=None):
     manifest_path = packs / manifest_name
-    if not manifest_path.is_file():
-        print('No expansion manifest: keeping existing roster.')
-        return
-    manifest = json.loads(manifest_path.read_text())
+    if manifest is None:
+        if not manifest_path.is_file():
+            print('No expansion manifest: keeping existing roster.')
+            return
+        manifest = json.loads(manifest_path.read_text())
     if manifest.get('version') != 1 or not isinstance(manifest.get('fighters'), list):
         raise ValueError('Invalid expansion manifest')
     fighters = manifest['fighters']
     ids = [row['id'] for row in fighters]
-    if len(ids) != len(set(ids)) or any(k not in EXPANSION_IDS for k in ids):
+    if len(ids) != len(set(ids)) or any(not valid_id(k) if universal else k not in EXPANSION_IDS for k in ids):
         raise ValueError('Invalid or duplicate expansion fighter ID')
+    if universal:
+        for row in fighters:validate_universal_row(row)
     if not ids: return
     status_path = upstream/'roster-status.json'
     status = json.loads(status_path.read_text())
@@ -183,27 +186,47 @@ def install_expansion(upstream, packs, manifest_name='expansion.json'):
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp); staged=tmp/'chars'; staged.mkdir(); new={}; audit=[]
         for row in fighters:
-            key=row['id']; parts=row['parts']; expected=row['sha256']
-            if not isinstance(parts,list) or not 1<=len(parts)<=50: raise ValueError(f'{key}: invalid part count')
-            archive=tmp/(key+'.zip'); h=hashlib.sha256()
-            with archive.open('wb') as out:
-                for i, part in enumerate(parts,1):
-                    name=f'{key}-{i:03d}.part'; path=packs/name
-                    if part['file']!=name or not path.is_file() or path.is_symlink():
-                        raise ValueError(f'{key}: missing or invalid {name}')
-                    n=path.stat().st_size
-                    if not 0<n<=20*1024**2 or n!=part['size']: raise ValueError(f'{name}: invalid size')
-                    data=path.read_bytes()
-                    if hashlib.sha256(data).hexdigest()!=part['sha256']: raise ValueError(f'{name}: hash mismatch')
-                    out.write(data);h.update(data)
-            if h.hexdigest()!=expected: raise ValueError(f'{key}: archive hash mismatch')
+            key=row['id']
+            if universal and 'archive' in row:
+                archive=find_relative(packs,row['archive'])
+                if not archive.is_file() or archive.is_symlink() or archive.suffix.lower()!='.zip' or not 0<archive.stat().st_size<=600*1024**2:raise ValueError(f'{key}: invalid incoming ZIP')
+                if sha256_file(archive)!=row['sha256']:raise ValueError(f'{key}: archive hash mismatch')
+            else:
+                key=row['id']; parts=row['parts']; expected=row['sha256']
+                if not isinstance(parts,list) or not 1<=len(parts)<=50: raise ValueError(f'{key}: invalid part count')
+                archive=tmp/(key+'.zip'); h=hashlib.sha256()
+                with archive.open('wb') as out:
+                    for i, part in enumerate(parts,1):
+                        name=f'{key}-{i:03d}.part'; path=packs/name
+                        if part['file']!=name or not path.is_file() or path.is_symlink():
+                            raise ValueError(f'{key}: missing or invalid {name}')
+                        n=path.stat().st_size
+                        if not 0<n<=20*1024**2 or n!=part['size']: raise ValueError(f'{name}: invalid size')
+                        data=path.read_bytes()
+                        if hashlib.sha256(data).hexdigest()!=part['sha256']: raise ValueError(f'{name}: hash mismatch')
+                        out.write(data);h.update(data)
+                if h.hexdigest()!=expected: raise ValueError(f'{key}: archive hash mismatch')
             ref=install(archive,key,staged); target=staged/key
+            if universal:
+                # Native director keys and the portrait loader use the DEF stem.
+                selected=staged/ref;canonical=target/(key+'.def')
+                if selected!=canonical:
+                    if canonical.exists():raise ValueError(f'{key}: ambiguous canonical DEF')
+                    selected.rename(canonical)
+                ref=f'{key}/{key}.def'
             if not ref.isascii() or any(c in ref for c in ',;\r\n'): raise ValueError(f'{key}: invalid roster reference')
             # Character packs are data, not native programs. Reject unexpected executables.
             banned={'.exe','.dll','.so','.dylib','.bat','.cmd.exe','.msi','.apk','.com','.scr','.ps1','.sh','.jar'}
             for f in target.rglob('*'):
                 if f.is_file() and f.suffix.lower() in banned: raise ValueError(f'{key}: unexpected executable {f.name}')
             d=read_def(staged/ref); files=d['files']
+            if universal:
+                if not {'sprite','anim','cmd','cns'}<=files.keys():raise ValueError(f'{key}: incomplete definition')
+                for field,value in files.items():
+                    if not value:continue
+                    if field=='stcommon' and value.casefold()=='common1.cns' and not (target/value).is_file():continue
+                    if field in ('sprite','anim','cmd','cns','sound','stcommon') or re.fullmatch(r'(st\d*|pal\d+)',field):
+                        if not find_relative(target,value).is_file():raise ValueError(f'{key}: missing {value}')
             for field in ('sprite','anim','cmd'):
                 if not find_relative((staged/ref).parent,files[field]).is_file(): raise ValueError(f'{key}: missing {field}')
             with find_relative((staged/ref).parent,files['sprite']).open('rb') as f:
@@ -211,15 +234,16 @@ def install_expansion(upstream, packs, manifest_name='expansion.json'):
             if files.get('sound'):
                 with find_relative((staged/ref).parent,files['sound']).open('rb') as f:
                     if f.read(12)!=b'ElecbyteSnd\0': raise ValueError(f'{key}: invalid SND signature')
-            new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label','')})
+            new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
-        if motif.is_file():
+        if motif.is_file() and not universal:
             info=read_def(motif).get('select info',{})
             # read_def may include inline comments, stripped by parser.
             if 'rows' in info and 'columns' in info:
                 if int(info['rows'])*int(info['columns']) < len(status['roster'])+len(new)+1:
                     raise ValueError('Character selection grid too small')
+        if universal and len(status['roster'])+len(new)+1>170:raise ValueError('Native selection grid capacity reached; paging upgrade required')
         for key in new:
             if (dest/key).exists(): raise ValueError(f'{key}: destination already exists')
         for key in new: shutil.copytree(staged/key,dest/key)
@@ -237,5 +261,69 @@ def main(upstream,packs):
     install_expansion(upstream,packs)
     install_expansion(upstream,packs,'naruto-expansion.json')
     install_expansion(upstream,packs,'one-piece-expansion.json')
+    install_universal(upstream,packs)
 
-if __name__=='__main__': main(Path(sys.argv[1]),Path(sys.argv[2]))
+# Future packs opt in via an arbitrary safe ID, not a source-code whitelist.
+def valid_id(k):
+    return isinstance(k,str) and re.fullmatch(r'[a-z][a-z0-9_]{0,47}',k) is not None and k not in ('training','randomselect')
+
+def sha256_file(p):
+    h=hashlib.sha256()
+    with p.open('rb') as f:
+        for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
+    return h.hexdigest()
+
+def validate_universal_row(row):
+    for k in ('universe','label'):
+        v=row.get(k,'')
+        if not isinstance(v,str) or not v.strip() or len(v)>80 or any(ord(c)<32 for c in v):raise ValueError(f"{row['id']}: invalid {k}")
+    height=row.get('targetHeight')
+    if height is not None and (isinstance(height,bool) or not isinstance(height,(float,int)) or not 45<=height<=115):raise ValueError(f"{row['id']}: invalid target height")
+    if not re.fullmatch(r'[a-f0-9]{64}',row.get('sha256','')):raise ValueError(f"{row['id']}: invalid SHA256")
+    if ('archive' in row)==('parts' in row):raise ValueError(f"{row['id']}: specify either archive or parts")
+    if 'archive' in row:
+        a=PurePosixPath(row['archive'])
+        if len(a.parts)!=3 or a.parts[0]!='incoming' or a.suffix!='.zip' or a.stem!=row['id'] or '..' in a.parts or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,47}',a.parts[1]):raise ValueError(f"{row['id']}: invalid archive path")
+
+def install_universal(upstream,packs):
+    # All future manifest entries are combined and validated in one atomic staged pass.
+    rows=[]
+    for manifest in sorted(packs.glob('universal-*.json')):
+        if manifest.is_symlink():raise ValueError('Symlink manifest')
+        data=json.loads(manifest.read_text())
+        if data.get('version')!=1 or not isinstance(data.get('fighters'),list):raise ValueError('Invalid '+manifest.name)
+        rows.extend(data['fighters'])
+    existing={r['id'] for r in rows}
+    incoming=packs/'incoming'
+    if incoming.exists():
+        for z in sorted(incoming.glob('*/*.zip')):
+            if z.is_symlink() or z.parent.is_symlink() or incoming.is_symlink():raise ValueError('Symlink incoming pack')
+            if z.stem in existing:
+                # Explicit metadata can refer to exactly this ZIP, not a second source.
+                if not any(r.get('archive')==z.relative_to(packs).as_posix() and r['id']==z.stem for r in rows):raise ValueError('Duplicate source: '+z.stem)
+                continue
+            rows.append({'id':z.stem,'label':z.stem.replace('_',' ').title(),'universe':z.parent.name.replace('-',' ').replace('_',' ').title(),'wave':'universal','archive':z.relative_to(packs).as_posix(),'sha256':sha256_file(z)})
+    if rows:install_expansion(upstream,packs,'universal-generated.json',True,{'version':1,'fighters':rows})
+
+def pack_command():
+    # Desktop/CI convenience: make web-upload-friendly checksummed parts from a ZIP.
+    import argparse
+    p=argparse.ArgumentParser(description='Prepare a single future character ZIP for GitHub upload')
+    p.add_argument('archive',type=Path);p.add_argument('id');p.add_argument('universe');p.add_argument('output',type=Path);p.add_argument('--label');p.add_argument('--height',type=float,default=None)
+    a=p.parse_args(sys.argv[2:]);key=a.id
+    if not valid_id(key) or a.archive.suffix.lower()!='.zip' or not a.archive.is_file() or a.archive.stat().st_size>600*1024**2:raise ValueError('Invalid ZIP or ID')
+    with tempfile.TemporaryDirectory() as t:
+        dest=Path(t);install(a.archive,key,dest) # Verify real character archive without executing it.
+    row={'id':key,'universe':a.universe,'label':a.label or key.replace('_',' ').title(),'wave':'universal','targetHeight':a.height,'sha256':sha256_file(a.archive),'parts':[]};validate_universal_row(row)
+    a.output.mkdir(parents=True,exist_ok=True)
+    manifest=a.output/f'universal-{key}.json'
+    if manifest.exists() or list(a.output.glob(key+'-*.part')):raise ValueError('Output already exists; use empty directory')
+    with a.archive.open('rb') as f:
+        for i,b in enumerate(iter(lambda:f.read(20*1024**2),b''),1):
+            name=f'{key}-{i:03d}.part';(a.output/name).write_bytes(b);row['parts'].append({'file':name,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()})
+    manifest.write_text(json.dumps({'version':1,'fighters':[row]},indent=2)+'\n');print(manifest)
+
+if __name__=='__main__':
+    if len(sys.argv)>1 and sys.argv[1]=='pack':pack_command()
+    else:main(Path(sys.argv[1]),Path(sys.argv[2]))
+

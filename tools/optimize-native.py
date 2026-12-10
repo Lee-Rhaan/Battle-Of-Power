@@ -1254,7 +1254,7 @@ def load_preoptimized(upstream):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);expansion_tuning=bop43_apply(upstream);bop44_apply(upstream,expansion_tuning);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);bop43_verify_profiles(v28_report,expansion_tuning);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);expansion_tuning=bop43_apply(upstream);bop44_apply(upstream,expansion_tuning);universal_tuning=bop50_prepare(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);bop43_verify_profiles(v28_report,expansion_tuning);bop50_certify(upstream,v28_report,universal_tuning);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
     for p in sorted((upstream/'content/chars').rglob('*')):
         if p.is_file() and p.suffix.lower()=='.sff':
             if p in preoptimized:
@@ -1277,7 +1277,7 @@ def prepare_v10(upstream):
                     p.with_name(p.name+'.bopmenu').write_bytes(pack)
                     menus.append({'file':str(p.relative_to(upstream)),'full':len(original),'menu':len(pack),'menuDeflate':len(zlib.compress(pack,6))});print('Menu:',menus[-1],flush=True)
             except (ValueError,struct.error) as e:print('Menu fallback',p,e)
-    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'v27':v27_report,'expansionTuning':expansion_tuning,'v28':v28_report,'v29':v29_report,'v292':v292_report,'v297':v297_report,'release':GAME_VERSION},indent=2))
+    (upstream/'bop-audio-report.json').write_text(json.dumps({'audio':report,'menus':menus,'textures':texture_report,'fastIndexed':fast_report,'balance':balance_report,'fairness':fairness_report,'v27':v27_report,'expansionTuning':expansion_tuning,'universalIntegration':universal_tuning,'v28':v28_report,'v29':v29_report,'v292':v292_report,'v297':v297_report,'release':GAME_VERSION},indent=2))
     motif=upstream/'content/data/ikemen1/system.def'
     if motif.is_file():motif.write_bytes(re.sub(rb'(?im)^([ \t]*logo\.storyboard[ \t]*=)[^\r\n]*',rb'\1 ',motif.read_bytes()))
     else: raise ValueError('Expected native motif missing: '+str(motif))
@@ -1539,12 +1539,12 @@ def browser_smoke(site):
             # Launch the compiled WASM with the real packaged roster before deployment.
             status=json.loads((web/'roster-status.json').read_text())
             expansion_ids=[row['id'] for row in status.get('expansion',[]) if row.get('wave')=='one-piece-01']
-            browser_navigation_smoke(p,args,server.server_port,expansion_ids)
+            browser_navigation_smoke(p,args,server.server_port,expansion_ids,[row['id'] for row in status.get('expansion',[]) if row.get('universal')])
     finally:
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
 
 
-def browser_navigation_smoke(playwright, args, port, expansion_ids=()):
+def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal_ids=()):
     """Real WASM gate: browser clicks, actual native render/start and actual native exit.
     Never synthesize a native readiness event. Local HTTP uses the restored, verified assets.
     """
@@ -1569,7 +1569,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=()):
                     candidate.click(timeout=3000);break
             page.wait_for_timeout(500)
         # Record native callbacks in addition to the UI's normal behaviour.
-        page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap','flightState','flightOwn','expansionRecovery'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>500)l.shift();}return ev(k,n,s,v);};}""")
+        page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap','flightState','flightOwn','expansionRecovery','flightLife','flightPower','flightPause','attackTicks','special','super','form','counter','mobility','charge','eligibleRoute','persistentForm','damageWindow'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>16000)l.shift();}return ev(k,n,s,v);};}""")
         def btn(name): return page.get_by_role('button',name=name,exact=True)
         def pick_two():
             cards=page.locator('#bop-cup-ui .home-pick')
@@ -1645,8 +1645,32 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=()):
             reset_trace();btn('Spectate').click()
             for key in pair:
                 page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[key]+'"]').click()
-            btn('Watch battle').click();wait_native('watch',[True,True]);exit_to_home()
+            btn('Watch battle').click();wait_native('watch',[True,True])
+            exit_to_home()
             print('REAL WASM expansion passed:',pair,flush=True)
+        # Universal qualification: run each imported fighter against a known baseline
+        # with an actual bounded match, not an artificial native-ready signal.
+        qualifications={}
+        for key in universal_ids:
+            rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
+            if not rows:raise RuntimeError('Universal qualification: missing native roster')
+            bykey={f[3]:f[0] for row in rows.splitlines() if len(f:=row.split('\t'))>=4}
+            assert key in bykey,'Universal qualification: missing '+key
+            opponent=next(k for k in ('zoro','pain','mihawk','luffy') if k in bykey and k!=key)
+            reset_trace();btn('Spectate').click()
+            for fighter in (key,opponent):page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[fighter]+'"]').click()
+            btn('More options').click()
+            for field,value in [('Round timer','60 seconds'),('Rounds to win','1 win')]:
+                page.locator('.bop-option-trigger[aria-label="'+field+'"]').click();page.locator('#bop-dialog').get_by_role('button',name=value,exact=True).click()
+            btn('Apply options').click();btn('Watch battle').click();wait_native('watch',[True,True],1,60)
+            # Real native match-end callback is mandatory; no manual exit passes.
+            page.wait_for_function("()=>window.__bopNavSmoke.calls.some(x=>x[0]==='homeBattleEnd')",timeout=300000)
+            trace=page.evaluate('window.__bopNavSmoke');events=trace['events'];result=next(x[1] for x in trace['calls'] if x[0]=='homeBattleEnd')
+            assert result in ('completed','draw'),(key,result)
+            qualifications[key]=bop50_match_result(key,events,result)
+            btn('Training').wait_for(state='visible',timeout=30000)
+            print('UNIVERSAL MATCH QUALIFIED:',key,json.dumps(qualifications[key]),flush=True)
+        if qualifications:print('UNIVERSAL QUALIFICATION SUMMARY:',json.dumps(qualifications),flush=True)
         # Run the reported Shanks/Fujitora matchup for a longer interval.
         # Existing smoke still checks all 29 navigation paths; this is a targeted native combat regression.
         if {'shanks','fujitora'} <= set(expansion_ids):
@@ -1833,6 +1857,7 @@ def native_selftest(upstream):
     bop33_selftest()
     bop40_selftest()
     bop44_selftest()
+    bop50_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
     # Also compile its WebAssembly finalizer path. This is not a full match test.
     import tempfile
@@ -2829,7 +2854,7 @@ def bop41_merge_routes(clones):
         if v:out+=f+' = '+v+'\n'
     return out+'\n'
 
-def bop28_clone(key,kind,num,body,manual=False,strict_manual=False,audited=False):
+def bop28_clone(key,kind,num,body,manual=False,strict_manual=False,audited=False,universal=False):
     tr=bop28_triggers(body);glob=[];groups={}
     if not tr or _bop25_field(body,'type').lower() not in ('changestate','selfstate'):return None
     # Clones use normal hit-pause semantics even if the source ignores hit-pause.
@@ -2850,7 +2875,7 @@ def bop28_clone(key,kind,num,body,manual=False,strict_manual=False,audited=False
         # Only a known profile state with a native resource/form prerequisite can
         # acquire a new command-only CPU route. Reviewed older manual entries retain
         # their existing explicit exception; no new unreviewed states are invented.
-        if manual and (key,num) not in BOP28_MANUAL and not re.search(r'\b(?:power|maxpower|powermax|life|var|fvar|map|stateno|prevstateno|numhelper)\b',' '.join(common+kept),re.I):continue
+        if manual and not universal and (key,num) not in BOP28_MANUAL and not re.search(r'\b(?:power|maxpower|powermax|life|var|fvar|map|stateno|prevstateno|numhelper)\b',' '.join(common+kept),re.I):continue
         if strict_manual and manual:
             # Newly discovered human-only routes must retain real resource/form gates.
             # In particular an unreviewed super must have a native power threshold.
@@ -3673,7 +3698,7 @@ def patch_bop33(upstream,profiles):
             unlocks=len(r.get('formGraph',{}).get(n,{}).get('possibleUnlocks',[]))
             entries.append(f'{n}:{{{kind},{cost},{i},{unlocks},"bop33_rank_{n}","bop40_eligible_{n}","bop40_ready_{n}"}}')
         lines.append(json.dumps(key)+':{'+','.join(entries)+'},')
-    s+='\n'+BOP33_GO+'\n'+BOP41_GO+'\nvar bop33Routes=map[string]map[int32]bop33Route{\n'+'\n'.join(lines)+'\n}\n';p.write_text(s)
+    s+='\n'+BOP33_GO+'\n'+bop50_go(BOP41_GO,profiles,form=True)+'\nvar bop33Routes=map[string]map[int32]bop33Route{\n'+'\n'.join(lines)+'\n}\n';p.write_text(s)
     for suffix,fn in [('js','func bop33Safe() bool {v:=js.Global().Get("BOP33SafeMode");return v.Type()==js.TypeBoolean && v.Bool()}'),('native','func bop33Safe() bool {return false}')]:
         p=upstream/('engine/src/bop29_event_'+suffix+'.go');p.write_text(p.read_text()+'\n'+fn+'\n')
     patch_bop33_cup(upstream)
@@ -3750,14 +3775,14 @@ def patch_bop30(upstream,profiles):
     s=once(s,'bop29Event(kind,c.gi().displayname,c.teamside+1,0)','bop29Event(kind,c.gi().displayname,c.teamside+1,c.ss.no)','V3.0 ability state telemetry')
     lines=[];rest={'form':300,'super':240,'charge':90,'counter':90,'mobility':100,'special':110}
     for key,r in sorted(profiles.items()):
-        weights=BOP30_PERSONALITIES.get(key,BOP30_GENERIC)[1:]
+        weights=[r['weights'][k] for k in BOP30_KINDS] if r.get('universal') else BOP30_PERSONALITIES.get(key,BOP30_GENERIC)[1:]
         abilities={n:kind for kind in BOP30_KINDS for n in r.get(kind,[])}
         # Track labelled native entries as well, even when no additional route was safe.
         for item in r.get('catalog',[]):
             if item['kind'] in BOP30_KINDS and item['state'] not in abilities and (item['source']=='profile' or item['candidate']):abilities[item['state']]=item['kind']
         entries=','.join(str(n)+':{'+json.dumps(k)+','+json.dumps('bop30_cd_'+str(n))+','+json.dumps('bop30_seen_'+str(n))+','+str(rest[k])+'}' for n,k in sorted(abilities.items()))
         lines.append(json.dumps(key)+':{[6]float32{'+','.join(map(str,weights))+'},map[int32]bop30Ability{'+entries+'}},')
-    s+='\n'+BOP30_GO+'\n'+BOP31_GO+'\nvar bop30Profiles=map[string]bop30ProfileData{\n'+'\n'.join(lines)+'\n}\n'
+    s+='\n'+bop50_go(BOP30_GO,profiles)+'\n'+BOP31_GO+'\nvar bop30Profiles=map[string]bop30ProfileData{\n'+'\n'.join(lines)+'\n}\n'
     p.write_text(s)
 
 
@@ -4253,6 +4278,7 @@ def apply_bop28(upstream):
                 if n in seq:seq.remove(n)
             if kind in BOP30_KINDS:known.setdefault(kind,[]).append(n)
         catalog=bop30_discover(directory,files,known)
+        if key in BOP50_KEYS:catalog=bop50_discover(files,catalog)
         names=bop41_audit_catalog(key,catalog,files)
         profile={kind:list(known.get(kind,[])) for kind in BOP30_KINDS}
         for n,item in catalog.items():
@@ -4273,6 +4299,12 @@ def apply_bop28(upstream):
                 candidates.setdefault(int(v),[]).append((path,h,b))
         r=bop30_profile(key,{**{kind:[] for kind in BOP30_KINDS},'reserve':0,'chargeExit':0,'commandFallback':[],'skipped':[],'catalog':list(catalog.values())}); new=[]
         if key in BOP43_ROUTES:r['expansionTuned']=True
+        if key in BOP50_KEYS:
+            r['universal']=True;r['expansionTuned']=True
+            r['freeMeterRoutes']=[n for n,a in catalog.items() if a.get('universalEvidence',{}).get('literalCost')==0 and a.get('universalEvidence',{}).get('threshold')==0]
+            counts={k:sum(a['kind']==k and a['candidate'] for a in catalog.values()) for k in BOP30_KINDS}
+            dominant=max(counts,key=counts.get);r['personality']='Adaptive '+{'form':'form specialist','super':'power specialist','charge':'energy specialist','counter':'counter specialist','mobility':'mobility specialist','special':'technique specialist'}[dominant]
+            r['weights']={k: min(26,8+counts[k]*2) for k in BOP30_KINDS}
         if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,451,452,480,490,620]
         if key=='katakuri':r['freeMeterRoutes']=[250,270,450,630,640,650]
         if key=='enel':r['freeMeterRoutes']=[1000,1010,1050,1060,1100,1110,1200,1210]
@@ -4285,7 +4317,11 @@ def apply_bop28(upstream):
             for num in profile[kind]:
                 if num not in states:r['skipped'].append([kind,num,'missing state']);continue
                 clone=None;used_command=False
-                if key in BOP41_ADAPTED:
+                if key in BOP50_KEYS:
+                    variants=[c for path,h,body in candidates.get(num,[]) if not re.search(r'(?i)debug|cheat|testmode',h) and (c:=bop50_clone(key,kind,num,body,catalog.get(num,{})))]
+                    clone=bop41_merge_routes(variants)
+                    if clone:r.setdefault('auditedRoutes',[]).append(num)
+                elif key in BOP41_ADAPTED:
                     variants=[];native_variants=[];manual_variants=[]
                     for path,h,body in candidates.get(num,[]):
                         if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
@@ -4306,13 +4342,13 @@ def apply_bop28(upstream):
                     clone=bop41_merge_routes(variants)
                     if clone:r.setdefault('auditedRoutes',[]).append(num)
                 for path,h,body in candidates.get(num,[]):
-                    if clone or key in BOP43_ROUTES:break
+                    if clone or key in BOP43_ROUTES or key in BOP50_KEYS:break
                     if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
                     if key=='sanji' and num==3000 and 'hell memories' not in h.lower():continue
                     if not re.search(r'\bailevel\b',body,re.I):continue
                     clone=bop28_clone(key,kind,num,body)
                     if clone:break
-                if not clone and key not in BOP43_ROUTES:
+                if not clone and key not in BOP43_ROUTES and key not in BOP50_KEYS:
                     for path,h,body in candidates.get(num,[]):
                         if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
                         if not re.search(r'\bcommand\b',body,re.I):continue
@@ -4325,7 +4361,7 @@ def apply_bop28(upstream):
                 if clone:
                     # Recover legitimate human-command cancel groups even when a native neutral clone exists.
                     for path,h,body in candidates.get(num,[]):
-                        if num in r.get('auditedRoutes',[]):break
+                        if num in r.get('auditedRoutes',[]) or key in BOP50_KEYS:break
                         if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I) or not re.search(r'\bcommand\b',body,re.I):continue
                         if key=='sanji' and num==3000 and 'hell memories' not in h.lower():continue
                         alt=bop28_clone(key,kind,num,body,True,strict_manual=True)
@@ -5100,6 +5136,413 @@ end
     st=patch_home_selected_palette(st)
     start_path.write_text(st)
     print('Installed responsive home bridge and preserved match options')
+
+
+# Universal import compiler (schema 1). Existing 29 reviewed profiles remain overrides.
+# The registry is populated from the actual installed roster, never guessed from names.
+BOP50_KEYS=set()
+BOP50_REVIEWED=set(BOP28_PROFILES)|set(BOP41_OVERRIDES)|set(BOP43_ROUTES)|{'mihawk','rayleigh','law','zoro','zoro_d','kaido','whitebeard','sanji','luffy','naruto','sasuke','madara','itachi','minato','guy','obito','kakashi','pain'}
+
+
+def bop50_sprite_sizes(data):
+    if len(data)<64 or data[:12]!=b'ElecbyteSpr\0':raise ValueError('SFF signature')
+    sizes={}; ordered=[]
+    if data[15]==1:
+        count,off=struct.unpack_from('<II',data,20)
+        if not 0<count<=100000:raise ValueError('SFF1 count')
+        for i in range(count):
+            if off<32 or off+32>len(data):raise ValueError('SFF1 header')
+            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,off)
+            if size:
+                if off+32+128>len(data):raise ValueError('PCX header')
+                hdr=data[off+32:off+160]
+                if hdr[0]!=10: raise ValueError('Unsupported SFF1 image')
+                x1,y1,x2,y2=struct.unpack_from('<4H',hdr,4);dim=(x2-x1+1,y2-y1+1)
+            else:dim=ordered[link] if link<len(ordered) else None
+            ordered.append(dim);sizes[(g,n)]=dim
+            if i+1<count and nxt<=off:raise ValueError('SFF1 chain')
+            off=nxt
+    elif data[15]==2:
+        off,count=struct.unpack_from('<II',data,36)
+        if not 0<count<=100000 or off+28*count>len(data):raise ValueError('SFF2 directory')
+        for i in range(count):
+            g,n,w,h,x,y,link,fmt,depth,offset,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,off+i*28)
+            dim=(w,h) if size and w and h else (ordered[link] if link<len(ordered) else None)
+            ordered.append(dim);sizes[(g,n)]=dim
+    else:raise ValueError('Unsupported SFF version')
+    return sizes
+
+
+def bop50_section(raw,name):
+    m=re.search(r'(?im)^[ \t]*\['+re.escape(name)+r'\][^\r\n]*\r?\n',raw)
+    if not m:return None
+    nxt=re.search(r'(?m)^[ \t]*\[',raw[m.end():]);end=m.end()+nxt.start() if nxt else len(raw)
+    return m.end(),end,raw[m.end():end]
+
+
+def bop50_measure(d,refs):
+    import statistics
+    sizes=bop50_sprite_sizes(bop27_path(d,refs['sprite']).read_bytes())
+    air=bop27_path(d,refs['anim']).read_text(encoding='latin1')
+    idle=bop50_section(air,'Begin Action 0')
+    if not idle:raise ValueError('No idle AIR action 0')
+    frames=[]
+    for line in idle[2].splitlines():
+        m=re.match(r'^\s*(\d+)\s*,\s*(\d+)\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*(-?\d+)',line)
+        if m and (dim:=sizes.get((int(m[1]),int(m[2])))) and 4<=dim[1]<=8192:frames.append(dim[1])
+    if not frames:raise ValueError('Idle sprites unresolved')
+    p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
+    if not sec:raise ValueError('No CNS Size section')
+    def scale(k):
+        v=_bop25_field(sec[2],k) or '1';x=float(v)
+        if not 0.01<=x<=10:raise ValueError('Unsafe scale '+v)
+        return x
+    sx,sy=scale('xscale'),scale('yscale')
+    definition=(d/(d.name+'.def')).read_text(encoding='latin1');info=bop50_section(definition,'info')
+    coord=_bop25_field(info[2],'localcoord') if info else ''
+    width=float(coord.split(',')[0]) if coord else 320.
+    if not 80<=width<=4096:raise ValueError('Unsupported localcoord')
+    h=statistics.median(frames)*sy*320/width
+    return p,raw,sec,sx,sy,h,len(frames)
+
+
+def bop50_scale(d,refs,target):
+    p,raw,sec,sx,sy,h,frames=bop50_measure(d,refs)
+    # Never squash a fighter's aspect ratio. Keep sensible existing proportions;
+    # extreme outliers are flagged for review rather than arbitrarily multiplied.
+    ratio=1.0 if target*.85<=h<=target*1.15 else target/h
+    if not .20<=ratio<=3.:raise ValueError(f'{d.name}: idle height {h:.1f} requires unsupported {ratio:.2f}x scale')
+    if ratio!=1:
+        body=_bop25_set(_bop25_set(sec[2],'xscale',f'{sx*ratio:.5f}'),'yscale',f'{sy*ratio:.5f}')
+        p.write_bytes((raw[:sec[0]]+body+raw[sec[1]:]).encode('latin1'))
+    return {'idleHeight320':round(h,2),'target':target,'after':round(h*ratio,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
+
+
+def bop50_split(b,states):
+    # Recognise only a side-effect-free, two-literal conditional dispatcher.
+    # No expression is reinterpreted as a state number.
+    v=_bop25_field(b,'value');m=re.fullmatch(r'(?is)(?:ifelse|cond)\((.*),\s*(\d+)\s*,\s*(\d+)\s*\)',v)
+    if not m:return None
+    expr=m[1].strip();a,z=int(m[2]),int(m[3])
+    if a==z or a not in states or z not in states or re.search(r'(?i):=|\brandom\b|\bcommand\b|\b(?:playerid|helper|target|enemy|partner)\b',expr):return None
+    # Keep both branches' full native predicates. Only simple root-local comparisons.
+    if not re.fullmatch(r'(?i)(?:\(?\s*(?:pos [xy]|vel [xy]|statetype|movetype|stateno|power|life|var\(\d+\)|fvar\(\d+\)|ctrl)\s*(?:[!<>=]+\s*(?:-?\d+(?:\.\d+)?|[SCAHIL]))?\s*\)?\s*)(?:(?:&&|\|\|)\s*\(?\s*(?:pos [xy]|vel [xy]|statetype|movetype|stateno|power|life|var\(\d+\)|fvar\(\d+\)|ctrl)\s*(?:[!<>=]+\s*(?:-?\d+(?:\.\d+)?|[SCAHIL]))?\s*\)?\s*)*',expr):return None
+    return [_bop25_gate(_bop25_set(b,'value',str(a)),'('+expr+')'),_bop25_gate(_bop25_set(b,'value',str(z)),'!('+expr+')')]
+
+
+def bop50_literals(b):
+    out=[];v=_bop25_field(b,'v');val=_bop25_field(b,'value')
+    if v.isdigit() and re.fullmatch(r'-?\d+',val):out.append((int(v),int(val)))
+    out.extend((int(x),int(y)) for x,y in re.findall(r'(?im)^\s*var\(\s*(\d+)\s*\)\s*=\s*(-?\d+)\s*(?:;[^\r\n]*)?$',b))
+    return [(x,y) for x,y in out if 0<=x<60]
+
+
+def bop50_source_features(files):
+    flags=set();forms=set();write_routes={};reads=set();labels={}
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')):
+            if k!='state' or n is None:continue
+            t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');txt=' '.join(x for _,x in bop28_triggers(b))
+            if n<0 and t=='varset' and re.search(r'(?i)command\s*=\s*"ai(?:[ _-]*\d+|[ _-]+(?:on|start|activate))"',txt):flags.update(x for x,y in bop50_literals(b) if y==1)
+            if n>=200 and t=='varset':write_routes.setdefault(n,set()).update((x,y) for x,y in bop50_literals(b) if y>0)
+            if n<0 and t in ('changestate','selfstate') and v.isdigit():
+                reads.update((int(x),int(y)) for x,y in re.findall(r'(?i)\bvar\(\s*(\d+)\s*\)\s*=\s*(\d+)(?!\d)',txt))
+                labels.setdefault(int(v),[]).append(h+' '+txt)
+    for n,pairs in write_routes.items():
+        if re.search(r'(?i)transform|awakening|haki|mode|forma|henshin|ascen|evolu',' '.join(labels.get(n,[]))):forms.update(pairs&reads)
+    return flags,forms
+
+
+def bop50_normalize(d,files,ratio=1.):
+    states={n for p in files for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')) if k=='statedef' and n is not None}
+    if 0 not in states and bop27_def(d).get('stcommon','').casefold() not in ('common1.cns','common1.cns.zss'):raise ValueError(d.name+': missing idle state and stock common state reference')
+    r={'conditionalDispatchers':0,'counterSelfState':0,'ownerGuards':0,'audioGuards':0,'duplicateAudio':0,'legacyAIGates':0,'formReleaseGuards':0,'paletteGuards':0,'spacingGuards':0,'warnings':[]}
+    legacy,forms=bop50_source_features(files);r['legacyAIFlags']=sorted(legacy);r['formVariables']=[list(x) for x in sorted(forms)]
+    normal_states=set();complex_states=set()
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')):
+            if k!='state' or n is None or n<200:continue
+            t=_bop25_field(b,'type').lower()
+            if t=='hitdef' and re.search(r'(?i),\s*NA\b',_bop25_field(b,'attr')):normal_states.add(n)
+            if t in ('helper','projectile','targetbind','targetstate','superpause'):complex_states.add(n)
+    normal_states-=complex_states
+    # Find exact shared release predicates from actual persistent form resets.
+    releases=set()
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')):
+            if k!='state' or n not in (-1,-2,-3) or _bop25_field(b,'type').lower()!='varset':continue
+            tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
+            if not re.search(r'(?i)command\s*!=\s*"hold[^"]*"',txt):continue
+            for var,val in forms:
+                if (var,0) in bop50_literals(b) and any(re.fullmatch(r'(?i)var\(\s*'+str(var)+r'\s*\)\s*=\s*'+str(val),x) for g,x in tr if g=='triggerall'):
+                    releases.add(tuple(tr))
+    insertion=None
+    for p in files:
+        raw=p.read_bytes().decode('latin1');parts=[];pos=0;prev=None
+        for a,z,n,k,h,b in _bop25_blocks(raw):
+            parts.append(raw[pos:a]);pos=z
+            if k=='statedef':
+                prev=None
+                if n==-2 and insertion is None:insertion=p
+            if k!='state':parts.append(h+b);prev=None;continue
+            t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
+            if n in (-1,-2,-3) and t in ('changestate','selfstate') and legacy:
+                def ai_gate(m):
+                    var=int(m[2]);op=m[3];val=int(m[4]);raw=m[0]
+                    if var not in legacy:return raw
+                    if (op,val) in (('=',1),('>',0),('>=',1)):
+                        r['legacyAIGates']+=1;return m[1]+'AILevel > 0'
+                    if (op,val) in (('=',0),('!=',1),('<',1)) and re.search(r'(?i)\bcommand\b',txt):
+                        r['legacyAIGates']+=1;return m[1]+'AILevel = 0'
+                    return raw
+                b=re.sub(r'(?im)^([ \t]*trigger(?:all|\d+)[ \t]*=[ \t]*)var\(\s*(\d+)\s*\)\s*(>=|!=|=|>|<)\s*(\d+)(?=\s*(?:;|$))',ai_gate,b)
+                tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
+            if n in (-1,-2,-3) and t in ('varset','palfx','playsnd') and tuple(tr) in releases:
+                # A CPU does not hold human buttons. Keep the same release conditions
+                # for reset and accompanying sound/FX, never write the form flag ourselves.
+                b,count=re.subn(r'(?im)^([ \t]*trigger\d+\s*=\s*)(command\s*!=\s*"hold[^"]*")(?=\s*(?:;|$))',r'\1AILevel = 0 && \2',b)
+                if count:
+                    r['formReleaseGuards']+=count
+                    tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
+                    # Native non-input exits remain intact. If none, add a bounded CPU exit
+                    # only for this explicit hold-to-maintain form reset and matching FX.
+                    if not any(g!='triggerall' and not re.search(r'(?i)\bcommand\b',x) for g,x in tr):
+                        i=max([int(g[7:]) for g,x in tr if g!='triggerall'],default=0)+1
+                        b=b.rstrip()+f'\ntrigger{i} = AILevel > 0 && Ctrl && MoveType = I && (Power <= 0 || Map(bop41_age) >= 900)\n\n'
+            if n in (-1,-2,-3) and t in ('changestate','selfstate') and re.search(r'(?i)\b(?:ailevel|command)\b',txt):
+                hit=any(re.fullmatch(r'(?i)movetype\s*=\s*H',x.strip()) for g,x in tr if g=='triggerall') or (bool([x for g,x in tr if g!='triggerall']) and all(any(re.fullmatch(r'(?i)movetype\s*=\s*H',x.strip()) for g,x in tr if g==group) for group in {g for g,x in tr if g!='triggerall'}))
+                if t=='changestate' and hit and v.isdigit() and int(v) in states:
+                    b=_bop25_set(b,'type','SelfState');r['counterSelfState']+=1
+                elif t=='changestate':
+                    b=_bop25_gate(b,'!AILevel || IsHelper || Map(bop33_own) > 0');r['ownerGuards']+=1
+                if v.isdigit() and int(v) in normal_states and abs(ratio-1)>.15 and re.search(r'(?i)\bailevel\b',txt):
+                    def adjust_distance(m):
+                        x=int(m[2]);return m[1]+str(max(8,round(x*ratio))) if 8<=x<=100 else m[0]
+                    b,count=re.subn(r'(?i)(\bp2bodydist\s*x\s*(?:<=|<)\s*)(\d+)(?![\d.])',adjust_distance,b);r['spacingGuards']+=count
+                if ':=' not in txt and (split:=bop50_split(b,states)):
+                    parts.append(h+split[0]+'\n'+h+split[1]);r['conditionalDispatchers']+=1;continue
+                if not v.isdigit() and re.match(r'(?i)(ifelse|cond)\(',v):r['warnings'].append(f'{p.name}: unresolved dispatcher {v}')
+            if t=='playsnd':
+                sig=(n,re.sub(r'(?m);[^\n]*','',b).strip())
+                if sig==prev and ':=' not in b and not re.search(r'(?i)\brandom\b',b):
+                    r['duplicateAudio']+=1;continue
+                prev=sig
+                if n in (-1,-2,-3) and not re.search(r'(?i)\b(?:time|animelem(?:time|no)?|gametime|random|movehit|movecontact|map)\b',txt) and re.fullmatch(r'(?i)s?\s*\d+\s*,\s*\d+',v):
+                    if _bop25_field(b,'loop') not in ('','0'):
+                        r['warnings'].append(f'{p.name}: persistent loop sound {v}')
+                    else:
+                        # Preserve an explicitly authored channel; otherwise bound voice count.
+                        if _bop25_field(b,'channel') in ('','-1'):b=_bop25_set(b,'channel','7')
+                        b=_bop25_set(b,'lowpriority','1')
+                        vol=_bop25_field(b,'volume')
+                        if vol.isdigit() and int(vol)>100:b=_bop25_set(b,'volume','0')
+                        # Avoid repetitive per-tick non-random sound events. The cooldown is
+                        # state-local data, not a forced game state or a change to sound assets.
+                        if not re.search(r'(?i):=|\brandom\b',txt):
+                            mapkey='bop50_snd_'+hashlib.sha256((p.name+str(a)).encode()).hexdigest()[:12]
+                            b=_bop25_gate(b,'GameTime >= Map('+mapkey+')')
+                            stamp='\n[State '+str(n)+', BOP50 sound throttle]\ntype = MapSet\n'+''.join(g+' = '+x+'\n' for g,x in bop28_triggers(b))+'map = "'+mapkey+'"\nvalue = GameTime + 45\nignorehitpause = '+(_bop25_field(b,'ignorehitpause') or '0')+'\n\n'
+                            parts.append(h+b+stamp);r['audioGuards']+=1;continue
+                        r['audioGuards']+=1
+            else:prev=None
+            if n in (-1,-2,-3) and t in ('palfx','allpalfx') and not re.search(r'(?i)\b(?:time|animelem|gametime)\b',txt) and (_bop25_field(b,'invertall')=='1' or '-' in _bop25_field(b,'mul')):
+                known_form=any(re.search(r'(?i)\bvar\(\s*'+str(x)+r'\s*\)\s*=\s*'+str(y)+r'(?!\d)',txt) for x,y in forms)
+                if known_form and t=='palfx':
+                    for field,value in [('add','25,25,35'),('mul','256,256,256'),('sinadd','0,0,0,1'),('invertall','0'),('color','256')]:b=_bop25_set(b,field,value)
+                    r['paletteGuards']+=1
+                else:r['warnings'].append(f'{p.name}: persistent palette effect requires visual review')
+            parts.append(h+b)
+        parts.append(raw[pos:]);out=''.join(parts)
+        if out!=raw:p.write_bytes(out.encode('latin1'))
+    if insertion is None:
+        # CMD is always loaded. A new negative state does not invent positive states.
+        insertion=bop27_path(d,bop27_def(d)['cmd']);raw=insertion.read_bytes().decode('latin1');insertion.write_bytes((raw+'\n[Statedef -2]\n').encode('latin1'));r['createdMinus2']=True
+    raw=insertion.read_bytes().decode('latin1');anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2\][^\r\n]*\r?\n',raw)
+    if not anchor:raise ValueError(d.name+': no recovery insertion')
+    insertion.write_bytes((raw[:anchor.end()]+BOP44_RECOVERY+raw[anchor.end():]).encode('latin1'))
+    r['warnings']=sorted(set(r['warnings']));return r
+
+
+def bop50_prepare(upstream):
+    BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
+    metadata={x['id']:x for x in json.loads(status.read_text()).get('expansion',[])} if status.is_file() else {}
+    directories=list(bop30_playable_dirs(upstream));new=[d for d in directories if d.name not in BOP50_REVIEWED]
+    import statistics
+    measured=[]
+    if new:
+        for d in directories:
+            if d.name not in BOP50_REVIEWED:continue
+            try:
+                h=bop50_measure(d,bop27_def(d))[5]
+                if 40<=h<=120:measured.append(h)
+            except (OSError,ValueError,KeyError,TypeError,struct.error):continue
+    default=round(max(60,min(90,statistics.median(measured)))) if measured else 72
+    for d in new:
+        refs=bop27_def(d)
+        if not refs:raise ValueError(d.name+': canonical DEF required')
+        issues=[];files=bop28_scripts(d,refs,issues)
+        if issues:raise ValueError(d.name+': '+ '; '.join(issues))
+        if not files or not {'cmd','cns','sprite','anim'}<=refs.keys():raise ValueError(d.name+': incomplete source')
+        if any(p.suffix.lower() not in ('.cmd','.cns','.st') for p in files):raise ValueError(d.name+': unsupported non-CNS local script; manual review required')
+        target=float(metadata.get(d.name,{}).get('targetHeight') or default)
+        if not 45<=target<=115:raise ValueError(d.name+': target height out of bounds')
+        BOP50_KEYS.add(d.name)
+        scale=bop50_scale(d,refs,target);scale['referenceSampleCount']=len(measured)
+        report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
+    print('Universal integration preflight:',json.dumps(report),flush=True);return report
+
+
+def bop50_discover(files,catalog):
+    defs={};blocks={};entries={};command_names=set()
+    for p in files:
+        if p.suffix.lower()=='.cmd':
+            for section in re.split(r'(?im)^\s*\[command\][^\r\n]*',p.read_text(encoding='latin1'))[1:]:
+                section=re.split(r'(?m)^\s*\[',section,maxsplit=1)[0];name=_bop25_field(section,'name').strip('"');seq=_bop25_field(section,'command')
+                if name and len(seq.split(','))>=3:command_names.add(name.casefold())
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')):
+            if n is None:continue
+            typ=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+            if k=='statedef' and n>=0:defs.setdefault(n,[]).append(b)
+            elif k=='state' and n>=0:blocks.setdefault(n,[]).append(b)
+            elif k=='state' and n in (-1,-2,-3) and typ in ('changestate','selfstate') and v.isdigit():entries.setdefault(int(v),[]).append((h,b))
+    def evidence(n):
+        visited={n};todo=[n];found=set();writes=set();paid=0;gain=False;attrs=set()
+        for depth in range(4):
+            more=[]
+            for state in todo:
+                for b in defs.get(state,[]):
+                    v=_bop25_field(b,'poweradd')
+                    if re.fullmatch(r'-\d+',v):paid=max(paid,-int(v))
+                for b in blocks.get(state,[]):
+                    t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');found.add(t)
+                    if t in ('hitdef','projectile','reversaldef'):attrs.update(re.findall(r'(?i)\b(?:NA|NP|NT|SA|SP|ST|HA|HP|HT)\b',_bop25_field(b,'attr').upper()))
+                    if t=='varset' and state==n:writes.update((x,y) for x,y in bop50_literals(b) if y>0)
+                    if t=='poweradd' and re.fullmatch(r'-?\d+',v):
+                        paid=max(paid,-int(v));gain|=state==n and int(v)>0
+                    dest=_bop25_field(b,'stateno') if t=='helper' else v if t=='changestate' else ''
+                    if dest.isdigit() and int(dest)>=200 and int(dest) in defs and int(dest) not in visited and len(visited)<48 and (t=='helper' or int(dest) not in entries):visited.add(int(dest));more.append(int(dest))
+            todo=more
+        return found,writes,paid,gain,attrs
+    for n,a in catalog.items():
+        if n<200 or len(defs.get(n,[]))!=1:continue
+        routes=entries.get(n,[]);labels=' '.join(h for h,b in routes);pred=' '.join(x for h,b in routes for _,x in bop28_triggers(b))
+        if not routes or re.search(r'(?i)\b(debug|cheat|testmode|taunt|tagin|tagout|partner assist|team hyper|delayed hyper|winpose|intro)\b',labels):a['candidate']=False;continue
+        if not (a['nativeAI'] or a['command']):continue
+        found,writes,paid,gain,attrs=evidence(n);attack=bool(found&{'hitdef','projectile','reversaldef'})
+        unlock=[(k,v) for k,v in writes if any(other!=n and any(re.search(r'(?i)\bvar\(\s*'+str(k)+r'\s*\)\s*=\s*'+str(v)+r'(?!\d)',x) for x in row.get('requirements',[])) for other,row in catalog.items())]
+        cmd_names=re.findall(r'(?i)command\s*=\s*"([^"]+)"',pred);label=labels+' '+' '.join(cmd_names)
+        motion=any(x.casefold() in command_names for x in cmd_names)
+        form=bool(unlock and re.search(r'(?i)transform|awakening|haki|mode|forma|henshin|ascen|evolu',label))
+        charge=bool(gain and not attack and re.search(r'(?i)charg|carg|chakra|energy|ki power',label))
+        threshold=max([int(m[1]) for x in a.get('requirements',[]) if (m:=re.fullmatch(r'(?i)power\s*>=\s*(\d+)',x))],default=0)
+        if form:a.update(kind='form',candidate=True,universalForm=unlock[0] if len(unlock)==1 else None)
+        elif charge:a.update(kind='charge',candidate=True)
+        elif attack and a['kind'] in ('super','special','counter'):
+            a['candidate']=True
+        elif attack and (paid>0 and threshold>=paid or attrs&{'SA','SP','ST','HA','HP','HT'} or motion or re.search(r'(?i)\b(special|ultimate|hyper|super|especial|ougi)\b',label)):
+            a.update(kind='super' if paid>=1000 or attrs&{'HA','HP','HT'} or re.search(r'(?i)\b(ultimate|hyper|super|ougi)\b',label) else 'special',candidate=True)
+        elif a['kind']=='form':a['candidate']=False # label alone isn't a persistent form
+        elif a['kind']=='charge' and not gain:a['candidate']=False
+        a['universalEvidence']={'attack':attack,'literalCost':paid,'threshold':threshold,'positiveMeter':gain,'formWrites':unlock,'hitAttributes':sorted(attrs),'motionCommand':motion}
+        # Explicitly classify native-only hit escapes; never manufacture neutral counters.
+        a['costEvidence']=max(a.get('costEvidence',0),min(paid,threshold))
+    return catalog
+
+
+def bop50_clone(key,kind,num,body,item):
+    tr=' '.join(x for _,x in bop28_triggers(body));manual=bool(re.search(r'(?i)\bcommand\b',tr))
+    if re.search(r'(?i):=|\b(?:debug|cheat|testmode|partner)\b',tr) or not re.search(r'(?i)\b(?:command|ailevel)\b',tr):return None
+    ev=item.get('universalEvidence',{})
+    # Paid techniques without an explicit threshold, conditional writes and hit escapes
+    # cannot be safely synthesized. Native execution remains available.
+    if ev.get('literalCost',0)>0:
+        # Add a conservative literal minimum to this cloned branch, rather than
+        # inheriting a resource threshold from a different command variant.
+        body=_bop25_gate(body,'Power >= '+str(ev['literalCost']))
+    if manual and kind=='form' and not item.get('universalForm'):return None
+    if manual and kind=='charge' and not ev.get('positiveMeter'):return None
+    if manual and kind in ('special','super','counter') and not ev.get('attack'):return None
+    if re.search(r'(?i)(?:^|\s)movetype\s*=\s*H\b',tr):return None
+    # Command-only free techniques are accepted only with actual attack/charge evidence,
+    # intact source conditions, root control and a conservative range bound.
+    return bop28_clone(key,kind,num,body,manual,strict_manual=False,audited=False,universal=bool(ev.get('attack') or ev.get('positiveMeter') or item.get('universalForm')))
+
+
+def bop50_certify(upstream,profiles,report):
+    for k,r in report.items():
+        p=profiles.get(k,{})
+        actual={n for kind in BOP30_KINDS for n in p.get(kind,[])}
+        candidates={a['state'] for a in p.get('catalog',[]) if a.get('candidate')}
+        if p.get('rankedRoutes',0)!=len(actual):raise ValueError(k+': generated rank count mismatch')
+        if not actual:raise ValueError(k+': no safe generated ability routes; review required before deployment')
+        r.update(stage='static-validated',generatedRoutes=len(actual),candidateRoutes=len(candidates),unresolved=sorted(candidates-actual),skipped=p.get('skipped',[]),formGraph=p.get('formGraph',{}),runtime='pending CI browser gate')
+        # Candidate routes that cannot be safely cloned remain native; explicit diagnostics.
+        if candidates-actual:print('WARNING universal native-only/unresolved:',k,sorted(candidates-actual),flush=True)
+    (upstream/'bop-universal-report.json').write_text(json.dumps({'schema':1,'reviewedOverrides':sorted(BOP50_REVIEWED),'fighters':report},indent=2)+'\n')
+    return report
+
+
+def bop50_match_result(key,events,result):
+    if result not in ('completed','draw'):raise ValueError(key+': invalid native match result '+str(result))
+    kinds=('special','super','form','counter','mobility','charge')
+    own={1:0,2:0};state={};hp={1:[],2:[]};pause=0
+    for event,_,side,value in events:
+        if event=='flightPause':pause=value
+        elif event=='flightState':
+            if state.get(side)!=value:own[side]=0
+            state[side]=value
+        elif event=='flightOwn':
+            own[side]=own.get(side,0)+1 if value==0 and pause<=0 else 0
+            if own[side]>=8:raise ValueError(key+': prolonged foreign-state lock in native qualification')
+        elif event=='flightLife' and side in hp:
+            if hp[side] and hp[side][-1]!=value:own={1:0,2:0}
+            hp[side].append(value)
+        elif event=='expansionRecovery':raise ValueError(key+': emergency recovery required in native qualification')
+    observed={k:sorted({v for event,_,side,v in events if event==k and side==1}) for k in kinds}
+    attack_ticks=sum(v for event,_,side,v in events if event=='attackTicks' and side==1)
+    damage=any(len(set(values))>1 for values in hp.values())
+    if attack_ticks<=0 and not any(observed.values()):raise ValueError(key+': no attacks observed in native qualification')
+    if not damage:raise ValueError(key+': no HP change observed in native qualification')
+    return {'result':result,'attackTicks':attack_ticks,'observedAbilityStates':observed,'eligibleStates':sorted({v for e,_,side,v in events if e=='eligibleRoute' and side==1}),'persistentForms':sorted({v for e,_,side,v in events if e=='persistentForm' and side==1 and v>0}),'hpChanged':damage,'note':'One real match; not exhaustive move coverage'}
+
+
+def bop50_selftest():
+    # Deterministic safety tests are part of every native cache miss.
+    b='type = ChangeState\ntrigger1 = AILevel > 0 && Ctrl\nvalue = ifelse(Pos Y < 0,1280,1200)\n'
+    a=bop50_split(b,{1200,1280});assert a and 'value = 1280' in a[0] and '!(Pos Y < 0)' in a[1]
+    assert bop50_split(b.replace('Pos Y < 0','Random < 500'),{1200,1280}) is None
+    assert bop50_split(b,{1280}) is None
+    assert bop50_literals('type=VarSet\nvar(9) = 1\n')==[(9,1)]
+    events=[['flightLife','',1,1500],['flightLife','',1,1300],['attackTicks','',1,10],['special','',1,1234]]
+    assert bop50_match_result('fixture',events,'completed')['observedAbilityStates']['special']==[1234]
+    for bad in (events+[['expansionRecovery','',1,410]], [['flightLife','',1,1500]]):
+        try:bop50_match_result('fixture',bad,'completed')
+        except ValueError:pass
+        else:raise AssertionError('Unsafe qualification accepted')
+    assert bop50_go(BOP30_GO,{})==BOP30_GO
+    assert '"fixture_unknown"' in bop50_go(BOP30_GO,{'fixture_unknown':{'universal':True}})
+    print('Universal compiler guard, dispatcher and qualification selftests passed',flush=True)
+
+
+def bop50_go(source,profiles,form=False):
+    keys=sorted(k for k,r in profiles.items() if r.get('universal'))
+    if not keys:return source
+    name='bop41Adapted' if form else 'bop44Expansion'
+    old=re.search(r'func '+name+r'\(c \*Char\) bool \{[^\n]+\}',source)
+    if not old:raise ValueError('Universal Go anchor '+name)
+    s=old[0].replace('switch bop30Key(c) {','switch bop30Key(c) {case '+','.join(json.dumps(k) for k in keys)+':return true; ',1)
+    source=source[:old.start()]+s+source[old.end():]
+    if form:
+        branches=[]
+        for key in keys:
+            p=profiles[key];forms=[(a['state'],a.get('universalForm')) for a in p.get('catalog',[]) if a['state'] in p.get('form',[]) and a.get('universalForm')]
+            pairs=[tuple(x) for _,x in forms]
+            # Only unambiguous single-variable forms; never write the pack's variables.
+            if forms and len(set(pairs))==len(pairs) and len({v[0] for v in pairs})==1:
+                branches.append(' case '+json.dumps(key)+':\n  switch c.varGet('+str(pairs[0][0])+').ToI() {'+''.join('case '+str(v[1])+':f='+str(n)+';' for n,v in forms)+'}\n')
+        if branches:source=once(source,' default:return\n }\n if f!=m.bop41Form',''.join(branches)+' default:return\n }\n if f!=m.bop41Form','Universal form tracking')
+    return source
 
 
 if __name__=='__main__':
