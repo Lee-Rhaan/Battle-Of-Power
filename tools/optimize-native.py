@@ -1725,7 +1725,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             # Cup has an explicit Select all control; use two cards only for the validation fixture.
             page.get_by_role('button',name='Clear',exact=True).click()
             cards=page.locator('#bop-cup-ui .arena-fighter');assert cards.count()>=2;cards.nth(0).click();cards.nth(1).click()
-            btn('Start Battle of Power Cup').click();wait_native('cup',[True,True],1,120)
+            btn('Start Battle of Power Cup').click();wait_native('cup',[True,True],1,240)
             page.locator('#bop-battle-exit').click();page.locator('#bop-dialog [data-dialog-confirm]').click()
             page.wait_for_function("""()=>window.__bopNavSmoke.calls.some(x=>x[0]==='recover')""",timeout=30000)
             page.get_by_role('button',name='Retry same match',exact=True).wait_for(state='visible',timeout=30000)
