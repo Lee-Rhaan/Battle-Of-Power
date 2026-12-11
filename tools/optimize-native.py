@@ -3,6 +3,7 @@
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
+BOP_CONTENT_DATA = "content/data"
 GAME_VERSION = "4.2.3"
 GAME_TITLE = "Arena Mastery — Navigation Stability"
 
@@ -2681,7 +2682,7 @@ def bop28_scripts(directory,refs,issues=None):
             # counterpart. They are intentionally not inputs to local AI patching.
             shared=ref.casefold() in ('common1.cns','common1.cns.zss') and key not in ('cmd','cns')
             if not shared and key not in ('cmd','cns'):
-                for root in (upstream/'content/data',upstream/'engine/data',upstream/'content'):
+                for root in (upstream/BOP_CONTENT_DATA,upstream/'engine/data',upstream/'content'):
                     for name in (ref,ref+'.zss') if not ref.casefold().endswith('.zss') else (ref,):
                         try:bop27_path(root,name)
                         except FileNotFoundError:continue
@@ -3086,7 +3087,7 @@ def bop30_path_selftest():
     import tempfile
     with tempfile.TemporaryDirectory(prefix='bop30-path-') as td:
         root=Path(td);chars=root/'content/chars';chars.mkdir(parents=True)
-        data=root/'content/data';data.mkdir();(data/'shared.cns.zss').write_text('shared untouched')
+        data=root/BOP_CONTENT_DATA;data.mkdir();(data/'shared.cns.zss').write_text('shared untouched')
         (data/'select.def').write_text('[Characters]\nnaruto/naruto.def\nfuture/future.def\ntraining/training.def, exclude=1\nrandomselect\n')
         for key in ('naruto','future','training','unused'):
             d=chars/key;d.mkdir();(d/(key+'.def')).write_text('[Files]\ncmd=Moves.CMD\ncns=Core.cns\nstcommon=shared.cns\n'+('st1=missing/nested.cns\n' if key!='naruto' else 'st2=common1.cns.zss\n'))
@@ -5418,6 +5419,7 @@ def bop50_normalize(d,files,ratio=1.):
 
 
 BOP_ROSTER_HP=4000
+BOP_GAROU_HIT_FIXTURE='\ntype = HitDef\nattr = S, SA\ndamage = 400, 70\n'
 
 
 def bop4000_health(upstream):
@@ -5442,7 +5444,7 @@ def bop4000_health(upstream):
 def bop4000_selftest():
     import tempfile
     with tempfile.TemporaryDirectory() as temp:
-        root=Path(temp);chars=root/'content/chars';data=root/'content/data'
+        root=Path(temp);chars=root/'content/chars';data=root/BOP_CONTENT_DATA
         data.mkdir(parents=True)
         (data/'select.def').write_text('[Characters]\na/a.def\nb/b.def\nrandomselect\ntraining/training.def\n')
         for key,life in [('a',1500),('b',2100),('training',1000)]:
@@ -5462,21 +5464,43 @@ def bopgarou_burst_state(n):
     return n is not None and (210<=n<=219 or 380<=n<=439 or 1300<=n<=1399 or n==3001 or 11200<=n<=11499)
 
 
+BOP_GAROU_ROUTE_FIELDS = {
+    'helper': 'stateno',
+    'hitdef': 'p2stateno',
+    'projectile': 'p2stateno',
+    'reversaldef': 'p2stateno',
+    'targetstate': 'value',
+    'changestate': 'value',
+    'selfstate': 'value',
+}
+
+
+def bopgarou_route_destination(n,k,b):
+    if k!='state' or n is None or n<200:
+        return None
+    t=_bop25_field(b,'type').lower()
+    field=BOP_GAROU_ROUTE_FIELDS.get(t)
+    if not field:
+        return None
+    v=_bop25_field(b,field)
+    if not v.isdigit():
+        return None
+    dest=int(v)
+    if dest<200 or 5000<=dest<=5999:
+        return None
+    if t in ('changestate','selfstate') and dest//100!=n//100:
+        return None
+    return dest
+
+
 def bopgarou_burst_routes(files):
     # Include literal attack-spawned helpers and victim states, plus local
     # continuation states. Never walk the generic idle/hit/AI dispatcher graph.
     edges={}
     for p in files:
         for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')):
-            if k!='state' or n is None or n<200:continue
-            t=_bop25_field(b,'type').lower()
-            fields=('stateno',) if t=='helper' else ('p2stateno',) if t in ('hitdef','projectile','reversaldef') else ('value',) if t in ('targetstate','changestate','selfstate') else ()
-            for field in fields:
-                v=_bop25_field(b,field)
-                if not v.isdigit():continue
-                dest=int(v)
-                if dest<200 or 5000<=dest<=5999:continue
-                if t in ('changestate','selfstate') and dest//100!=n//100:continue
+            dest=bopgarou_route_destination(n,k,b)
+            if dest is not None:
                 edges.setdefault(n,set()).add(dest)
     found={n for n in edges if bopgarou_burst_state(n)}
     for _ in range(4):
@@ -5486,12 +5510,16 @@ def bopgarou_burst_routes(files):
 
 def bopgarou_burst_selftest():
     assert bopgarou_burst_state(11300) and bopgarou_burst_state(415) and not bopgarou_burst_state(2500)
+    assert bopgarou_route_destination(11300,'state','\ntype = Helper\nstateno = 1600\n')==1600
+    assert bopgarou_route_destination(11300,'state','\ntype = ChangeState\nvalue = 1600\n') is None
+    assert bopgarou_route_destination(11300,'state','\ntype = ChangeState\nvalue = 11301\n')==11301
+    assert bopgarou_route_destination(11300,'state','\ntype = TargetState\nvalue = 5050\n') is None
     r={}
-    b=bopgarou_controller(11300,'state','\ntype = HitDef\nattr = S, SA\ndamage = 400, 70\n',r)
+    b=bopgarou_controller(11300,'state',BOP_GAROU_HIT_FIXTURE,r)
     assert _bop25_field(b,'damage')=='30, 4'
     b=bopgarou_controller(1301,'state','\ntype = TargetLifeAdd\nvalue = -900\n',r)
     assert _bop25_field(b,'value')=='-35'
-    b=bopgarou_controller(1400,'state','\ntype = HitDef\nattr = S, SA\ndamage = 400, 70\n',r,{1400})
+    b=bopgarou_controller(1400,'state',BOP_GAROU_HIT_FIXTURE,r,{1400})
     assert _bop25_field(b,'damage')=='30, 4'
 
 
@@ -5518,52 +5546,107 @@ def bopgarou_scaled(value,factor,cap):
     return 'ifelse(('+expr+') > '+str(cap)+', '+str(cap)+', '+expr+')'
 
 
+# Exact V3 balance parameters: (damage scale, per-controller cap).
+BOP_GAROU_HIT_LIMITS = {
+    (False,False): (.55,52),
+    (False,True): (.48,85),
+    (True,False): (.30,30),
+    (True,True): (.26,45),
+}
+
+
+def bopgarou_mark(report,key):
+    report[key]=report.get(key,0)+1
+
+
+def bopgarou_hit_damage(n,b,burst,report):
+    damage=_bop25_field(b,'damage')
+    if not damage:
+        return b
+    parts=bopgarou_damage_parts(damage)
+    if len(parts) not in (1,2) or any(not p for p in parts):
+        raise ValueError('Garou damage expression needs review: '+damage)
+    hyper=bool(re.search(r'(?i),\s*H[APT]\b',_bop25_field(b,'attr'))) or n in (2300,2400,2500)
+    factor,cap=BOP_GAROU_HIT_LIMITS[burst,hyper]
+    result=[bopgarou_scaled(parts[0],factor,cap)]
+    if len(parts)==2:
+        result.append(bopgarou_scaled(parts[1],.3 if burst else .5,4 if burst else 8))
+    if burst:
+        bopgarou_mark(report,'burstHitDamage')
+    bopgarou_mark(report,'hitDamage')
+    return _bop25_set(b,'damage',', '.join(result))
+
+
+def bopgarou_hit_controller(n,b,burst,report):
+    b=bopgarou_hit_damage(n,b,burst,report)
+    fall=_bop25_field(b,'fall.damage')
+    if fall:
+        b=_bop25_set(b,'fall.damage',bopgarou_scaled(fall,.3 if burst else .5,15 if burst else 30))
+        bopgarou_mark(report,'fallDamage')
+    return b
+
+
+def bopgarou_direct_cap(n,burst):
+    if n is None or n<0:
+        return 3
+    return 35 if burst else 70
+
+
+def bopgarou_literal_life(n,b,v,burst,report):
+    amount=int(v[1:])
+    if amount==0:
+        return b
+    cap=bopgarou_direct_cap(n,burst)
+    factor=.22 if burst else .4
+    b=_bop25_set(b,'value',str(-min(cap,max(1,round(amount*factor)))))
+    if n is not None and n>=0 and amount>=15:
+        b=_bop25_set(b,'persistent','0')
+    bopgarou_mark(report,'directDamage')
+    return b
+
+
+def bopgarou_dynamic_life(n,b,v,burst,report):
+    expr='ceil(('+v+') * '+('0.22' if burst else '0.4')+')'
+    cap=bopgarou_direct_cap(n,burst)
+    if re.search(r'(?i)\brandom\b',v):
+        result=expr
+    else:
+        result='ifelse(('+expr+') < -'+str(cap)+', -'+str(cap)+', '+expr+')'
+    b=_bop25_set(b,'value',result)
+    if n is not None and n>=0:
+        b=_bop25_set(b,'persistent','0')
+    bopgarou_mark(report,'dynamicDirectDamage')
+    return b
+
+
+def bopgarou_life_controller(n,b,t,v,burst,report):
+    if re.fullmatch(r'-\d+',v):
+        return bopgarou_literal_life(n,b,v,burst,report)
+    if v.startswith('-') and ':=' not in v:
+        return bopgarou_dynamic_life(n,b,v,burst,report)
+    if t=='lifeadd' and re.fullmatch(r'\d+',v) and int(v)>0 and n in (-1,-2,-3):
+        bopgarou_mark(report,'passiveHealing')
+        return _bop25_set(b,'type','Null')
+    if t=='targetlifeadd' and not re.fullmatch(r'\d+',v):
+        report.setdefault('unreviewed',[]).append([n,t,v])
+    return b
+
+
 def bopgarou_controller(n,k,b,report,burst_routes=()):
-    if k!='state':return b
-    t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
-    def mark(key):report[key]=report.get(key,0)+1
+    if k!='state':
+        return b
+    t=_bop25_field(b,'type').lower()
+    v=_bop25_field(b,'value')
     burst=bopgarou_burst_state(n) or n in burst_routes
     if t in ('hitdef','projectile'):
-        damage=_bop25_field(b,'damage')
-        if damage:
-            parts=bopgarou_damage_parts(damage)
-            if len(parts) not in (1,2) or any(not p for p in parts):
-                raise ValueError('Garou damage expression needs review: '+damage)
-            hyper=bool(re.search(r'(?i),\s*H[APT]\b',_bop25_field(b,'attr'))) or n in (2300,2400,2500)
-            factor=(.26 if hyper else .30) if burst else (.48 if hyper else .55)
-            cap=(45 if hyper else 30) if burst else (85 if hyper else 52)
-            result=[bopgarou_scaled(parts[0],factor,cap)]
-            if len(parts)==2:result.append(bopgarou_scaled(parts[1],.3 if burst else .5,4 if burst else 8))
-            if burst:mark('burstHitDamage')
-            b=_bop25_set(b,'damage',', '.join(result));mark('hitDamage')
-        fall=_bop25_field(b,'fall.damage')
-        if fall:
-            b=_bop25_set(b,'fall.damage',bopgarou_scaled(fall,.3 if burst else .5,15 if burst else 30));mark('fallDamage')
+        return bopgarou_hit_controller(n,b,burst,report)
     if t in ('attackmulset','defencemulset','defensemulset') and v:
         # Bound form bonuses rather than removing transformation routes.
         value='ifelse(Var(2) = 1, 1.05, 0.95)' if t=='attackmulset' else '1.0'
-        b=_bop25_set(b,'value',value);mark('multipliers')
+        bopgarou_mark(report,'multipliers')
+        return _bop25_set(b,'value',value)
     if t in ('targetlifeadd','lifeadd') and v:
-        if re.fullmatch(r'-\d+',v):
-            amount=int(v[1:])
-            if amount==0:return b
-            cap=(35 if burst else 70) if n is not None and n>=0 else 3
-            b=_bop25_set(b,'value',str(-min(cap,max(1,round(amount*(.22 if burst else .4))))))
-            if n is not None and n>=0 and amount>=15:
-                b=_bop25_set(b,'persistent','0')
-            mark('directDamage')
-        elif v.startswith('-') and ':=' not in v:
-            expr='ceil(('+v+') * '+('0.22' if burst else '0.4')+')'
-            cap=(35 if burst else 70) if n is not None and n>=0 else 3
-            if re.search(r'(?i)\brandom\b',v):result=expr
-            else:result='ifelse(('+expr+') < -'+str(cap)+', -'+str(cap)+', '+expr+')'
-            b=_bop25_set(b,'value',result)
-            if n is not None and n>=0:b=_bop25_set(b,'persistent','0')
-            mark('dynamicDirectDamage')
-        elif t=='lifeadd' and re.fullmatch(r'\d+',v) and int(v)>0 and n in (-1,-2,-3):
-            b=_bop25_set(b,'type','Null');mark('passiveHealing')
-        elif t=='targetlifeadd' and not re.fullmatch(r'\d+',v):
-            report.setdefault('unreviewed',[]).append([n,t,v])
+        return bopgarou_life_controller(n,b,t,v,burst,report)
     return b
 
 
@@ -5582,7 +5665,7 @@ def bopgarou_selftest():
     assert bopgarou_damage_parts('ifelse(var(2),200,100), 20')==['ifelse(var(2),200,100)','20']
     assert bopgarou_damage_parts('enemy, LifeMax/2, 40')==['enemy, LifeMax/2','40']
     r={}
-    b=bopgarou_controller(1400,'state','\ntype = HitDef\nattr = S, SA\ndamage = 400, 70\n',r)
+    b=bopgarou_controller(1400,'state',BOP_GAROU_HIT_FIXTURE,r)
     assert _bop25_field(b,'damage')=='52, 8'
     b=bopgarou_controller(2400,'state','\ntype = Projectile\nattr = S, HP\ndamage = 400, 70\n',r)
     assert _bop25_field(b,'damage')=='85, 8'
