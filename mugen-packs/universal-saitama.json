@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "fighters": [
+    {
+      "id": "saitama",
+      "universe": "One Punch Man",
+      "label": "Saitama",
+      "wave": "universal",
+      "targetHeight": null,
+      "source": "Saitama - Salah (BOP balanced)",
+      "sha256": "af9254978bdb9216dd87f4ddb06bdeaf7661b5cd2efda3871ce22d9685a44ee5",
+      "parts": [
+        {
+          "file": "saitama-001.part",
+          "size": 20971520,
+          "sha256": "f1f30faaf212a1c03a3b0a63157d792692f6dea221e8fe054ccc79ecdec0b745"
+        },
+        {
+          "file": "saitama-002.part",
+          "size": 20971520,
+          "sha256": "4b7194d5c2d13459a94869ff430b55bd4e1f0f3001cea55bfe5d64d1c98fe33f"
+        },
+        {
+          "file": "saitama-003.part",
+          "size": 9363500,
+          "sha256": "9a9c2a12774a47b27b48309d9805084f0da57489946e803f9c780f5b47bf64fd"
+        }
+      ]
+    }
+  ]
+}
