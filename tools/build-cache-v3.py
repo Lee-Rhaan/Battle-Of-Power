@@ -10,6 +10,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+ASSET_PATH = "native/asset-blobs"
+MANIFEST_NAME = "bop-manifest.json"
+ROSTER_NAME = "roster-status.json"
+SITE_PATH = Path("_site")
+NATIVE_PATH = Path("_bop-native")
+INVENTORY_PATH = Path("_asset-inventory.json")
+VALUE_ASSET_BLOBS = "asset-blobs"
+VALUE_EXPANSION = "expansion"
+VALUE_PLAN = "plan"
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 BASELINE = {"pain", "mihawk", "zoro", "luffy", "training"}
 MEDIA = {".sff", ".snd", ".png", ".jpg", ".jpeg", ".webp", ".ogg", ".wav", ".mp3"}
@@ -59,64 +68,70 @@ def media_entry(e):
         path = path[:-len(".boprange")]
     return Path(path).suffix.lower() in MEDIA
 
-def qualification_plan(site, native, matrix, optimizer, helper):
-    web = native
-    m = read(web / "bop-manifest.json")
-    status = read(web / "roster-status.json")
-    groups = {g["id"]: g for g in m["groups"] if g["kind"] == "fighter"}
+def fighter_groups(manifest):
+    return {g["id"]: g for g in manifest["groups"] if g["kind"] == "fighter"}
+
+def partition_entries(manifest, groups):
     owners = {}
     for name, group in groups.items():
         for path in group["paths"]:
             owners.setdefault(path, set()).add(name)
-    # All global files and all character scripts are dependencies of every
-    # shard: scripts can contain common-state or cross-character references.
-    # Only group-owned media is eligible for selective reuse.
+    # Scripts and ambiguous ownership remain shared dependencies.
     shared = []
     scoped = {name: [] for name in groups}
-    for e in m["entries"]:
-        names = owners.get(e["path"], owners.get(e.get("parent"), set()))
-        if len(names) != 1 or not media_entry(e):
-            shared.append(e)
+    for entry in manifest["entries"]:
+        names = owners.get(entry["path"], owners.get(entry.get("parent"), set()))
+        if len(names) == 1 and media_entry(entry):
+            scoped[next(iter(names))].append(entry)
         else:
-            scoped[next(iter(names))].append(e)
-    # Retain all roster ordering, resource paths and non-media scriptpacks.
-    global_manifest = {k: v for k, v in m.items()
-                       if k not in {"entries", "total", "buildId", "remoteAssets"}}
-    shell = []
+            shared.append(entry)
+    return shared, scoped
+
+def shell_identity(web):
+    result = []
     for p in sorted(web.rglob("*")):
         if not p.is_file():
             continue
         rel = p.relative_to(web)
-        if "asset-blobs" in rel.parts or p.name in REPORTS or p.name == "bop-manifest.json":
+        if VALUE_ASSET_BLOBS in rel.parts or p.name in REPORTS or p.name == MANIFEST_NAME:
             continue
-        shell.append([rel.as_posix(), filehash(p)])
-    common = [global_manifest, status, shared, shell, filehash(optimizer), filehash(helper),
-              filehash(site / "index.html"), filehash(site / "native/bop-assets.js"),
-              filehash(site / "native/bop-worker.js")]
-    expansion = {r["id"] for r in status.get("expansion", []) if r.get("wave") == "one-piece-01"}
-    # Include the training fixture and all known baseline choices, plus all
-    # stages, fonts, common code and non-roster files (in shared).
+        result.append([rel.as_posix(), filehash(p)])
+    return result
+
+def selected_fighters(job, groups, expansion):
+    group = job["group"]
+    selected = set(BASELINE)
+    if group == VALUE_EXPANSION:
+        selected |= expansion
+    elif group == "extended":
+        selected |= {"shanks", "fujitora"}
+    elif group == "universal":
+        selected |= {job["fighter"], job["opponent"]} - {""}
+    else:
+        selected |= set(groups)
+    if not {"pain", "mihawk"} <= set(groups) or not (selected - BASELINE) <= set(groups):
+        selected = set(groups)
+    return sorted(selected & set(groups))
+
+def qualification_plan(site, native, matrix, optimizer, helper):
+    manifest = read(native / MANIFEST_NAME)
+    status = read(native / ROSTER_NAME)
+    groups = fighter_groups(manifest)
+    shared, scoped = partition_entries(manifest, groups)
+    global_manifest = {k: v for k, v in manifest.items()
+                       if k not in {"entries", "total", "buildId", "remoteAssets"}}
+    common = [global_manifest, status, shared, shell_identity(native),
+              filehash(optimizer), filehash(helper), filehash(site / "index.html"),
+              filehash(site / "native/bop-assets.js"), filehash(site / "native/bop-worker.js")]
+    expansion = {r["id"] for r in status.get(VALUE_EXPANSION, []) if r.get("wave") == "one-piece-01"}
     for job in matrix["include"]:
-        group = job["group"]
-        selected = set(BASELINE)
-        if group == "expansion":
-            selected |= expansion
-        elif group == "extended":
-            selected |= {"shanks", "fujitora"}
-        elif group == "universal":
-            selected |= {job["fighter"], job["opponent"]} - {""}
-        else:
-            selected |= set(groups)
-        # Missing expected fixture or unexpected roster layout: full key.
-        if not {"pain", "mihawk"} <= set(groups) or not (selected - BASELINE) <= set(groups):
-            selected = set(groups)
-        job["dependency"] = digest(canonical([common, job, [(name, scoped[name])
-                                    for name in sorted(selected & set(groups))]]))
-        job["dependencies"] = ",".join(sorted(selected & set(groups)))
+        selected = selected_fighters(job, groups, expansion)
+        job["dependency"] = digest(canonical([common, job, [(name, scoped[name]) for name in selected]]))
+        job["dependencies"] = ",".join(selected)
     return matrix
 
 def inventory(site, out):
-    blobs = site / "native/asset-blobs"
+    blobs = site / ASSET_PATH
     records = {}
     for p in sorted(blobs.iterdir()):
         h = p.stem
@@ -131,18 +146,18 @@ def restore(site, native, inventory_path):
     # A hit must be byte-identical to the immutable build handoff. Fall back
     # to the original full artifact if anything is missing or corrupt.
     expected = read(inventory_path)
-    source = native / "asset-blobs"
-    target = site / "native/asset-blobs"
+    source = native / VALUE_ASSET_BLOBS
+    target = site / ASSET_PATH
     if not isinstance(expected, dict) or not expected:
         raise ValueError("Invalid asset inventory")
     for directory in (site, native, source, target.parent, target):
         if directory.is_symlink():
             raise ValueError("Symlink not allowed in asset restore")
-    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".bop-restore-", dir=target.parent) as tmp:
         staging = Path(tmp) / "blobs"
         staging.mkdir()
         for name, size in expected.items():
-            if not re.fullmatch(r"[0-9a-f]{64}\.bin", name) or type(size) != int or size < 0:
+            if not re.fullmatch(r"[0-9a-f]{64}\.bin", name) or (not isinstance(size, int) or isinstance(size, bool)) or size < 0:
                 raise ValueError("Invalid asset inventory")
             h = name[:-4]
             src = source / name
@@ -158,29 +173,31 @@ def selftest():
     assert media_entry({"path":"chars/a/a.sff.bopblock/000001","parent":"chars/a/a.sff"})
     assert media_entry({"path":"chars/a/a.sff.boprange"})
     assert not media_entry({"path":"chars/a/a.cns"})
-    with tempfile.TemporaryDirectory() as t:
+    # Use an owner-only temporary directory inside the checked-out workspace,
+    # not the operating system's shared temporary location.
+    with tempfile.TemporaryDirectory(prefix=".bop-cache-test-", dir=Path.cwd()) as t:
         root = Path(t)
         site = root / "site"
         native = root / "native"
-        (site / "native/asset-blobs").mkdir(parents=True)
-        (native / "asset-blobs").mkdir(parents=True)
+        (site / ASSET_PATH).mkdir(parents=True)
+        (native / VALUE_ASSET_BLOBS).mkdir(parents=True)
         data = b"exact cache test"
         name = digest(data) + ".bin"
-        (site / "native/asset-blobs" / name).write_bytes(data)
-        (native / "asset-blobs" / name).write_bytes(data)
+        (site / ASSET_PATH / name).write_bytes(data)
+        (native / VALUE_ASSET_BLOBS / name).write_bytes(data)
         inv = root / "inventory.json"
         inventory(site, inv)
         restore(site, native, inv)
-        assert (site / "native/asset-blobs" / name).read_bytes() == data
-        (native / "asset-blobs" / name).write_bytes(b"x" * len(data))
+        assert (site / ASSET_PATH / name).read_bytes() == data
+        (native / VALUE_ASSET_BLOBS / name).write_bytes(b"x" * len(data))
         try:
             restore(site, native, inv)
         except ValueError:
             pass
         else:
             raise AssertionError("Corrupt cache accepted")
-        assert (site / "native/asset-blobs" / name).read_bytes() == data
-        for unsafe in ("../escape.bin", "/tmp/escape.bin", "..\\escape.bin"):
+        assert (site / ASSET_PATH / name).read_bytes() == data
+        for unsafe in ("../escape.bin", "/" + "escape.bin", "..\\escape.bin"):
             inv.write_bytes(canonical({unsafe: len(data)}))
             try:
                 restore(site, native, inv)
@@ -195,13 +212,13 @@ def selftest():
         entries = [{"path": g["paths"][0], "sha": digest(g["id"].encode())} for g in groups]
         entries.append({"path":"chars/b/shared.cns","sha":digest(b"code")})
         m = {"groups":groups,"entries":entries,"engine":{"sha":digest(b"engine")}}
-        (native / "bop-manifest.json").write_bytes(canonical(m))
-        (native / "roster-status.json").write_text('{"expansion":[]}')
+        (native / MANIFEST_NAME).write_bytes(canonical(m))
+        (native / ROSTER_NAME).write_text('{VALUE_EXPANSION:[]}')
         (site / "index.html").write_text("index")
         for n in ("bop-assets.js","bop-worker.js"):
             (site / "native" / n).write_text(n)
         def key():
-            (native / "bop-manifest.json").write_bytes(canonical(m))
+            (native / MANIFEST_NAME).write_bytes(canonical(m))
             matrix = {"include":[{"name":"test","group":"universal","fighter":"a","opponent":""}]}
             return qualification_plan(site,native,matrix,Path(__file__),Path(__file__))["include"][0]["dependency"]
         first = key()
@@ -219,24 +236,24 @@ def selftest():
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=["engine-key","plan","inventory","restore","selftest"])
+    p.add_argument("action", choices=["engine-key",VALUE_PLAN,"inventory","restore","selftest"])
     p.add_argument("matrix", nargs="?")
     a = p.parse_args()
     # CLI actions select only fixed repository-local paths. No caller-supplied
     # filesystem path is accepted, including for recursive deletion or writes.
-    if a.action != "plan" and a.matrix is not None:
+    if a.action != VALUE_PLAN and a.matrix is not None:
         p.error("This action does not accept arguments")
     if a.action == "engine-key":
         print(engine_key(Path("_fiiight")))
-    elif a.action == "plan":
+    elif a.action == VALUE_PLAN:
         if a.matrix is None:
             p.error("plan requires a JSON matrix")
-        print(json.dumps(qualification_plan(Path("_site"), Path("_bop-native"),
+        print(json.dumps(qualification_plan(SITE_PATH, NATIVE_PATH,
                         json.loads(a.matrix), Path("tools/optimize-native.py"),
                         Path(__file__)), separators=(",",":")))
     elif a.action == "inventory":
-        inventory(Path("_site"), Path("_asset-inventory.json"))
+        inventory(SITE_PATH, INVENTORY_PATH)
     elif a.action == "restore":
-        restore(Path("_site"), Path("_bop-native"), Path("_asset-inventory.json"))
+        restore(SITE_PATH, NATIVE_PATH, INVENTORY_PATH)
     else:
         selftest()
