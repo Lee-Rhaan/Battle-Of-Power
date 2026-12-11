@@ -8,9 +8,6 @@ on:
     - cron: '23 2 * * 0'
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/battle-of-power.yml'
-      - 'tools/build-cache-v3.py'
   workflow_dispatch:
     inputs:
       force_rebuild:
@@ -27,7 +24,48 @@ concurrency:
   group: ${{ github.event_name == 'pull_request' && format('bop-ci-{0}', github.event.pull_request.number) || 'battle-of-power-pages' }}
   cancel-in-progress: false
 jobs:
+  promotion:
+    name: Resolve exact qualified release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.lookup.outputs.reuse }}
+      run_id: ${{ steps.lookup.outputs.run_id }}
+      artifact: ${{ steps.lookup.outputs.artifact }}
+      asset_deploy: ${{ steps.lookup.outputs.asset_deploy }}
+      receipt: ${{ steps.lookup.outputs.receipt }}
+      docs_only: ${{ steps.docs.outputs.only }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /tools/build-promotion-v4.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Identify documentation-only changes
+        id: docs
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          if [ "$(git diff --no-renames --name-only HEAD^1 HEAD)" = README.md ]; then
+            echo "only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "only=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Find successful matching pull request release
+        id: lookup
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/build-promotion-v4.py find
   build:
+    needs: promotion
+    if: needs.promotion.outputs.reuse != 'true' && needs.promotion.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -73,7 +111,7 @@ jobs:
           # native inputs without re-reading gigabytes of checked-out assets.
           # Only known browser-only inputs may be excluded. No old native cache
           # may be used if a native input, upstream revision or toolchain changes.
-          native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\// && $2 != "tools/build-cache-v3.py"')
+          native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\// && $2 != "tools/build-cache-v3.py" && $2 != "tools/build-promotion-v4.py"')
           upstream=$(git -C _fiiight rev-parse HEAD)
           codec=$(python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("bop", "tools/optimize-native.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.range_cache_identity())')
           native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
@@ -180,7 +218,9 @@ jobs:
           gofmt -w _fiiight/engine/src/bop_fast_index.go _fiiight/engine/src/bop_sprite_lifetime_js.go _fiiight/engine/src/bop_sprite_lifetime_native.go
           python3 tools/optimize-native.py selftest _fiiight
       - name: Self-test build cache dependency policy
-        run: python3 tools/build-cache-v3.py selftest
+        run: |
+          python3 tools/build-cache-v3.py selftest
+          python3 tools/build-promotion-v4.py selftest
       - name: Resolve independent patched engine identity
         id: engine
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
@@ -336,7 +376,7 @@ jobs:
                   count+=1
           print('Deduplicated identical deployment blobs:',count)
           PY
-          tar -cf _handoff/site.tar _site _cloudflare-assets tools/optimize-native.py tools/cloudflare-assets.py
+          tar -cf _handoff/site.tar _site _cloudflare-assets tools/optimize-native.py tools/cloudflare-assets.py tools/build-promotion-v4.py
           (cd _handoff && sha256sum site.tar > site.tar.sha256)
       - name: Upload exact release to independent runners
         uses: actions/upload-artifact@v4
@@ -372,7 +412,7 @@ jobs:
           # the publication copy after that; publish still verifies all remote
           # chunks and the production browser loader before Pages deployment.
           python3 tools/cloudflare-assets.py prune _site
-          tar --exclude='_cloudflare-assets/public/assets' -cf _publish_handoff/site.tar _site _cloudflare-assets tools/optimize-native.py tools/cloudflare-assets.py
+          tar --exclude='_cloudflare-assets/public/assets' -cf _publish_handoff/site.tar _site _cloudflare-assets tools/optimize-native.py tools/cloudflare-assets.py tools/build-promotion-v4.py
           (cd _publish_handoff && sha256sum site.tar > site.tar.sha256)
       - name: Upload lightweight publish handoff
         if: ${{ steps.asset_plan.outputs.deploy == 'false' }}
@@ -383,6 +423,18 @@ jobs:
             _publish_handoff/site.tar
             _publish_handoff/site.tar.sha256
           compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Record exact promotion receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: python3 tools/build-promotion-v4.py record
+      - name: Upload promotion receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v4
+        with:
+          name: bop-promotion-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _promotion_receipt/receipt.json
           retention-days: 1
           if-no-files-found: error
           overwrite: true
@@ -541,27 +593,76 @@ jobs:
         with:
           path: .bop-shard-pass
           key: bop-qualified-shard-v3-${{ steps.browser.outputs.key }}
+  qualification_gate:
+    name: Qualification gate
+    if: always()
+    needs: [promotion, build, qualify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require complete qualification or exact promotion
+        env:
+          BOP_LOOKUP: ${{ needs.promotion.result }}
+          BOP_REUSE: ${{ needs.promotion.outputs.reuse }}
+          BOP_DOCS: ${{ needs.promotion.outputs.docs_only }}
+          BOP_BUILD: ${{ needs.build.result }}
+          BOP_QUALIFY: ${{ needs.qualify.result }}
+        run: |
+          set -euo pipefail
+          test "$BOP_LOOKUP" = success
+          if [ "$BOP_DOCS" = true ] || [ "$BOP_REUSE" = true ]; then
+            echo 'Documentation-only change or exact previously qualified release.'
+          else
+            test "$BOP_BUILD" = success && test "$BOP_QUALIFY" = success
+          fi
   publish:
     name: Publish qualified release
     permissions:
       contents: read
       pages: read
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [build, qualify]
+      actions: read
+    if: always() && !cancelled() && needs.qualification_gate.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [promotion, build, qualification_gate]
     runs-on: ubuntu-latest
+    env:
+      BOP_ASSET_DEPLOY: ${{ needs.promotion.outputs.reuse == 'true' && needs.promotion.outputs.asset_deploy || needs.build.outputs.asset_deploy }}
     steps:
+      - uses: actions/checkout@v4
+        if: needs.promotion.outputs.reuse == 'true'
+        with:
+          sparse-checkout: |
+            /tools/optimize-native.py
+            /tools/cloudflare-assets.py
+            /tools/build-promotion-v4.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: needs.promotion.outputs.reuse == 'true'
+        with:
+          name: ${{ needs.promotion.outputs.artifact }}
+          run-id: ${{ needs.promotion.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: _handoff
+      - uses: actions/download-artifact@v4
+        if: needs.promotion.outputs.reuse != 'true'
         with:
           name: ${{ needs.build.outputs.asset_deploy == 'false' && format('bop-publish-{0}', github.run_id) || format('bop-site-{0}', github.run_id) }}
           path: _handoff
-      - name: Verify and unpack qualified release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and unpack exact promoted release
+        if: needs.promotion.outputs.reuse == 'true'
+        env:
+          BOP_PROMOTION_RECEIPT: ${{ needs.promotion.outputs.receipt }}
+        run: python3 tools/build-promotion-v4.py unpack
+      - name: Verify and unpack newly qualified release
+        if: needs.promotion.outputs.reuse != 'true'
         run: |
           set -euo pipefail
           (cd _handoff && sha256sum -c site.tar.sha256)
           tar -xf _handoff/site.tar
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Record actual production commit without changing qualified shell
+        run: python3 tools/build-promotion-v4.py deployment
       - name: Restore pinned Chromium download
         if: ${{ !inputs.force_rebuild }}
         uses: actions/cache@v4
@@ -592,18 +693,18 @@ jobs:
             probe
           fi
       - name: Set up Cloudflare deployment tooling
-        if: ${{ needs.build.outputs.asset_deploy == 'true' }}
+        if: env.BOP_ASSET_DEPLOY == 'true'
         uses: actions/setup-node@v6
         with:
           node-version: '24'
       - name: Install static asset deployment CLI
-        if: ${{ needs.build.outputs.asset_deploy == 'true' }}
+        if: env.BOP_ASSET_DEPLOY == 'true'
         working-directory: _cloudflare-assets
         run: |
           npm init -y >/dev/null
           npm install --no-save --package-lock=false wrangler@4
       - name: Deploy production Cloudflare static assets
-        if: ${{ needs.build.outputs.asset_deploy == 'true' }}
+        if: env.BOP_ASSET_DEPLOY == 'true'
         working-directory: _cloudflare-assets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -618,7 +719,7 @@ jobs:
           python3 tools/cloudflare-assets.py report _site _cloudflare-assets
       - name: Qualification and deployment summary
         run: |
-          echo 'All required independent browser qualifications passed.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'All required independent browser qualifications passed or were promoted from an exact successful PR release.' >> "$GITHUB_STEP_SUMMARY"
           echo "Published size: $(du -sh _site | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
