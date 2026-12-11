@@ -157,6 +157,60 @@ EXPANSION_IDS = (
     'fujitora','doflamingo','lucci','ace','crocodile','kuma','katakuri','enel'
 )
 
+
+def stabilize_saitama(target, files):
+    """Source-specific repair for the reviewed Stardust Style OPM pack."""
+    cns=find_relative(target,files['cns']);cmd=find_relative(target,files['cmd'])
+    expected={cns:'531d8357484972e3786152a30f3533a286621e157343b8eb76d9448825fb0a92',cmd:'7ed0b788cc6d489cb8c33a792599387b1959ae46ccaf75d84802e234c9b09abf'}
+    if any(hashlib.sha256(p.read_bytes()).hexdigest()!=h for p,h in expected.items()):
+        raise ValueError('Saitama source changed: stability patch needs review')
+    def edit(raw,n,fn):
+        matches=list(re.finditer(r'(?im)^[ \t]*\[statedef\s+(-?\d+)\b[^\n]*\n',raw))
+        indexes=[i for i,m in enumerate(matches) if int(m[1])==n]
+        if len(indexes)!=1:raise ValueError(f'Saitama state {n}: expected one definition')
+        i=indexes[0]; a=matches[i].start(); b=matches[i+1].start() if i+1<len(matches) else len(raw)
+        return raw[:a]+fn(raw[a:b])+raw[b:]
+    def replace(s,old,new,count=1):
+        if s.count(old)!=count:raise ValueError('Saitama patch anchor mismatch: '+old)
+        return s.replace(old,new)
+    def ttl(s,n,t,extra=''):
+        return s.rstrip()+f'\n\n[State {n}, BOP temporary helper lifetime]\ntype = DestroySelf\ntriggerall = IsHelper\ntrigger1 = Time >= {t}\ntrigger2 = RoundState != 2\ntrigger3 = Root, Life <= 0\n'+extra+'removeexplods = 1\nignorehitpause = 1\n\n'
+    def no_repeat_pause(s):
+        return replace(s,'type = pause\ntrigger1 = 1\ntime = 2\nmovetime = 2','type = pause\ntrigger1 = Time = 0\ntime = 2\nmovetime = 2')
+    def ascent(s):
+        return replace(replace(s,'y = -5\n','y = -12\n'),'trigger1 = pos y < -250\nvalue = 4003','trigger1 = pos y < -250\ntrigger2 = Time >= 40\nvalue = 4003')
+    raw=cns.read_bytes().decode('latin1')
+    raw=edit(raw,4000,lambda s:replace(replace(s,'time = 45','time = 20'),'trigger1 = animelem = 2\nvalue = 4001','trigger1 = animelem = 2\ntrigger2 = Time >= 50\nvalue = 4001'))
+    raw=edit(raw,4001,lambda s:replace(s,'trigger1 = pos y < -250\nvalue = 4002','trigger1 = pos y < -250\ntrigger2 = Time >= 35\nvalue = 4002'))
+    def phase2(s):
+        # AssertSpecial already hides the background: the giant sprite is redundant.
+        pattern=r'(?im)^\[state 0\]\ntype = explod\ntrigger1 = time = 0\nanim = 3040\nid = 3040\n(?:(?!^\[).)*?scale = 999999, 999999\n(?:(?!^\[).)*?(?=^\[)'
+        s,n=re.subn(pattern,'',s,flags=re.S)
+        if n!=1:raise ValueError('Saitama oversized background anchor missing')
+        return ascent(no_repeat_pause(s))
+    raw=edit(raw,4002,phase2)
+    raw=edit(raw,4003,lambda s:replace(no_repeat_pause(s),'trigger1 = time > 0 && numhelper(4030) = 0\nvalue = 4004','trigger1 = time > 0 && numhelper(4030) = 0\ntrigger2 = Time >= 60\nvalue = 4004'))
+    raw=edit(raw,4004,lambda s:replace(replace(replace(no_repeat_pause(s),'y = -1.25','y = -2.5'),'trigger1 = pos y < helper(4035), pos y + 90','triggerall = NumHelper(4035) > 0\ntrigger1 = pos y < helper(4035), pos y + 90'),'trigger2 = time = 200','trigger2 = Time >= 120'))
+    def landing(s):
+        s=replace(s,'trigger1 = time = 350','trigger1 = time = 45',5)
+        s=replace(s,'triggerall = !animtime\ntrigger1 = anim = 4003\nvalue = 0','trigger1 = anim = 4003 && !animtime\ntrigger2 = Time >= 90\nvalue = 0')
+        return replace(s,'type = posset\ntrigger1 = time = 45\ny = 0','type = posset\ntrigger1 = time >= 45\ny = 0')
+    raw=edit(raw,4005,landing)
+    raw=edit(raw,4030,lambda s:ttl(replace(s,'y = 5','y = 10'),4030,60,'trigger4 = Root, StateNo != 4003\n'))
+    raw=edit(raw,4035,lambda s:ttl(replace(replace(replace(s,'y = 1.25','y = 2.5'),'var(1) >= 50 && numhelper(4040) = 0','var(1) >= 30 && numhelper(4040) = 0'),'var(1) = 50','var(1) >= 30',2),4035,120,'trigger4 = Root, StateNo != 4004\n'))
+    raw=edit(raw,4040,lambda s:ttl(replace(replace(s,'trigger1 = time % 7 = 0','triggerall = Root, NumHelper(4050) < 4\ntrigger1 = Time < 120 && Time % 12 = 0'),'trigger1 = time = 300','trigger1 = Time >= 120'),4040,125))
+    raw=edit(raw,4050,lambda s:ttl(replace(s,'trigger1 = time % 2 = 0','trigger1 = time % 5 = 0'),4050,120))
+    raw=edit(raw,4055,lambda s:ttl(s,4055,20))
+    raw=edit(raw,4080,lambda s:ttl(replace(replace(s,'scale = 1+time*.5, 1+time*.5','scale = cond(time < 50, 1+time*.06, 4), cond(time < 50, 1+time*.06, 4)'),'time = 100','time = 25'),4080,80))
+    for n,t in ((1275,90),(40101,90)):raw=edit(raw,n,lambda s,n=n,t=t:ttl(s,n,t))
+    commands=cmd.read_bytes().decode('latin1')
+    for n,t in ((30000,120),(98010,90),(98000,90),(98120,90),(30802,120)):
+        commands=edit(commands,n,lambda s,n=n,t=t:ttl(s,n,t))
+    if 'scale = 999999, 999999' in raw or 'trigger1 = time = 350' in raw[raw.index('[statedef 4005]'):raw.index('[statedef 4030]')]:raise ValueError('Saitama repair verification failed')
+    cns.write_bytes(raw.encode('latin1'));cmd.write_bytes(commands.encode('latin1'))
+    print('Saitama stability repair: bounded cinematic, meteor effects and temporary helper lifetimes',flush=True)
+
+
 def install_expansion(upstream, packs, manifest_name='expansion.json', universal=False, manifest=None):
     manifest_path = packs / manifest_name
     if manifest is None:
@@ -234,6 +288,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             if files.get('sound'):
                 with find_relative((staged/ref).parent,files['sound']).open('rb') as f:
                     if f.read(12)!=b'ElecbyteSnd\0': raise ValueError(f'{key}: invalid SND signature')
+            if universal and key == 'saitama':stabilize_saitama(target,files)
             new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
