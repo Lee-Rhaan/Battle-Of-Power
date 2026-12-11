@@ -1885,6 +1885,7 @@ def native_selftest(upstream):
     bop44_selftest()
     bop50_selftest()
     bopben_wall_selftest()
+    bopgarou_selftest()
     bopben_collision_selftest()
     bopben_watch_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
@@ -5407,6 +5408,101 @@ def bop50_normalize(d,files,ratio=1.):
     r['warnings']=sorted(set(r['warnings']));return r
 
 
+
+def bopgarou_damage_parts(value):
+    # Top-level commas separate hit/chip except CNS redirection commas.
+    parts=[];start=0;depth=0
+    for i,ch in enumerate(value):
+        if ch in '([':depth+=1
+        elif ch in ')]':depth-=1
+        elif ch==',' and depth==0:
+            left=value[start:i].strip()
+            if re.search(r'(?i)\b(?:root|parent|partner|enemynear|enemy|target|playerid|helper|p2)(?:\s*\([^()]*\))?\s*$',left):continue
+            parts.append(left);start=i+1
+    return parts+[value[start:].strip()]
+
+
+def bopgarou_scaled(value,factor,cap):
+    if re.fullmatch(r'-?\d+',value):
+        n=int(value)
+        return str(min(cap,max(1,round(n*factor)))) if n>0 else value
+    if ':=' in value:raise ValueError('Garou damage expression has side effects: '+value)
+    expr='floor(('+value+') * '+str(factor)+')'
+    if re.search(r'(?i)\brandom\b',value):return expr
+    return 'ifelse(('+expr+') > '+str(cap)+', '+str(cap)+', '+expr+')'
+
+
+def bopgarou_controller(n,k,b,report):
+    if k!='state':return b
+    t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+    def mark(key):report[key]=report.get(key,0)+1
+    if t in ('hitdef','projectile'):
+        damage=_bop25_field(b,'damage')
+        if damage:
+            parts=bopgarou_damage_parts(damage)
+            if len(parts) not in (1,2) or any(not p for p in parts):
+                raise ValueError('Garou damage expression needs review: '+damage)
+            hyper=bool(re.search(r'(?i),\s*H[APT]\b',_bop25_field(b,'attr'))) or n in (2300,2400,2500)
+            factor=.48 if hyper else .55
+            result=[bopgarou_scaled(parts[0],factor,85 if hyper else 52)]
+            if len(parts)==2:result.append(bopgarou_scaled(parts[1],.5,8))
+            b=_bop25_set(b,'damage',', '.join(result));mark('hitDamage')
+        fall=_bop25_field(b,'fall.damage')
+        if fall:
+            b=_bop25_set(b,'fall.damage',bopgarou_scaled(fall,.5,30));mark('fallDamage')
+    if t in ('attackmulset','defencemulset','defensemulset') and v:
+        # Bound form bonuses rather than removing transformation routes.
+        value='ifelse(Var(2) = 1, 1.05, 0.95)' if t=='attackmulset' else '1.0'
+        b=_bop25_set(b,'value',value);mark('multipliers')
+    if t in ('targetlifeadd','lifeadd') and v:
+        if re.fullmatch(r'-\d+',v):
+            amount=int(v[1:])
+            if amount==0:return b
+            cap=70 if n is not None and n>=0 else 3
+            b=_bop25_set(b,'value',str(-min(cap,max(1,round(amount*.4)))))
+            if n is not None and n>=0 and amount>=15:
+                b=_bop25_set(b,'persistent','0')
+            mark('directDamage')
+        elif v.startswith('-') and ':=' not in v:
+            expr='ceil(('+v+') * 0.4)'
+            cap=70 if n is not None and n>=0 else 3
+            if re.search(r'(?i)\brandom\b',v):result=expr
+            else:result='ifelse(('+expr+') < -'+str(cap)+', -'+str(cap)+', '+expr+')'
+            b=_bop25_set(b,'value',result)
+            if n is not None and n>=0:b=_bop25_set(b,'persistent','0')
+            mark('dynamicDirectDamage')
+        elif t=='lifeadd' and re.fullmatch(r'\d+',v) and int(v)>0 and n in (-1,-2,-3):
+            b=_bop25_set(b,'type','Null');mark('passiveHealing')
+        elif t=='targetlifeadd' and not re.fullmatch(r'\d+',v):
+            report.setdefault('unreviewed',[]).append([n,t,v])
+    return b
+
+
+def bopgarou_balance(d,files):
+    report={}
+    for p in files:
+        _bop25_modify(p,lambda n,k,h,b:bopgarou_controller(n,k,b,report))
+    if not report.get('hitDamage'):
+        raise ValueError('Garou damage balance found no attack controllers')
+    print('Garou damage audit:',json.dumps(report),flush=True)
+    return report
+
+
+def bopgarou_selftest():
+    assert bopgarou_damage_parts('ifelse(var(2),200,100), 20')==['ifelse(var(2),200,100)','20']
+    assert bopgarou_damage_parts('enemy, LifeMax/2, 40')==['enemy, LifeMax/2','40']
+    r={}
+    b=bopgarou_controller(1400,'state','\ntype = HitDef\nattr = S, SA\ndamage = 400, 70\n',r)
+    assert _bop25_field(b,'damage')=='52, 8'
+    b=bopgarou_controller(2400,'state','\ntype = Projectile\nattr = S, HP\ndamage = 400, 70\n',r)
+    assert _bop25_field(b,'damage')=='85, 8'
+    b=bopgarou_controller(435,'state','\ntype = TargetLifeAdd\nvalue = -900\n',r)
+    assert _bop25_field(b,'value')=='-70' and _bop25_field(b,'persistent')=='0'
+    b=bopgarou_controller(-2,'state','\ntype = LifeAdd\nvalue = 10\n',r)
+    assert _bop25_field(b,'type')=='Null'
+    print('Garou damage balance regression passed',flush=True)
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     metadata={x['id']:x for x in json.loads(status.read_text()).get('expansion',[])} if status.is_file() else {}
@@ -5435,6 +5531,7 @@ def bop50_prepare(upstream):
         ben_balance=bopben_balance(d,files,refs) if d.name in BOP_BEN_KEYS else None
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
         if ben_balance is not None:report[d.name]['benBalance']=ben_balance
+        if d.name=='garou':report[d.name]['garouDamage']=bopgarou_balance(d,files)
         if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
@@ -6185,7 +6282,8 @@ def bopbuild_prune():
     print('Build-only media cache size:',total,flush=True)
 
 def bopci_match_plan(ids):
-    return [(k,None) for k in ids]+([('ben_master_control','ben_ultimate_alien')] if {'ben_master_control','ben_ultimate_alien'}<=set(ids) else [])
+    pairs=[('ben_master_control','ben_ultimate_alien'),('garou','bang'),('genos','garou'),('saitama','garou')]
+    return [(k,None) for k in ids]+[(a,b) for a,b in pairs if {a,b}<=set(ids)]
 
 
 def bopci_wait_match(page,label):
