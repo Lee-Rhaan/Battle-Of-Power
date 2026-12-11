@@ -3571,7 +3571,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  // Track actual energy progress, not just elapsed time. A stalled objective must not monopolize combat.
  if m.bop40Goal>0 && power>=m.bop42GoalPower+100 {m.bop42GoalPower=power;m.bop42GoalProgress=tick}
  stallCost:=routes[m.bop40Goal].cost;if bop30Key(c)=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {stallCost=1000}
- stallLimit:=int32(360);if expansion {stallLimit=720};goalStalled:=m.bop40Goal>0 && tick-m.bop42GoalProgress>stallLimit && power<stallCost
+ stallLimit:=int32(360);if expansion {stallLimit=720};if bop30Key(c)=="ben_ultimate_alien" {stallLimit=240};goalStalled:=m.bop40Goal>0 && tick-m.bop42GoalProgress>stallLimit && power<stallCost
  // Release a goal when entered, interrupted by danger, or its deadline expires.
  if m.bop40Goal>0 && (m.bop31Counts[m.bop40Goal]>0 || tick>=m.bop40Deadline || goalStalled || c.life*5<c.lifeMax || c.mapArray["bop33_safe"]>0) {
   if m.bop31Counts[m.bop40Goal]>0 {bop29Event("objectiveReached","",c.teamside+1,m.bop40Goal)} else {bop29Event("objectiveEnd","",c.teamside+1,m.bop40Goal)};m.bop40Tried[m.bop40Goal]=tick+540;m.bop40Goal=0;m.bop40RestUntil=tick+120
@@ -3585,6 +3585,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
    if r.kind==0 {score+=180};if r.kind==5 {score-=90};if power>=r.cost {score+=35}
    if expansion && r.kind==1 {score+=r.cost/12;if power>=r.cost {score+=120}}
    score+=bop41Priority(c,m,n,r.kind)
+   if bop30Key(c)=="ben_ultimate_alien" && power>=r.cost {score+=260}
    if score>best || (score==best && n<goal) {best=score;goal=n}
   }
   if goal>0 {m.bop40Goal=goal;m.bop42GoalPower=power;m.bop42GoalProgress=tick;m.bop40Deadline=tick+660;if bop41Adapted(c) {m.bop40Deadline=tick+960};if expansion {m.bop40Deadline=tick+1500};bop29Event("objectiveStart","",c.teamside+1,goal)}
@@ -3604,6 +3605,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
   score+=bop41Priority(c,m,n,r.kind)
   if expansion && used==0 && r.kind==1 && r.cost>0 && power>=r.cost {score+=200+r.cost/20}
   if n==m.bop40Goal && !save {score+=550}
+  if bop30Key(c)=="ben_ultimate_alien" && r.kind==1 && r.cost>0 && power>=r.cost && used==0 {score+=120}
   if r.kind==2 {score-=75;if save {score+=470};if maxPower>0 && power*4>=maxPower*3 && !save {score-=180}}
   if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=55}
   if tick<m.bop31FollowUntil && (r.kind==1 || r.kind==5) {score+=45}
