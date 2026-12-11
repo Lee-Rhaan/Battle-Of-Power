@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "fighters": [
+    {
+      "id": "saitama",
+      "universe": "One Punch Man",
+      "label": "Saitama",
+      "wave": "universal",
+      "targetHeight": null,
+      "sha256": "2da3439392aabe1874f8c116b519941adfa0360e8bdce4c4afa97be7c95a6322",
+      "parts": [
+        {
+          "file": "saitama-001.part",
+          "size": 20971520,
+          "sha256": "4ded314f7a9d4be360007be6d3d430fb112cbe1a6defc64c7687efec01a986e3"
+        },
+        {
+          "file": "saitama-002.part",
+          "size": 20971520,
+          "sha256": "edb793734bc11e72a16cf8c92801eec2c399182a35357e512d6153a72c70532f"
+        },
+        {
+          "file": "saitama-003.part",
+          "size": 20971520,
+          "sha256": "50e373e478c098e0a2491ae4b64a54967ac674b8b163ee8b17da9e56e7230b87"
+        },
+        {
+          "file": "saitama-004.part",
+          "size": 4879822,
+          "sha256": "191f349912a80a678abd59573a7e51923ad8f6c42546c02005e93c7cca6b9eb8"
+        }
+      ]
+    },
+    {
+      "id": "genos",
+      "universe": "One Punch Man",
+      "label": "Genos - Demon Cyborg",
+      "wave": "universal",
+      "targetHeight": null,
+      "sha256": "42cbdeafff2ffba7e6e93aa5c0f4020286bc633bf3babd28bcf56bef0357bfd4",
+      "parts": [
+        {
+          "file": "genos-001.part",
+          "size": 20971520,
+          "sha256": "81d2316c7d16690032a1a5ed4afb6a5142746b227d2259d96fcf87781e2eb412"
+        },
+        {
+          "file": "genos-002.part",
+          "size": 3116879,
+          "sha256": "c53890333571f741e8bc007a52bc4dc1b06c37d8482cab4169ae2fd87867a502"
+        }
+      ]
+    },
+    {
+      "id": "bang",
+      "universe": "One Punch Man",
+      "label": "Bang - Silver Fang",
+      "wave": "universal",
+      "targetHeight": null,
+      "sha256": "ec798b73a1f432ab336b4af72181d84739063ccda3618d349036b2d7e218bae8",
+      "parts": [
+        {
+          "file": "bang-001.part",
+          "size": 20971520,
+          "sha256": "726571db736b10062870b5986c14e6f7500c4bc90697049abf64968cb346248c"
+        },
+        {
+          "file": "bang-002.part",
+          "size": 3204586,
+          "sha256": "bc62fc752bda79a05e33d3167adcbd812b13d32b269b96bdcb64f444800afcce"
+        }
+      ]
+    },
+    {
+      "id": "garou",
+      "universe": "One Punch Man",
+      "label": "Garou - Monster / Cosmic",
+      "wave": "universal",
+      "targetHeight": null,
+      "sha256": "1bc342fb66a4679b020ffb175848c6c83508100ad91adb1212c5be14c0673001",
+      "parts": [
+        {
+          "file": "garou-001.part",
+          "size": 20971520,
+          "sha256": "10f22e241e01565d03594a74d915d961403f8018a8b854fcef295f4961683b13"
+        },
+        {
+          "file": "garou-002.part",
+          "size": 20971520,
+          "sha256": "eac7e2f3a185e0daff83cd2ac1f8530c55e17a68ead92bcf78fa1e4fa80c414e"
+        },
+        {
+          "file": "garou-003.part",
+          "size": 8040158,
+          "sha256": "d68b06071ca12a95ed718f49edd72736e657121b79f1b859bc1e3461e84ea2ad"
+        }
+      ]
+    }
+  ]
+}
