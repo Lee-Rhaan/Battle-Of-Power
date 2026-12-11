@@ -623,6 +623,8 @@ jobs:
     if: always() && !cancelled() && needs.qualification_gate.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [promotion, build, qualification_gate]
     runs-on: ubuntu-latest
+    outputs:
+      build_id: ${{ steps.release_meta.outputs.build_id }}
     env:
       BOP_ASSET_DEPLOY: ${{ needs.promotion.outputs.reuse == 'true' && needs.promotion.outputs.asset_deploy || needs.build.outputs.asset_deploy }}
     steps:
@@ -662,7 +664,18 @@ jobs:
           (cd _handoff && sha256sum -c site.tar.sha256)
           tar -xf _handoff/site.tar
       - name: Record actual production commit without changing qualified shell
-        run: python3 tools/build-promotion-v4.py deployment
+        id: release_meta
+        run: |
+          python3 tools/build-promotion-v4.py deployment
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          build = json.loads(Path('_site/build.json').read_text())['id']
+          if not re.fullmatch(r'[0-9a-f]{24}', build):
+              raise SystemExit('Invalid qualified build identity')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write('build_id=' + build + '\n')
+          PY
       - name: Restore pinned Chromium download
         if: ${{ !inputs.force_rebuild }}
         uses: actions/cache@v4
@@ -726,6 +739,9 @@ jobs:
         with:
           path: _site
   deploy:
+    # A promoted release intentionally skips build/qualify. Override the
+    # implicit success() check on transitive dependencies, not the direct gate.
+    if: always() && !cancelled() && needs.publish.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: publish
     permissions:
       contents: read
@@ -739,3 +755,60 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+  production_complete:
+    name: Production deployment verified
+    if: always() && !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [qualification_gate, publish, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require successful qualification, publishing and final deployment
+        env:
+          BOP_QUALIFICATION: ${{ needs.qualification_gate.result }}
+          BOP_PUBLISH: ${{ needs.publish.result }}
+          BOP_DEPLOY: ${{ needs.deploy.result }}
+        run: |
+          set -euo pipefail
+          test "$BOP_QUALIFICATION" = success
+          test "$BOP_PUBLISH" = success
+          test "$BOP_DEPLOY" = success
+      - name: Verify deployed production commit and qualified build identity
+        env:
+          BOP_EXPECTED_BUILD: ${{ needs.publish.outputs.build_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, time, urllib.request
+          base = 'https://lee-rhaan.github.io/Battle-Of-Power/'
+          expected = os.environ['BOP_EXPECTED_BUILD']
+          commit = os.environ['GITHUB_SHA']
+          run = os.environ['GITHUB_RUN_ID']
+          if not re.fullmatch(r'[0-9a-f]{24}', expected):
+              raise SystemExit('Missing expected build identity')
+          def fetch(name):
+              url = base + name + '?verify=' + str(time.time_ns())
+              request = urllib.request.Request(url, headers={'Cache-Control': 'no-cache'})
+              with urllib.request.urlopen(request, timeout=8) as response:
+                  raw = response.read(65537)
+              if len(raw) > 65536:
+                  raise ValueError('Unexpected metadata size')
+              return json.loads(raw)
+          for attempt in range(10):
+              try:
+                  deployment = fetch('deployment.json')
+                  build = fetch('build.json')
+                  if (deployment.get('schema') == 1
+                          and deployment.get('productionCommit') == commit
+                          and deployment.get('deploymentRun') == run
+                          and deployment.get('buildId') == expected
+                          and build.get('id') == expected
+                          and deployment.get('qualifiedCommit') == build.get('commit')):
+                      print('Live production metadata matches the qualified release.')
+                      break
+                  print('Waiting for matching live deployment metadata.')
+              except (OSError, ValueError, TypeError, AttributeError):
+                  print('Live deployment metadata not yet available.')
+              if attempt < 9:
+                  time.sleep(8)
+          else:
+              raise SystemExit('Production deployment could not be verified')
+          PY
