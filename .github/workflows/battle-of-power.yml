@@ -185,7 +185,7 @@ jobs:
         id: engine
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: |
-          key=$(python3 tools/build-cache-v3.py engine-key _fiiight)
+          key=$(python3 tools/build-cache-v3.py engine-key)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore exact compiled WASM
         id: engine_cache
@@ -307,9 +307,9 @@ jobs:
         run: |
           set -euo pipefail
           matrix=$(python3 tools/optimize-native.py ci-plan _site)
-          matrix=$(python3 tools/build-cache-v3.py plan _site _bop-native "$matrix")
+          matrix=$(python3 tools/build-cache-v3.py plan "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          python3 tools/build-cache-v3.py inventory _site _asset-inventory.json
+          python3 tools/build-cache-v3.py inventory
           echo "asset_inventory=$(sha256sum _asset-inventory.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "Required matrix: $matrix"
       - name: Create immutable test and deployment handoff
@@ -478,7 +478,7 @@ jobs:
             (cd _qualify_handoff && sha256sum -c site.tar.sha256)
             tar -xf _qualify_handoff/site.tar
             test "$(sha256sum _asset-inventory.json | cut -d ' ' -f1)" = "$BOP_EXPECTED_INVENTORY"
-            if python3 tools/build-cache-v3.py restore _site _bop-native _asset-inventory.json; then
+            if python3 tools/build-cache-v3.py restore; then
               ready=true
             fi
           fi
