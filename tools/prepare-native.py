@@ -211,6 +211,70 @@ def stabilize_saitama(target, files):
     print('Saitama stability repair: bounded cinematic, meteor effects and temporary helper lifetimes',flush=True)
 
 
+
+def balance_garou(target):
+    """Reviewed OPM pack: remove global hit evasion and bound the slash super."""
+    expected={'IA.cns':'91c57fe5c241196f0e8bafdd6397e6d07c36bc33a4be6548c8af11aaefc29594','Specials.cns':'1d8f45495b733268e0abd9edfccccedc02636f6c2a8917bfd1d120abb3939d39'}
+    sources={name:find_relative(target,name) for name in expected}
+    for name,p in sources.items():
+        if sha256_file(p)!=expected[name]:raise ValueError('Garou source changed: balance patch needs review: '+name)
+    def edit(raw,n,fn):
+        matches=list(re.finditer(r'(?im)^[ \t]*\[statedef\s+(-?\d+)\b[^\n]*\n',raw))
+        indexes=[i for i,m in enumerate(matches) if int(m[1])==n]
+        if len(indexes)!=1:raise ValueError(f'Garou state {n}: expected one definition')
+        i=indexes[0];a=matches[i].start();b=matches[i+1].start() if i+1<len(matches) else len(raw)
+        return raw[:a]+fn(raw[a:b])+raw[b:]
+    def controllers(s,fn):
+        return ''.join(fn(b) for b in re.split(r'(?im)(?=^[ \t]*\[state(?:def)?\b)',s))
+    def field(b,key):
+        m=re.search(r'(?im)^[ \t]*'+key+r'[ \t]*=[ \t]*([^;\r\n]+)',b)
+        return m[1].strip().lower() if m else ''
+    def set_field(b,key,value):
+        result,n=re.subn(r'(?im)^([ \t]*'+key+r'[ \t]*=[ \t]*)[^;\r\n]+',lambda m:m[1]+value,b)
+        if n!=1:raise ValueError('Garou field anchor mismatch: '+key)
+        return result
+    def neutral(b):
+        typ=field(b,'type')
+        if typ=='attackmulset':return set_field(b,'value','ifelse(var(2) = 1, 1.10, 0.95)')
+        if typ=='defencemulset':return set_field(b,'value','ifelse(var(2) = 1, 0.95, 1.0)')
+        if typ=='lifeadd':return set_field(b,'type','Null')
+        if typ=='poweradd' and field(b,'value')=='3':return set_field(b,'value','1')
+        return b
+    ia=sources['IA.cns'].read_text(encoding='latin1')
+    ia=edit(ia,-2,lambda s:controllers(s,neutral))
+    def dodge(b):
+        if field(b,'type')=='hitoverride' and field(b,'stateno')=='2335':return set_field(b,'type','Null')
+        return b
+    ia=edit(ia,-3,lambda s:controllers(s,dodge))
+    if 'type=Null\ntrigger1=random%10' not in ia:raise ValueError('Garou dodge override anchor missing')
+    raw=sources['Specials.cns'].read_text(encoding='latin1')
+    def slash(b):
+        t=field(b,'type')
+        if t=='assertspecial' and field(b,'flag')=='unguardable':return set_field(b,'type','Null')
+        if t=='helper' and field(b,'id')=='2340':
+            b=set_field(b,'trigger1','MoveHit = 1 && NumHelper(2340) = 0 && NumHelper(2350) = 0')
+            return b.rstrip()+'\npersistent = 0\n\n'
+        if t=='changeanim':return set_field(b,'trigger1','Time = 47')
+        if t=='changestate' and field(b,'value')=='2301':return set_field(b,'trigger1','Time >= 85')
+        if t=='hitdef':return set_field(b,'damage','65, 5')
+        return b
+    raw=edit(raw,2300,lambda s:controllers(s,slash))
+    def slash_helper(b):
+        t=field(b,'type')
+        if t=='assertspecial' and field(b,'flag')=='unguardable':return set_field(b,'type','Null')
+        if t=='hitdef':
+            b=set_field(b,'triggerall','Time < 60 && Time % 10 = 0')
+            return set_field(b,'damage','18, 2')
+        if t=='playsnd':return set_field(b,'trigger1','Time % 10 = 0')
+        if t=='changestate' and field(b,'value')=='2355':return set_field(b,'trigger1','Time >= 60')
+        return b
+    raw=edit(raw,2350,lambda s:controllers(s,slash_helper))
+    raw=edit(raw,2335,lambda s:controllers(s,lambda b:set_field(b,'trigger1','Time < 6') if field(b,'type')=='nothitby' else b))
+    sources['IA.cns'].write_bytes(ia.encode('latin1'))
+    sources['Specials.cns'].write_bytes(raw.encode('latin1'))
+    print('Garou balance: removed global hit override, capped slash damage and duration, normalized passive modifiers',flush=True)
+
+
 def install_expansion(upstream, packs, manifest_name='expansion.json', universal=False, manifest=None):
     manifest_path = packs / manifest_name
     if manifest is None:
@@ -289,6 +353,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
                 with find_relative((staged/ref).parent,files['sound']).open('rb') as f:
                     if f.read(12)!=b'ElecbyteSnd\0': raise ValueError(f'{key}: invalid SND signature')
             if universal and key == 'saitama':stabilize_saitama(target,files)
+            if universal and key == 'garou':balance_garou(target)
             new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
