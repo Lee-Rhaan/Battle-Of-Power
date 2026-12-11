@@ -170,8 +170,9 @@ jobs:
         env:
           BOP_MEDIA_CACHE: .bop-media-cache
           BOP_MEDIA_TOOLCHAIN: ${{ steps.keys.outputs.media }}
+          BOP_FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
-          if [ "${{ inputs.force_rebuild }}" = 'true' ]; then unset BOP_MEDIA_CACHE; fi
+          if [ "$BOP_FORCE_REBUILD" = true ]; then unset BOP_MEDIA_CACHE; fi
           python3 tools/optimize-native.py prepare _fiiight
       - name: Verify native Go patches
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
@@ -197,10 +198,12 @@ jobs:
       - name: Build browser engine and fresh content
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         working-directory: _fiiight
+        env:
+          BOP_ENGINE_CACHE_HIT: ${{ steps.engine_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           cache=../_bop-engine-cache
-          if [ "${{ steps.engine_cache.outputs.cache-hit }}" = true ] &&
+          if [ "$BOP_ENGINE_CACHE_HIT" = true ] &&
              [ -f "$cache/ikemen.wasm" ] && [ -f "$cache/sha256" ] &&
              (cd "$cache" && sha256sum -c sha256) &&
              [ "$(head -c4 "$cache/ikemen.wasm" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; then
@@ -227,6 +230,7 @@ jobs:
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         env:
           BOP_RANGE_CACHE: .bop-range-cache
+          BOP_FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
           # A partial failed restore must never be mixed into a new build.
           rm -rf _bop-native
@@ -240,7 +244,7 @@ jobs:
           if [ -f _fiiight/engine/LICENCE.txt ]; then cp _fiiight/engine/LICENCE.txt _bop-native/ENGINE-LICENSE.txt; fi
           if [ -f _fiiight/content/MANIFEST.md ]; then cp _fiiight/content/MANIFEST.md _bop-native/CONTENT-MANIFEST.md; fi
           cp _fiiight/bop-audio-report.json _bop-native/
-          if [ "${{ inputs.force_rebuild }}" = 'true' ]; then unset BOP_RANGE_CACHE; fi
+          if [ "$BOP_FORCE_REBUILD" = true ]; then unset BOP_RANGE_CACHE; fi
           python3 tools/optimize-native.py package _bop-native
           # Browser scripts are not part of the reusable native output.
           rm -f _bop-native/bop-assets.js _bop-native/bop-worker.js
@@ -383,12 +387,15 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - name: Build summary
+        env:
+          BOP_NATIVE_CACHE_HIT: ${{ steps.native_cache.outputs.cache-hit }}
+          BOP_ENGINE_CACHE_HIT: ${{ steps.engine_cache.outputs.cache-hit }}
         run: |
           {
             echo '## Battle of Power build preparation'
-            echo '- Native cache hit: ${{ steps.native_cache.outputs.cache-hit }}'
+            printf '%s\n' "- Native cache hit: $BOP_NATIVE_CACHE_HIT"
             echo '- Required browser tests are distributed across separate runners.'
-            echo '- Independent WASM cache hit: ${{ steps.engine_cache.outputs.cache-hit }}'
+            printf '%s\n' "- Independent WASM cache hit: $BOP_ENGINE_CACHE_HIT"
             echo '- Full handoff bytes: '$(stat -c %s _handoff/site.tar)
             echo '- Qualification shell bytes: '$(stat -c %s _qualify_handoff/site.tar)
             echo '- Deployment requires every qualification job to succeed.'
@@ -463,10 +470,11 @@ jobs:
         if: ${{ steps.decision.outputs.live == 'true' }}
         env:
           BOP_EXPECTED_INVENTORY: ${{ needs.build.outputs.asset_inventory }}
+          BOP_ASSET_CACHE_HIT: ${{ steps.qualify_assets.outputs.cache-hit }}
         run: |
           set -euo pipefail
           ready=false
-          if [ "${{ steps.qualify_assets.outputs.cache-hit }}" = true ]; then
+          if [ "$BOP_ASSET_CACHE_HIT" = true ]; then
             (cd _qualify_handoff && sha256sum -c site.tar.sha256)
             tar -xf _qualify_handoff/site.tar
             test "$(sha256sum _asset-inventory.json | cut -d ' ' -f1)" = "$BOP_EXPECTED_INVENTORY"
