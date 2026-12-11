@@ -4,6 +4,13 @@ on:
     branches: [main]
     paths-ignore:
       - 'README.md'
+  schedule:
+    - cron: '23 2 * * 0'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/battle-of-power.yml'
+      - 'tools/build-cache-v3.py'
   workflow_dispatch:
     inputs:
       force_rebuild:
@@ -16,17 +23,15 @@ on:
         default: false
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
-  group: battle-of-power-pages
+  group: ${{ github.event_name == 'pull_request' && format('bop-ci-{0}', github.event.pull_request.number) || 'battle-of-power-pages' }}
   cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
-      qualification: ${{ steps.plan.outputs.qualification }}
+      asset_inventory: ${{ steps.plan.outputs.asset_inventory }}
       asset_deploy: ${{ steps.asset_plan.outputs.deploy }}
       native: ${{ steps.keys.outputs.native }}
     steps:
@@ -43,6 +48,7 @@ jobs:
             /tools/
           sparse-checkout-cone-mode: false
           fetch-depth: 1
+          persist-credentials: false
       - name: Fetch upstream Ikemen GO browser port
         uses: actions/checkout@v4
         with:
@@ -67,7 +73,7 @@ jobs:
           # native inputs without re-reading gigabytes of checked-out assets.
           # Only known browser-only inputs may be excluded. No old native cache
           # may be used if a native input, upstream revision or toolchain changes.
-          native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\//')
+          native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\// && $2 != "tools/build-cache-v3.py"')
           upstream=$(git -C _fiiight rev-parse HEAD)
           codec=$(python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("bop", "tools/optimize-native.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.range_cache_identity())')
           native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
@@ -106,7 +112,8 @@ jobs:
           set -euo pipefail
           # Git resolves the current commit and fetches missing objects, even
           # after a partial cache hit. Never use a stale working-tree archive.
-          git sparse-checkout disable
+          # Extend the sparse checkout to every native input except known unused root duplicates.
+          git sparse-checkout set --no-cone '/*' '!/doflamingo-001.part' '!/doflamingo-002.part'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -d mugen-packs
       - name: Save reusable Git source objects
@@ -163,22 +170,67 @@ jobs:
         env:
           BOP_MEDIA_CACHE: .bop-media-cache
           BOP_MEDIA_TOOLCHAIN: ${{ steps.keys.outputs.media }}
+          BOP_FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
-          if [ "${{ inputs.force_rebuild }}" = 'true' ]; then unset BOP_MEDIA_CACHE; fi
+          if [ "$BOP_FORCE_REBUILD" = true ]; then unset BOP_MEDIA_CACHE; fi
           python3 tools/optimize-native.py prepare _fiiight
       - name: Verify native Go patches
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: |
           gofmt -w _fiiight/engine/src/bop_fast_index.go _fiiight/engine/src/bop_sprite_lifetime_js.go _fiiight/engine/src/bop_sprite_lifetime_native.go
           python3 tools/optimize-native.py selftest _fiiight
-      - name: Build browser engine
+      - name: Self-test build cache dependency policy
+        run: python3 tools/build-cache-v3.py selftest
+      - name: Resolve independent patched engine identity
+        id: engine
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
+        run: |
+          key=$(python3 tools/build-cache-v3.py engine-key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore exact compiled WASM
+        id: engine_cache
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: _bop-engine-cache
+          key: bop-wasm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.engine.outputs.key }}
+      - name: Build browser engine and fresh content
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         working-directory: _fiiight
-        run: bash build/wasm.sh
+        env:
+          BOP_ENGINE_CACHE_HIT: ${{ steps.engine_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cache=../_bop-engine-cache
+          if [ "$BOP_ENGINE_CACHE_HIT" = true ] &&
+             [ -f "$cache/ikemen.wasm" ] && [ -f "$cache/sha256" ] &&
+             (cd "$cache" && sha256sum -c sha256) &&
+             [ "$(head -c4 "$cache/ikemen.wasm" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; then
+            mkdir -p web
+            cp "$cache/ikemen.wasm" web/
+            bash build/wasm.sh --shell-only
+            echo 'Independent WASM cache reused' >> "$GITHUB_STEP_SUMMARY"
+          else
+            bash build/wasm.sh
+            rm -rf "$cache"
+            mkdir -p "$cache"
+            cp web/ikemen.wasm "$cache/"
+            (cd "$cache" && sha256sum ikemen.wasm > sha256)
+            echo 'Independent WASM compiled' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Save independent compiled WASM
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.engine_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: _bop-engine-cache
+          key: bop-wasm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.engine.outputs.key }}
       - name: Package reusable native game
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         env:
           BOP_RANGE_CACHE: .bop-range-cache
+          BOP_FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
           # A partial failed restore must never be mixed into a new build.
           rm -rf _bop-native
@@ -192,7 +244,7 @@ jobs:
           if [ -f _fiiight/engine/LICENCE.txt ]; then cp _fiiight/engine/LICENCE.txt _bop-native/ENGINE-LICENSE.txt; fi
           if [ -f _fiiight/content/MANIFEST.md ]; then cp _fiiight/content/MANIFEST.md _bop-native/CONTENT-MANIFEST.md; fi
           cp _fiiight/bop-audio-report.json _bop-native/
-          if [ "${{ inputs.force_rebuild }}" = 'true' ]; then unset BOP_RANGE_CACHE; fi
+          if [ "$BOP_FORCE_REBUILD" = true ]; then unset BOP_RANGE_CACHE; fi
           python3 tools/optimize-native.py package _bop-native
           # Browser scripts are not part of the reusable native output.
           rm -f _bop-native/bop-assets.js _bop-native/bop-worker.js
@@ -255,15 +307,10 @@ jobs:
         run: |
           set -euo pipefail
           matrix=$(python3 tools/optimize-native.py ci-plan _site)
+          matrix=$(python3 tools/build-cache-v3.py plan "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          # Bind reuse to the complete native output/input identity, actual browser
-          # scripts, launcher and qualification source. Fresh navigation always runs.
-          qualification=$({
-            printf '%s\n' "$BOP_NATIVE_ID"
-            sha256sum index.html bop-assets.js bop-worker.js tools/optimize-native.py
-            find _bop-native -type f ! -path '*/asset-blobs/*' -print0 | sort -z | xargs -0 sha256sum
-          } | sha256sum | cut -d ' ' -f1)
-          echo "qualification=$qualification" >> "$GITHUB_OUTPUT"
+          python3 tools/build-cache-v3.py inventory
+          echo "asset_inventory=$(sha256sum _asset-inventory.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "Required matrix: $matrix"
       - name: Create immutable test and deployment handoff
         run: |
@@ -302,6 +349,20 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      - name: Create lightweight qualification shell
+        run: |
+          set -euo pipefail
+          mkdir -p _qualify_handoff
+          tar --exclude='_site/native/asset-blobs' -cf _qualify_handoff/site.tar _site tools/optimize-native.py tools/build-cache-v3.py _asset-inventory.json
+          (cd _qualify_handoff && sha256sum site.tar > site.tar.sha256)
+      - name: Upload lightweight qualification shell
+        uses: actions/upload-artifact@v4
+        with:
+          name: bop-qualify-shell-${{ github.run_id }}
+          path: _qualify_handoff/
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
       - name: Create lightweight publish handoff when remote assets are unchanged
         if: ${{ steps.asset_plan.outputs.deploy == 'false' }}
         run: |
@@ -326,11 +387,17 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - name: Build summary
+        env:
+          BOP_NATIVE_CACHE_HIT: ${{ steps.native_cache.outputs.cache-hit }}
+          BOP_ENGINE_CACHE_HIT: ${{ steps.engine_cache.outputs.cache-hit }}
         run: |
           {
             echo '## Battle of Power build preparation'
-            echo '- Native cache hit: ${{ steps.native_cache.outputs.cache-hit }}'
+            printf '%s\n' "- Native cache hit: $BOP_NATIVE_CACHE_HIT"
             echo '- Required browser tests are distributed across separate runners.'
+            printf '%s\n' "- Independent WASM cache hit: $BOP_ENGINE_CACHE_HIT"
+            echo '- Full handoff bytes: '$(stat -c %s _handoff/site.tar)
+            echo '- Qualification shell bytes: '$(stat -c %s _qualify_handoff/site.tar)
             echo '- Deployment requires every qualification job to succeed.'
           } >> "$GITHUB_STEP_SUMMARY"
   qualify:
@@ -349,7 +416,7 @@ jobs:
       - name: Resolve exact qualification key before downloading assets
         id: browser
         env:
-          BOP_INPUT_ID: ${{ needs.build.outputs.qualification }}
+          BOP_INPUT_ID: ${{ matrix.dependency }}
           BOP_SHARD: ${{ matrix.name }}
         run: |
           set -euo pipefail
@@ -363,12 +430,12 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore exact prior successful shard
         id: prior
-        if: ${{ matrix.group != 'navigation' && !inputs.force_rebuild && !inputs.serial_smoke }}
+        if: ${{ matrix.group != 'navigation' && !inputs.force_rebuild && !inputs.serial_smoke && github.event_name != 'schedule' }}
         uses: actions/cache/restore@v4
         continue-on-error: true
         with:
           path: .bop-shard-pass
-          key: bop-qualified-shard-v1-${{ steps.browser.outputs.key }}
+          key: bop-qualified-shard-v3-${{ steps.browser.outputs.key }}
       - name: Decide whether live qualification is required
         id: decision
         env:
@@ -384,13 +451,46 @@ jobs:
             rm -rf .bop-shard-pass
             echo "live=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/download-artifact@v4
+      - name: Download lightweight qualification shell
+        if: ${{ steps.decision.outputs.live == 'true' && !inputs.force_rebuild }}
+        uses: actions/download-artifact@v4
+        with:
+          name: bop-qualify-shell-${{ github.run_id }}
+          path: _qualify_handoff
+      - name: Restore verified native content cache
+        if: ${{ steps.decision.outputs.live == 'true' && !inputs.force_rebuild }}
+        id: qualify_assets
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: _bop-native
+          key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.build.outputs.native }}
+      - name: Verify cached content or require complete fallback
+        id: content
         if: ${{ steps.decision.outputs.live == 'true' }}
+        env:
+          BOP_EXPECTED_INVENTORY: ${{ needs.build.outputs.asset_inventory }}
+          BOP_ASSET_CACHE_HIT: ${{ steps.qualify_assets.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          ready=false
+          if [ "$BOP_ASSET_CACHE_HIT" = true ]; then
+            (cd _qualify_handoff && sha256sum -c site.tar.sha256)
+            tar -xf _qualify_handoff/site.tar
+            test "$(sha256sum _asset-inventory.json | cut -d ' ' -f1)" = "$BOP_EXPECTED_INVENTORY"
+            if python3 tools/build-cache-v3.py restore; then
+              ready=true
+            fi
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          echo "Verified cached qualification assets: $ready" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v4
+        if: ${{ steps.decision.outputs.live == 'true' && steps.content.outputs.ready != 'true' }}
         with:
           name: bop-site-${{ github.run_id }}
           path: _handoff
       - name: Verify and unpack exact packaged site
-        if: ${{ steps.decision.outputs.live == 'true' }}
+        if: ${{ steps.decision.outputs.live == 'true' && steps.content.outputs.ready != 'true' }}
         run: |
           set -euo pipefail
           (cd _handoff && sha256sum -c site.tar.sha256)
@@ -435,14 +535,18 @@ jobs:
           mkdir -p .bop-shard-pass
           printf '%s\n' "$BOP_SHARD_KEY" > .bop-shard-pass/pass
       - name: Save successful independent qualification
-        if: ${{ matrix.group != 'navigation' && steps.decision.outputs.live == 'true' && steps.prior.outputs.cache-hit != 'true' && !inputs.force_rebuild && !inputs.serial_smoke }}
+        if: ${{ matrix.group != 'navigation' && steps.decision.outputs.live == 'true' && steps.prior.outputs.cache-hit != 'true' && !inputs.force_rebuild && !inputs.serial_smoke && github.event_name != 'schedule' }}
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: .bop-shard-pass
-          key: bop-qualified-shard-v1-${{ steps.browser.outputs.key }}
+          key: bop-qualified-shard-v3-${{ steps.browser.outputs.key }}
   publish:
     name: Publish qualified release
+    permissions:
+      contents: read
+      pages: read
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [build, qualify]
     runs-on: ubuntu-latest
     steps:
@@ -522,6 +626,10 @@ jobs:
           path: _site
   deploy:
     needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     environment:
       name: github-pages
