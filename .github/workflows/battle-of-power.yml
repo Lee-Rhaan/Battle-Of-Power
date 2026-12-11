@@ -23,8 +23,6 @@ on:
         default: false
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('bop-ci-{0}', github.event.pull_request.number) || 'battle-of-power-pages' }}
   cancel-in-progress: false
@@ -50,6 +48,7 @@ jobs:
             /tools/
           sparse-checkout-cone-mode: false
           fetch-depth: 1
+          persist-credentials: false
       - name: Fetch upstream Ikemen GO browser port
         uses: actions/checkout@v4
         with:
@@ -536,6 +535,9 @@ jobs:
           key: bop-qualified-shard-v3-${{ steps.browser.outputs.key }}
   publish:
     name: Publish qualified release
+    permissions:
+      contents: read
+      pages: read
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [build, qualify]
     runs-on: ubuntu-latest
@@ -616,6 +618,10 @@ jobs:
           path: _site
   deploy:
     needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     environment:
       name: github-pages
