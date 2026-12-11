@@ -1884,6 +1884,7 @@ def native_selftest(upstream):
     bop40_selftest()
     bop44_selftest()
     bop50_selftest()
+    bopben_wall_selftest()
     bopben_collision_selftest()
     bopben_watch_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
@@ -5732,6 +5733,52 @@ def bopben_watch_selftest():
     print('Omnitrix selection regression tests passed',flush=True)
 
 
+
+def bopben_wall_run(n,b):
+    """Bound the reviewed Master Control state 2200/2205 cinematic pair."""
+    t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+    def replace_trigger(key,old,new):
+        nonlocal b
+        rx=re.compile(r'(?im)^([ \t]*'+key+r'[ \t]*=[ \t]*)'+old+r'(?=[ \t]*(?:;|\r?$))')
+        b,count=rx.subn(lambda m:m[1]+new,b)
+        if count!=1:raise ValueError('Master Control wall run trigger changed: '+str(n)+' '+key)
+    if n==2200:
+        if t=='targetbind':
+            replace_trigger('trigger1',r'time\s*=\s*\[36,\s*400\]','Time = [36, 150]')
+            return _bop25_gate(b,'NumTarget > 0'), 'wallBindBounded'
+        if t in ('velset','turn'):
+            replace_trigger('triggerall',r'time\s*<\s*300','Time < 120')
+            return b,'wallRunShortened'
+        if t=='changestate' and v=='50':
+            replace_trigger('triggerall',r'time\s*>=\s*300','Time >= 120')
+            replace_trigger('trigger3',r'time\s*=\s*350','Time >= 150')
+            return b,'wallExitBounded'
+        if t=='playsnd' and re.search(r'(?i)frontedgebodydist\s*<\s*15',_bop25_field(b,'trigger1')):
+            return _bop25_set(b,'persistent','0'),'wallSoundBounded'
+    elif n==2205:
+        if t=='lifeadd' and v=='-20':
+            # Wall contact can remain true for hundreds of frames. Preserve
+            # a substantial wall impact, but only once per victim state entry,
+            # including during hitpause.
+            b=_bop25_set(b,'value','-120')
+            return _bop25_set(b,'persistent','0'),'wallDamageBounded'
+        if t=='changestate' and v=='261':
+            if _bop25_field(b,'trigger2'):raise ValueError('Master Control victim exit changed')
+            return _bop25_set(b,'trigger2','Time >= 170'),'wallVictimExitBounded'
+    return b,''
+
+def bopben_wall_selftest():
+    body='\ntype = LifeAdd\ntrigger1 = frontedgebodydist < 15\ntrigger2 = BACKEDgebodydist < 15\nvalue = -20\n'
+    new,mark=bopben_wall_run(2205,body)
+    assert mark=='wallDamageBounded' and _bop25_field(new,'value')=='-120'
+    assert _bop25_field(new,'persistent')=='0'
+    assert bopben_wall_run(2206,body)==(body,'')
+    body='\ntype = ChangeState\ntriggerALL= TIME >= 300\ntrigger1 = frontedgebodydist < 15\ntrigger2 = backedgebodydist < 15\ntrigger3 = time = 350\nvalue = 50\n'
+    new,mark=bopben_wall_run(2200,body)
+    assert mark=='wallExitBounded' and 'Time >= 120' in new and 'Time >= 150' in new
+    print('Master Control wall-run damage and recovery regression passed',flush=True)
+
+
 def bopben_balance(d,files,refs):
     key=d.name
     if key not in BOP_BEN_KEYS:return {}
@@ -5941,6 +5988,9 @@ def bopben_balance(d,files,refs):
             if re.search(r'(?i)\bvar\(50\)\s*=\s*1',txt):
                 # Native exits remain; also stop charging when threatened or after a bounded duration.
                 b=b.rstrip()+'\ntrigger3 = Time >= 20 && (InGuardDist || P2BodyDist X < 65 || P2MoveType = A)\ntrigger4 = Time >= 100\n\n';mark('chargeThreatExit')
+        if master and n in (2200,2205):
+            b,wall_fix=bopben_wall_run(n,b)
+            if wall_fix:mark(wall_fix)
         if t=='targetlifeadd' and not master and n==1243:
             b=_bop25_gate(b,'NumTarget > 0');b=_bop25_set(b,'persistent','0');mark('repeatDirectDamage')
         if t=='lifeadd' and master and n in (22045,180085):
@@ -5986,6 +6036,10 @@ def bopben_balance(d,files,refs):
         entry='\n[State -3, BOP Ben native Alien X CPU]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive && Ctrl && MoveType = I && StateType = S\ntriggerall = Map(bop33_own) > 0 && var(2) = 0 && Life < LifeMax * 0.20 && Power >= 3000\ntriggerall = !InGuardDist && P2MoveType != A\ntrigger1 = P2BodyDist X > 90 && Random < 40\nvalue = 985\nctrl = 0\n\n'
         raw=raw[:anchor.end()]+entry+raw[anchor.end():]
         main.write_bytes(raw.encode('latin1'));mark('alienXAI')
+    if master:
+        expected_wall={'wallDamageBounded':1,'wallBindBounded':1,'wallRunShortened':2,'wallExitBounded':1,'wallVictimExitBounded':1}
+        for label,count in expected_wall.items():
+            if report.get(label)!=count:raise ValueError(key+': unexpected wall-run patch count '+label+' '+str(report.get(label)))
     report['omnitrixWatch']=bopben_watch_fix(d,files)
     if not report.get('hitDamage') or not report.get('attackMultipliers') or not report.get('directDamage'):
         raise ValueError(key+': reviewed damage sources missing')

@@ -161,6 +161,9 @@ EXPANSION_IDS = (
 def stabilize_saitama(target, files):
     """Source-specific repair for the reviewed Stardust Style OPM pack."""
     cns=find_relative(target,files['cns']);cmd=find_relative(target,files['cmd'])
+    # Salah replacement is prepared and checked separately; do not apply Stardust state edits.
+    if sha256_file(cns)=='59d4ec802dcea8d5fb8eea03f36ddf9c6327d40b729dfb5285553f7ad6304597' and sha256_file(cmd)=='499b6f07528760fb75ebcfefb38c6c4be3b2ebde7305b80f4d9e32950c946061':
+        return
     expected={cns:'531d8357484972e3786152a30f3533a286621e157343b8eb76d9448825fb0a92',cmd:'7ed0b788cc6d489cb8c33a792599387b1959ae46ccaf75d84802e234c9b09abf'}
     if any(hashlib.sha256(p.read_bytes()).hexdigest()!=h for p,h in expected.items()):
         raise ValueError('Saitama source changed: stability patch needs review')
@@ -209,7 +212,6 @@ def stabilize_saitama(target, files):
     if 'scale = 999999, 999999' in raw or 'trigger1 = time = 350' in raw[raw.index('[statedef 4005]'):raw.index('[statedef 4030]')]:raise ValueError('Saitama repair verification failed')
     cns.write_bytes(raw.encode('latin1'));cmd.write_bytes(commands.encode('latin1'))
     print('Saitama stability repair: bounded cinematic, meteor effects and temporary helper lifetimes',flush=True)
-
 
 
 def balance_garou(target):

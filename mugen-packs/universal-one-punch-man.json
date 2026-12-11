@@ -2,36 +2,6 @@
   "version": 1,
   "fighters": [
     {
-      "id": "saitama",
-      "universe": "One Punch Man",
-      "label": "Saitama",
-      "wave": "universal",
-      "targetHeight": null,
-      "sha256": "2da3439392aabe1874f8c116b519941adfa0360e8bdce4c4afa97be7c95a6322",
-      "parts": [
-        {
-          "file": "saitama-001.part",
-          "size": 20971520,
-          "sha256": "4ded314f7a9d4be360007be6d3d430fb112cbe1a6defc64c7687efec01a986e3"
-        },
-        {
-          "file": "saitama-002.part",
-          "size": 20971520,
-          "sha256": "edb793734bc11e72a16cf8c92801eec2c399182a35357e512d6153a72c70532f"
-        },
-        {
-          "file": "saitama-003.part",
-          "size": 20971520,
-          "sha256": "50e373e478c098e0a2491ae4b64a54967ac674b8b163ee8b17da9e56e7230b87"
-        },
-        {
-          "file": "saitama-004.part",
-          "size": 4879822,
-          "sha256": "191f349912a80a678abd59573a7e51923ad8f6c42546c02005e93c7cca6b9eb8"
-        }
-      ]
-    },
-    {
       "id": "genos",
       "universe": "One Punch Man",
       "label": "Genos - Demon Cyborg",
