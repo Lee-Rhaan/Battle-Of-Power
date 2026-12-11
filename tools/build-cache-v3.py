@@ -133,13 +133,18 @@ def restore(site, native, inventory_path):
     expected = read(inventory_path)
     source = native / "asset-blobs"
     target = site / "native/asset-blobs"
+    if not isinstance(expected, dict) or not expected:
+        raise ValueError("Invalid asset inventory")
+    for directory in (site, native, source, target.parent, target):
+        if directory.is_symlink():
+            raise ValueError("Symlink not allowed in asset restore")
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         staging = Path(tmp) / "blobs"
         staging.mkdir()
         for name, size in expected.items():
-            h = Path(name).stem
-            if name != h + ".bin" or not HEX.fullmatch(h) or type(size) != int or size < 0:
+            if not re.fullmatch(r"[0-9a-f]{64}\.bin", name) or type(size) != int or size < 0:
                 raise ValueError("Invalid asset inventory")
+            h = name[:-4]
             src = source / name
             if src.is_symlink() or src.stat().st_size != size or filehash(src) != h:
                 raise ValueError("Invalid cached asset: " + name)
@@ -175,6 +180,14 @@ def selftest():
         else:
             raise AssertionError("Corrupt cache accepted")
         assert (site / "native/asset-blobs" / name).read_bytes() == data
+        for unsafe in ("../escape.bin", "/tmp/escape.bin", "..\\escape.bin"):
+            inv.write_bytes(canonical({unsafe: len(data)}))
+            try:
+                restore(site, native, inv)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Traversal accepted")
         # Fixture: unrelated media changes must not invalidate a targeted
         # shard; target media, shared scripts and engine changes must.
         groups = [{"id": n, "kind": "fighter", "paths": ["chars/"+n+"/x.sff"]}
@@ -207,17 +220,23 @@ def selftest():
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("action", choices=["engine-key","plan","inventory","restore","selftest"])
-    p.add_argument("args", nargs="*")
+    p.add_argument("matrix", nargs="?")
     a = p.parse_args()
+    # CLI actions select only fixed repository-local paths. No caller-supplied
+    # filesystem path is accepted, including for recursive deletion or writes.
+    if a.action != "plan" and a.matrix is not None:
+        p.error("This action does not accept arguments")
     if a.action == "engine-key":
-        print(engine_key(Path(a.args[0])))
+        print(engine_key(Path("_fiiight")))
     elif a.action == "plan":
-        site, native, matrix = a.args
-        print(json.dumps(qualification_plan(Path(site), Path(native), json.loads(matrix),
-                        Path("tools/optimize-native.py"), Path(__file__)), separators=(",",":")))
+        if a.matrix is None:
+            p.error("plan requires a JSON matrix")
+        print(json.dumps(qualification_plan(Path("_site"), Path("_bop-native"),
+                        json.loads(a.matrix), Path("tools/optimize-native.py"),
+                        Path(__file__)), separators=(",",":")))
     elif a.action == "inventory":
-        inventory(*map(Path,a.args))
+        inventory(Path("_site"), Path("_asset-inventory.json"))
     elif a.action == "restore":
-        restore(*map(Path,a.args))
+        restore(Path("_site"), Path("_bop-native"), Path("_asset-inventory.json"))
     else:
         selftest()
