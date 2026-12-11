@@ -213,7 +213,7 @@ def selftest():
         entries.append({"path":"chars/b/shared.cns","sha":digest(b"code")})
         m = {"groups":groups,"entries":entries,"engine":{"sha":digest(b"engine")}}
         (native / MANIFEST_NAME).write_bytes(canonical(m))
-        (native / ROSTER_NAME).write_text('{VALUE_EXPANSION:[]}')
+        (native / ROSTER_NAME).write_bytes(canonical({VALUE_EXPANSION: []}))
         (site / "index.html").write_text("index")
         for n in ("bop-assets.js","bop-worker.js"):
             (site / "native" / n).write_text(n)
