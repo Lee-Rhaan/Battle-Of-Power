@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Materialize checksum-locked R2 source bundles for the existing roster importer."""
+"""Materialize checksum-locked release source bundles for the existing roster importer."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -12,10 +11,11 @@ import sys
 import tempfile
 import zipfile
 
-LOCK = Path("tools/r2-character-sources.json")
-CACHE = Path(".bop-r2-source-cache")
+LOCK = Path("tools/release-character-sources.json")
+CACHE = Path(".bop-release-source-cache")
 PACKS = Path("mugen-packs")
-BUCKET = "bop-character-sources"
+RELEASE_ROOT = "https://github.com/Lee-Rhaan/Battle-Of-Power/releases/download/"
+TAG_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,100}")
 MAX_BUNDLE = 300_000_000
 MAX_PART = 20 * 1024 * 1024
 MAX_MANIFEST = 1024 * 1024
@@ -31,29 +31,31 @@ def digest(path):
 
 
 def validate_row(row):
-    if not isinstance(row, dict) or set(row) != {"key", "size", "sha256"}:
-        raise ValueError("Invalid R2 source entry")
+    if not isinstance(row, dict) or set(row) != {"tag", "key", "size", "sha256"}:
+        raise ValueError("Invalid release source entry")
+    if not isinstance(row["tag"], str) or not TAG_PATTERN.fullmatch(row["tag"]):
+        raise ValueError("Invalid release tag")
     if not isinstance(row["key"], str) or not KEY_PATTERN.fullmatch(row["key"]):
-        raise ValueError("Invalid R2 object key")
+        raise ValueError("Invalid release object key")
     if type(row["size"]) is not int or not 0 < row["size"] <= MAX_BUNDLE:
-        raise ValueError("Invalid R2 object size")
+        raise ValueError("Invalid release object size")
     if not isinstance(row["sha256"], str) or not HASH_PATTERN.fullmatch(row["sha256"]):
-        raise ValueError("Invalid R2 source hash")
+        raise ValueError("Invalid release source hash")
 
 
 def read_lock(path):
     obj = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(obj, dict) or obj.get("version") != 1:
-        raise ValueError("Invalid R2 lock version")
+        raise ValueError("Invalid release lock version")
     rows = obj.get("bundles")
     if not isinstance(rows, list) or len(rows) > 128:
-        raise ValueError("Invalid R2 bundle list")
+        raise ValueError("Invalid release bundle list")
     for row in rows:
         validate_row(row)
-    if len({row["key"] for row in rows}) != len(rows):
-        raise ValueError("Duplicate R2 object key")
+    if len({(row["tag"], row["key"]) for row in rows}) != len(rows):
+        raise ValueError("Duplicate release object key")
     if len({row["sha256"] for row in rows}) != len(rows):
-        raise ValueError("Duplicate R2 source hash")
+        raise ValueError("Duplicate release source hash")
     return rows
 
 
@@ -63,34 +65,23 @@ def verified(path, row):
             and digest(path) == row["sha256"])
 
 
-def r2_endpoint():
-    account = os.environ.get("BOP_R2_SOURCE_ACCOUNT_ID", "")
-    if not re.fullmatch(r"[0-9a-fA-F]{32}", account):
-        raise ValueError("Set the repository variable BOP_R2_SOURCE_ACCOUNT_ID")
-    if not os.environ.get("AWS_ACCESS_KEY_ID") or not os.environ.get("AWS_SECRET_ACCESS_KEY"):
-        raise ValueError("Set both read-only BOP_R2_SOURCE GitHub secrets")
-    return "https://" + account + ".r2.cloudflarestorage.com"
-
-
 def download(row, target):
-    # The object key, bucket, endpoint and output path are constrained.
-    # Credentials are inherited only from the download step environment.
-    cli = ["aws", "--no-cli-pager", "--region", "auto", "--endpoint-url", r2_endpoint(),
-           "--cli-connect-timeout", "30", "--cli-read-timeout", "120", "s3api"]
-    locator = ["--bucket", BUCKET, "--key", row["key"]]
-    size = subprocess.run(cli + ["head-object"] + locator + ["--query", "ContentLength", "--output", "text"],
-                          check=True, capture_output=True, text=True, timeout=180).stdout.strip()
-    if size != str(row["size"]):
-        raise ValueError("R2 object size differs from lock: " + row["key"])
-    subprocess.run(cli + ["get-object"] + locator + ["--range", "bytes=0-" + str(row["size"] - 1),
-                                                     str(target)],
-                   check=True, stdout=subprocess.DEVNULL, timeout=900)
+    # Fixed public repository, validated path components, HTTPS only.
+    # No token, external credentials, shell, or user-provided URL.
+    validate_row(row)
+    url = RELEASE_ROOT + row["tag"] + "/" + row["key"]
+    command = ["curl", "-q", "--fail", "--silent", "--show-error", "--location",
+               "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
+               "--connect-timeout", "30", "--max-time", "900", "--retry", "2",
+               "--retry-max-time", "900", "--max-filesize", str(row["size"]),
+               "--output", str(target), "--url", url]
+    subprocess.run(command, check=True, timeout=1000)
 
 
 def cached_bundle(cache, row, fetch=download):
     target = cache / (row["sha256"] + ".zip")
     if verified(target, row):
-        print("R2 source cache hit:", row["key"], flush=True)
+        print("release source cache hit:", row["key"], flush=True)
         return target
     if target.is_symlink():
         raise ValueError("Unsafe source cache entry")
@@ -99,9 +90,9 @@ def cached_bundle(cache, row, fetch=download):
         candidate = Path(tmp) / "bundle.zip"
         fetch(row, candidate)
         if not verified(candidate, row):
-            raise ValueError("R2 source SHA-256 or size mismatch: " + row["key"])
+            raise ValueError("release source SHA-256 or size mismatch: " + row["key"])
         candidate.replace(target)
-    print("Verified R2 source:", row["key"], flush=True)
+    print("Verified release source:", row["key"], flush=True)
     return target
 
 
@@ -109,33 +100,33 @@ def member_limit(info):
     name = info.filename
     if (info.is_dir() or stat.S_ISLNK(info.external_attr >> 16)
             or info.flag_bits & 1):
-        raise ValueError("Unsupported R2 ZIP member: " + name)
+        raise ValueError("Unsupported release ZIP member: " + name)
     if MANIFEST_PATTERN.fullmatch(name):
         return MAX_MANIFEST
     if PART_PATTERN.fullmatch(name):
         return MAX_PART
-    raise ValueError("Unexpected R2 ZIP member: " + name)
+    raise ValueError("Unexpected release ZIP member: " + name)
 
 
 def extract_bundle(archive, staging):
     with zipfile.ZipFile(archive) as bundle:
         infos = bundle.infolist()
         if not 2 <= len(infos) <= 1024:
-            raise ValueError("Invalid R2 ZIP entry count")
+            raise ValueError("Invalid release ZIP entry count")
         if sum(info.file_size for info in infos) > MAX_BUNDLE + MAX_MANIFEST:
-            raise ValueError("R2 ZIP expanded size exceeds limit")
+            raise ValueError("release ZIP expanded size exceeds limit")
         names = set()
         for info in infos:
             limit = member_limit(info)
             if not 0 < info.file_size <= limit or info.filename in names:
-                raise ValueError("Invalid or duplicate R2 ZIP member")
+                raise ValueError("Invalid or duplicate release ZIP member")
             names.add(info.filename)
             output = staging / info.filename
             # Exclusive creation rejects overlap between bundles.
             with bundle.open(info) as src, output.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
         if sum(bool(MANIFEST_PATTERN.fullmatch(name)) for name in names) != 1:
-            raise ValueError("Each R2 bundle must contain one universal manifest")
+            raise ValueError("Each release bundle must contain one universal manifest")
 
 
 def check_destination(source, destination):
@@ -143,12 +134,12 @@ def check_destination(source, destination):
         raise ValueError("Unsafe roster destination: " + destination.name)
     if destination.exists():
         if not destination.is_file() or digest(source) != digest(destination):
-            raise ValueError("R2 bundle conflicts with existing roster file: " + destination.name)
+            raise ValueError("release bundle conflicts with existing roster file: " + destination.name)
 
 
 def materialize(rows, packs, cache, fetch=download):
     if not rows:
-        print("No active R2 sources; existing Git roster unchanged", flush=True)
+        print("No active release sources; existing Git roster unchanged", flush=True)
         return
     if packs.is_symlink() or not packs.is_dir() or cache.is_symlink():
         raise ValueError("Unsafe source directory")
@@ -176,7 +167,7 @@ def fixture_archive(path, member="goku-001.part"):
     with zipfile.ZipFile(path, "w") as bundle:
         bundle.writestr("universal-test.json", '{"version":1,"fighters":[]}')
         bundle.writestr(member, b"fixture")
-    return {"key": "test.zip", "size": path.stat().st_size, "sha256": digest(path)}
+    return {"tag": "fixture-v1", "key": "test.zip", "size": path.stat().st_size, "sha256": digest(path)}
 
 
 def require_rejection(action):
@@ -184,7 +175,7 @@ def require_rejection(action):
         action()
     except (ValueError, FileExistsError):
         return
-    raise AssertionError("Unsafe R2 source accepted")
+    raise AssertionError("Unsafe release source accepted")
 
 
 def selftest():
@@ -217,8 +208,9 @@ def selftest():
                                                lambda _, dst: shutil.copyfile(bad, dst)))
         require_rejection(lambda: cached_bundle(cache, {**row, "sha256": "0" * 64}, fake_fetch))
         require_rejection(lambda: validate_row({**row, "key": "../test.zip"}))
+        require_rejection(lambda: validate_row({**row, "tag": "../other"}))
         assert not (root / "escape.part").exists()
-    print("R2 source cache, corruption, collision and ZIP traversal selftests passed", flush=True)
+    print("release source cache, corruption, collision and ZIP traversal selftests passed", flush=True)
 
 
 if __name__ == "__main__":
@@ -229,4 +221,4 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["selftest"]:
         selftest()
     else:
-        raise SystemExit("Usage: r2-character-sources.py enabled|materialize|selftest")
+        raise SystemExit("Usage: release-character-sources.py enabled|materialize|selftest")

@@ -2,21 +2,25 @@
   "version": 1,
   "bundles": [
     {
+      "tag": "bop-dragon-ball-v1",
       "key": "BOP-Dragon-Ball-01-goku.zip",
       "size": 206413581,
       "sha256": "cfda28ff6e746b2293a607f12964a461a3554d349aa8c302b8065355573bd081"
     },
     {
+      "tag": "bop-dragon-ball-v1",
       "key": "BOP-Dragon-Ball-02-saiyans.zip",
       "size": 193832642,
       "sha256": "ad06c00149d77cdc38818cbaed0041dcfc10f2db2ca4b3bfbc435c8b103a2a9c"
     },
     {
+      "tag": "bop-dragon-ball-v1",
       "key": "BOP-Dragon-Ball-03-villains.zip",
       "size": 96679525,
       "sha256": "82355a054a947e1c3574ec0cb9c6bd6cb1f7fcd59174d20ad455c4370ee809e0"
     },
     {
+      "tag": "bop-dragon-ball-v1",
       "key": "BOP-Dragon-Ball-04-gods-and-jiren.zip",
       "size": 121827075,
       "sha256": "7c4d49d029c3f29bf5ccaca8597063a848ed0d9e94d545cf86917959e1c8ef88"
