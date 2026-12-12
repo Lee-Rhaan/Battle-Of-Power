@@ -122,7 +122,8 @@ jobs:
           # Immutable Git tree ID for source objects, separate from the optimizer.
           roster=$(git rev-parse HEAD:mugen-packs)
           echo "roster=$roster" >> "$GITHUB_OUTPUT"
-          echo "r2=$(python3 tools/r2-character-sources.py enabled)" >> "$GITHUB_OUTPUT"
+          r2=$(python3 tools/r2-character-sources.py enabled)
+          echo "r2=$r2" >> "$GITHUB_OUTPUT"
           echo "Upstream: $upstream"
           echo "Native cache identity: $native"
       - name: Restore exact native build
