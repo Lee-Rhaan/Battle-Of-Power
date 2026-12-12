@@ -122,6 +122,8 @@ jobs:
           # Immutable Git tree ID for source objects, separate from the optimizer.
           roster=$(git rev-parse HEAD:mugen-packs)
           echo "roster=$roster" >> "$GITHUB_OUTPUT"
+          release_sources=$(python3 tools/release-character-sources.py enabled)
+          echo "release_sources=$release_sources" >> "$GITHUB_OUTPUT"
           echo "Upstream: $upstream"
           echo "Native cache identity: $native"
       - name: Restore exact native build
@@ -200,7 +202,27 @@ jobs:
                           raise SystemExit(f'Doflamingo archive part mismatch: {f}. Restore the original mugen-packs part.')
                   print('Doflamingo canonical parts verified in mugen-packs; root duplicates ignored.')
           PY
-      - name: Prepare roster (local archives only)
+      - name: Restore checksum-locked release source archives
+        id: release_source_cache
+        if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true' && !inputs.force_rebuild
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .bop-release-source-cache
+          key: bop-release-sources-v1-${{ runner.os }}-${{ hashFiles('tools/release-character-sources.json') }}
+          restore-keys: |
+            bop-release-sources-v1-${{ runner.os }}-
+      - name: Fetch and verify public GitHub release character sources
+        if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true'
+        run: python3 tools/release-character-sources.py materialize
+      - name: Save verified release source archive cache
+        if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true' && steps.release_source_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .bop-release-source-cache
+          key: bop-release-sources-v1-${{ runner.os }}-${{ hashFiles('tools/release-character-sources.json') }}
+      - name: Prepare roster (Git and verified release archives)
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: python3 tools/prepare-native.py _fiiight mugen-packs
       - name: Optimize character assets and patch native loaders
@@ -221,6 +243,7 @@ jobs:
         run: |
           python3 tools/build-cache-v3.py selftest
           python3 tools/build-promotion-v4.py selftest
+          python3 tools/release-character-sources.py selftest
       - name: Resolve independent patched engine identity
         id: engine
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
