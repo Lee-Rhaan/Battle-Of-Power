@@ -1893,6 +1893,8 @@ def native_selftest(upstream):
     bopgarou_selftest()
     bopgarou_burst_selftest()
     bop4000_selftest()
+    bopitachi_selftest()
+    bopci_scope_selftest()
     bopben_collision_selftest()
     bopben_watch_selftest()
     # Run actual generated Go implementation with a small deterministic renderer.
@@ -3924,8 +3926,75 @@ def bop42_academy(key,files,r):
     r.setdefault('auditRepairs',[]).append(f'{len(seen)} ranked Academy dispatcher entries; original combo/command route retained')
     return clones
 
+
+# Build 248: Katon (480) remains selected for 1,179 advancing match ticks.
+# Keep the native attack/animation and normal exit; bound only a continuous
+# own-state lock. The deadline is independent of State Time and hitpause.
+BOP_ITACHI_KATON_WATCH = """
+[State -2, BOP Itachi clear Katon deadline]
+type = MapSet
+trigger1 = StateNo != 480 || RoundState != 2 || !Alive
+trigger2 = Map(bop33_own) <= 0 || AILevel = 0
+map = "bop_itachi_katon_until"
+value = 0
+ignorehitpause = 1
+
+[State -2, BOP Itachi arm Katon deadline]
+type = MapSet
+triggerall = !IsHelper && AILevel > 0 && Alive && RoundState = 2
+triggerall = StateNo = 480 && Map(bop33_own) > 0
+trigger1 = Map(bop_itachi_katon_until) <= 0
+map = "bop_itachi_katon_until"
+value = GameTime + 240
+ignorehitpause = 1
+
+[State -2, BOP Itachi bounded Katon recovery]
+type = SelfState
+triggerall = !IsHelper && AILevel > 0 && Alive && RoundState = 2
+triggerall = StateNo = 480 && Map(bop33_own) > 0
+triggerall = Map(bop_itachi_katon_until) > 0
+trigger1 = GameTime >= Map(bop_itachi_katon_until)
+value = ifelse(Pos Y < -5,50,0)
+ctrl = 1
+ignorehitpause = 1
+
+"""
+
+
+def bopitachi_katon_source(files,insertion):
+    # Require the observed move in the actual loaded script inventory.
+    states=[n for p in files for _,_,n,k,_,_ in _bop25_blocks(p.read_bytes().decode('latin1')) if k=='statedef']
+    if states.count(480)!=1:
+        raise ValueError('Itachi Katon state 480 missing or ambiguous; inspect character pack')
+    raw=insertion.read_bytes().decode('latin1')
+    anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
+    if not anchor or 'BOP Itachi bounded Katon recovery' in raw:
+        raise ValueError('Itachi Katon recovery insertion missing or duplicated')
+    insertion.write_bytes((raw[:anchor.end()]+BOP_ITACHI_KATON_WATCH+raw[anchor.end():]).encode('latin1'))
+
+
+def bopitachi_selftest():
+    import tempfile
+    with tempfile.TemporaryDirectory() as temp:
+        d=Path(temp)
+        p=d/'test.cns'
+        original='[Statedef -2]\n[State -2, Native]\ntype = Null\ntrigger1 = 1\n[Statedef 480]\ntype = A\n[State 480, Native exit]\ntype = ChangeState\ntrigger1 = AnimTime = 0\nvalue = 50\n'
+        p.write_bytes(original.encode('latin1'))
+        bopitachi_katon_source([p],p)
+        patched=p.read_bytes().decode('latin1')
+        assert patched.replace(BOP_ITACHI_KATON_WATCH,'')==original
+        assert 'GameTime + 240' in patched
+        assert 'StateNo = 480 && Map(bop33_own) > 0' in patched
+        assert 'value = ifelse(Pos Y < -5,50,0)' in patched
+        assert 'trigger1 = GameTime >= Map(bop_itachi_katon_until)' in patched
+    print('Itachi Katon state recovery regression passed',flush=True)
+
+
 def bop41_character_repairs(key,files,insertion,r):
     repairs=[]
+    if key=='itachi':
+        bopitachi_katon_source(files,insertion)
+        repairs.append('Katon state 480: bounded own-state CPU recovery after 240 ticks')
     for p in files:
         def adjust(n,k,h,b):
             if k!='state':return b
@@ -6454,9 +6523,28 @@ def bopbuild_prune():
         except OSError:pass
     print('Build-only media cache size:',total,flush=True)
 
+BOP_CI_BEN_PAIR=('ben_master_control','ben_ultimate_alien')
+
+
 def bopci_match_plan(ids):
-    pairs=[('ben_master_control','ben_ultimate_alien'),('garou','bang'),('genos','garou'),('saitama','garou')]
+    pairs=[BOP_CI_BEN_PAIR,('garou','bang'),('genos','garou'),('saitama','garou')]
     return [(k,None) for k in ids]+[(a,b) for a,b in pairs if {a,b}<=set(ids)]
+
+
+def bopci_routine_match_plan(ids):
+    # Keep one already-qualified representative match; the complete suite
+    # remains available for scheduled runs and explicit local full validation.
+    if set(BOP_CI_BEN_PAIR)<=set(ids):
+        return [BOP_CI_BEN_PAIR]
+    return [(min(ids),None)] if ids else []
+
+
+def bopci_scope_selftest():
+    ids=list(BOP_CI_BEN_PAIR)+['garou','bang','genos','saitama']
+    assert len(bopci_match_plan(ids))==10
+    assert bopci_routine_match_plan(ids)==[BOP_CI_BEN_PAIR]
+    assert bopci_routine_match_plan(['garou'])==[('garou',None)]
+    assert not bopci_routine_match_plan([])
 
 
 def bopci_wait_match(page,label):
@@ -6666,9 +6754,11 @@ def bopci_shards(site):
         if len(ids)!=len(set(ids)) or any(not re.fullmatch(r'[a-zA-Z0-9_-]+',k) for k in ids):
             raise ValueError('Invalid or duplicate fighter IDs in CI roster')
     jobs=[{'name':'navigation','group':'navigation','fighter':'','opponent':''}]
-    if expansion:jobs.append({'name':'expansion','group':'expansion','fighter':'','opponent':''})
-    if {'shanks','fujitora'}<=set(expansion):jobs.append({'name':'extended','group':'extended','fighter':'','opponent':''})
-    for i,(fighter,opponent) in enumerate(bopci_match_plan(universal)):
+    full=os.environ.get('GITHUB_EVENT_NAME')=='schedule' or os.environ.get('BOP_CI_FULL_QUALIFICATION')=='1'
+    if full and expansion:jobs.append({'name':'expansion','group':'expansion','fighter':'','opponent':''})
+    if full and {'shanks','fujitora'}<=set(expansion):jobs.append({'name':'extended','group':'extended','fighter':'','opponent':''})
+    plan=bopci_match_plan(universal) if full else bopci_routine_match_plan(universal)
+    for i,(fighter,opponent) in enumerate(plan):
         jobs.append({'name':f'match-{i:03d}-{fighter}'+('-vs-'+opponent if opponent else ''),'group':'universal','fighter':fighter,'opponent':opponent or ''})
     if len(jobs)>256:raise ValueError('Too many required qualification shards for one GitHub matrix')
     return jobs,expansion,universal
