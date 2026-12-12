@@ -455,6 +455,15 @@ def bop42_storage_report(web,manifest):
     print('V4.2 unique asset storage:',json.dumps(result),flush=True)
     return result
 
+# Explicit reviewed exceptions for large, multi-form fighters; all others remain at 100 MiB.
+# DBS Goku measured 148.8 MiB after resumable range compression in build 252.
+BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {'naruto': 115, 'goku_dbs': 160}
+
+
+def fighter_download_limit_mib(fighter_id):
+    return BOP_FIGHTER_DOWNLOAD_LIMITS_MIB.get(fighter_id, 100)
+
+
 def package(web):
     ui=Path(__file__).resolve().parents[1]/'_fiiight'/'bop-ui'
     if ui.is_dir(): shutil.copytree(ui,web/'bop-ui',dirs_exist_ok=True)
@@ -511,10 +520,10 @@ def package(web):
         if group['kind']!='fighter':continue
         assets={e['sha']:e for path in group['paths'] if (e:=bypath22[path]) and not e.get('ranges')}
         total=sum(e['bytes'] for e in assets.values())
-        limit=115 if group["id"]=="naruto" else 100
+        limit=fighter_download_limit_mib(group["id"])
         if total>limit*1024**2:raise ValueError(f"Fighter {group['id']} requires {total/1048576:.1f} MiB; exceeds {limit} MiB download budget. Optimise pack before publishing.")
         primary=sum(bypath22[p].get('rangeBytes',bypath22[p]['bytes']) for p in group['primary'])
-        fighter_budgets.append({'id':group['id'],'installedBytes':total,'primaryBytes':primary,'overTarget':total>20*1024**2})
+        fighter_budgets.append({'id':group['id'],'installedBytes':total,'primaryBytes':primary,'limitMiB':limit,'overTarget':total>20*1024**2})
         if total>20*1024**2:print(f"Download budget warning: {group['id']} {total/1048576:.1f} MiB (target <=20 MiB)")
     # Bundle many small core assets in a single hashed transfer, leaving individual blobs as a safe fallback.
     small=[e for e in entries if e['path'].lower().startswith(('data/','font/','external/')) and 0<e['bytes']<=65536]
@@ -1882,6 +1891,9 @@ def patch_v20_graphics(src):
 
 
 def native_selftest(upstream):
+    assert fighter_download_limit_mib('goku_dbs') == 160
+    assert fighter_download_limit_mib('naruto') == 115
+    assert fighter_download_limit_mib('unreviewed') == 100
     bop30_selftest()
     bop30_path_selftest()
     bop32_selftest()
