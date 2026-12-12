@@ -122,6 +122,7 @@ jobs:
           # Immutable Git tree ID for source objects, separate from the optimizer.
           roster=$(git rev-parse HEAD:mugen-packs)
           echo "roster=$roster" >> "$GITHUB_OUTPUT"
+          echo "r2=$(python3 tools/r2-character-sources.py enabled)" >> "$GITHUB_OUTPUT"
           echo "Upstream: $upstream"
           echo "Native cache identity: $native"
       - name: Restore exact native build
@@ -200,7 +201,36 @@ jobs:
                           raise SystemExit(f'Doflamingo archive part mismatch: {f}. Restore the original mugen-packs part.')
                   print('Doflamingo canonical parts verified in mugen-packs; root duplicates ignored.')
           PY
-      - name: Prepare roster (local archives only)
+      - name: Restore checksum-locked R2 source archives
+        id: r2_cache
+        if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.r2 == 'true' && !inputs.force_rebuild
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .bop-r2-source-cache
+          key: bop-r2-sources-v1-${{ runner.os }}-${{ hashFiles('tools/r2-character-sources.json') }}
+          restore-keys: |
+            bop-r2-sources-v1-${{ runner.os }}-
+      - name: Fetch and verify private R2 character sources
+        if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.r2 == 'true'
+        env:
+          BOP_R2_SOURCE_ACCOUNT_ID: ${{ vars.BOP_R2_SOURCE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BOP_R2_SOURCE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BOP_R2_SOURCE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: 'true'
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          AWS_MAX_ATTEMPTS: '3'
+        run: python3 tools/r2-character-sources.py materialize
+      - name: Save verified R2 source archive cache
+        if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.r2 == 'true' && steps.r2_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .bop-r2-source-cache
+          key: bop-r2-sources-v1-${{ runner.os }}-${{ hashFiles('tools/r2-character-sources.json') }}
+      - name: Prepare roster (Git and verified R2 archives)
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: python3 tools/prepare-native.py _fiiight mugen-packs
       - name: Optimize character assets and patch native loaders
@@ -221,6 +251,7 @@ jobs:
         run: |
           python3 tools/build-cache-v3.py selftest
           python3 tools/build-promotion-v4.py selftest
+          python3 tools/r2-character-sources.py selftest
       - name: Resolve independent patched engine identity
         id: engine
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
