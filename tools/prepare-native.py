@@ -425,6 +425,8 @@ def install_universal(upstream,packs):
                 if not any(r.get('archive')==z.relative_to(packs).as_posix() and r['id']==z.stem for r in rows):raise ValueError('Duplicate source: '+z.stem)
                 continue
             rows.append({'id':z.stem,'label':z.stem.replace('_',' ').title(),'universe':z.parent.name.replace('-',' ').replace('_',' ').title(),'wave':'universal','archive':z.relative_to(packs).as_posix(),'sha256':sha256_file(z)})
+    # Explicit retired roster entry: keep the immutable source bundle available for DBS Goku.
+    rows=[row for row in rows if row['id'] != 'goku_tta']
     if rows:install_expansion(upstream,packs,'universal-generated.json',True,{'version':1,'fighters':rows})
 
 def pack_command():
