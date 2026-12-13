@@ -277,6 +277,52 @@ def balance_garou(target):
     print('Garou balance: removed global hit override, capped slash damage and duration, normalized passive modifiers',flush=True)
 
 
+# These exact, source-reviewed Street Fighter scripts contain legacy CNS/command
+# syntax despite noncanonical extensions. Keep the universal optimizer strict
+# for every other source; normalize only the checksum-locked files we inspected.
+STREET_FIGHTER_SCRIPT_ALIASES = {
+    'akuma': ('st8', 'CONFIG.TXT', '.cns', '68dda3a57cddedd46585150444bb2adb26401624bb5b634dfd226536dd010cc9'),
+    'oni': ('st8', 'CONFIG.TXT', '.cns', '68dda3a57cddedd46585150444bb2adb26401624bb5b634dfd226536dd010cc9'),
+    'sagat': ('st5', 'Coding/xcostume.txt', '.cns', '13e3377dd704a27b13caf50455c1f961cfe4c7bf48bff2ac26b1cf0230071340'),
+    'gouken': ('st6', 'config.txt', '.cns', 'b06f325fcdbdd0cc5bd48f3799ee6e1fc378f924586230842693301b3d3f327b'),
+    'ken': ('cmd', 'Command.st', '.cmd', 'a12e87152c60d953e3f0b5f9008603fb71bee4b334846f349e2b3afc9e16acf3'),
+}
+
+def normalize_street_fighter_script(key, target, definition):
+    reviewed = STREET_FIGHTER_SCRIPT_ALIASES.get(key)
+    if reviewed is None:
+        return
+    field, expected, suffix, digest = reviewed
+    files = read_def(definition).get('files', {})
+    value = files.get(field, '')
+    if value.casefold() != expected.casefold():
+        raise ValueError(f'{key}: reviewed state/command reference changed: {field}')
+    source = find_relative(target, value)
+    if source.is_symlink() or not source.is_file() or sha256_file(source) != digest:
+        raise ValueError(f'{key}: reviewed state/command content changed: {field}')
+    destination = source.with_suffix(suffix)
+    if any(p.name.casefold() == destination.name.casefold() for p in destination.parent.iterdir()):
+        raise ValueError(f'{key}: canonical script filename collision')
+    relative = destination.relative_to(target).as_posix()
+    lines = definition.read_text(encoding='latin-1').splitlines()
+    section = ''; count = 0
+    for i, line in enumerate(lines):
+        stripped = line.split(';', 1)[0].strip()
+        if stripped.startswith('[') and stripped.endswith(']'):
+            section = stripped[1:-1].strip().lower()
+        elif section == 'files' and '=' in stripped:
+            k, _ = stripped.split('=', 1)
+            if k.strip().lower() == field:
+                lines[i] = k.strip() + ' = ' + relative
+                count += 1
+    if count != 1:
+        raise ValueError(f'{key}: ambiguous reviewed script reference')
+    source.rename(destination)
+    definition.write_text('\n'.join(lines) + '\n', encoding='latin-1')
+    if read_def(definition)['files'][field] != relative or sha256_file(destination) != digest:
+        raise ValueError(f'{key}: state script normalization failed')
+    print(f'{key}: normalized reviewed script {expected} -> {relative}', flush=True)
+
 def install_expansion(upstream, packs, manifest_name='expansion.json', universal=False, manifest=None):
     manifest_path = packs / manifest_name
     if manifest is None:
@@ -334,6 +380,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
                     if canonical.exists():raise ValueError(f'{key}: ambiguous canonical DEF')
                     selected.rename(canonical)
                 ref=f'{key}/{key}.def'
+                normalize_street_fighter_script(key, target, staged/ref)
             if not ref.isascii() or any(c in ref for c in ',;\r\n'): raise ValueError(f'{key}: invalid roster reference')
             # Character packs are data, not native programs. Reject unexpected executables.
             banned={'.exe','.dll','.so','.dylib','.bat','.cmd.exe','.msi','.apk','.com','.scr','.ps1','.sh','.jar'}
