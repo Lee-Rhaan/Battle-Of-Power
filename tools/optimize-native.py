@@ -2815,6 +2815,7 @@ def bop41_audit_catalog(key,catalog,files):
         if num in BOP41_OVERRIDES.get(key,{}):
             kind=BOP41_OVERRIDES[key][num];a['kind']=kind;a['source']='audited';a['candidate']=kind in BOP30_KINDS
         a['family']=BOP41_FAMILIES.get(key,{}).get(num,num)
+        if key=='majin_buu' and num in (400,620):a['family']=400
     return names
 
 def bop41_rng(v):
@@ -3411,6 +3412,8 @@ def bop40_form_graph(files,r):
     graph={}
     for n,ws in writes.items():
         direct={x:next(iter(ys)) for x,ys in ws.items() if len(ys)==1};unlock=[]
+        reviewed=next((a.get('universalForm') for a in r.get('catalog',[]) if a['state']==n and a.get('reviewedDbForm')),None)
+        if reviewed:direct={reviewed[0]:reviewed[1]} # verified activation helper writes the root form flag
         for a in r.get('catalog',[]):
             if a['state']==n or a['state'] not in r.get(a['kind'],[]):continue
             if any((m:=re.fullmatch(r'(?i)var\(\s*(\d+)\s*\)\s*=\s*(-?\d+)',q)) and direct.get(int(m[1]))==int(m[2]) for q in a.get('requirements',[])):unlock.append(a['state'])
@@ -3836,7 +3839,7 @@ def patch_bop30(upstream,profiles):
         # Track labelled native entries as well, even when no additional route was safe.
         for item in r.get('catalog',[]):
             if item['kind'] in BOP30_KINDS and item['state'] not in abilities and (item['source']=='profile' or item['candidate']):abilities[item['state']]=item['kind']
-        entries=','.join(str(n)+':{'+json.dumps(k)+','+json.dumps('bop30_cd_'+str(n))+','+json.dumps('bop30_seen_'+str(n))+','+str(rest[k])+'}' for n,k in sorted(abilities.items()))
+        entries=','.join(str(n)+':{'+json.dumps(k)+','+json.dumps('bop30_cd_'+str(n))+','+json.dumps('bop30_seen_'+str(n))+','+str(260 if key=='majin_buu' and n in (400,620) else rest[k])+'}' for n,k in sorted(abilities.items()))
         lines.append(json.dumps(key)+':{[6]float32{'+','.join(map(str,weights))+'},map[int32]bop30Ability{'+entries+'}},')
     s+='\n'+bop50_go(BOP30_GO,profiles)+'\n'+BOP31_GO+'\nvar bop30Profiles=map[string]bop30ProfileData{\n'+'\n'.join(lines)+'\n}\n'
     p.write_text(s)
@@ -4401,7 +4404,9 @@ def apply_bop28(upstream):
                 if n in seq:seq.remove(n)
             if kind in BOP30_KINDS:known.setdefault(kind,[]).append(n)
         catalog=bop30_discover(directory,files,known)
-        if key in BOP50_KEYS:catalog=bop50_discover(files,catalog)
+        if key in BOP50_KEYS:
+            catalog=bop50_discover(files,catalog)
+            bopdb_forms(key,files,catalog)
         if key in BOP_BEN_FORMS:
             for n in BOP_BEN_FORMS[key]:
                 if n not in catalog:raise ValueError(key+': missing reviewed transformation '+str(n))
@@ -4439,6 +4444,8 @@ def apply_bop28(upstream):
             counts={k:sum(a['kind']==k and a['candidate'] for a in catalog.values()) for k in BOP30_KINDS}
             dominant=max(counts,key=counts.get);r['personality']='Adaptive '+{'form':'form specialist','super':'power specialist','charge':'energy specialist','counter':'counter specialist','mobility':'mobility specialist','special':'technique specialist'}[dominant]
             r['weights']={k: min(26,8+counts[k]*2) for k in BOP30_KINDS}
+            if key in BOP_DB_FORMS:r['weights']['form']=32
+            if key=='majin_buu':r['weights'].update(super=32,charge=28,special=12)
         if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,451,452,480,490,620]
         if key=='katakuri':r['freeMeterRoutes']=[250,270,450,630,640,650]
         if key=='enel':r['freeMeterRoutes']=[1000,1010,1050,1060,1100,1110,1200,1210]
@@ -5757,6 +5764,109 @@ def bopgarou_selftest():
     print('Garou damage balance regression passed',flush=True)
 
 
+# Source-reviewed Dragon Ball transformations from the immutable v1 release.
+# Each tuple is (persistent root variable, resulting value, native activation helper).
+# The helper and native form gates remain authoritative; never set the form flag here.
+BOP_DB_FORMS={
+    'goku_dbs':{700:(2,1,760),800:(2,2,860),900:(2,3,960),1900:(2,4,1960),1901:(2,5,1962),1903:(2,6,1964),1906:(2,7,1966)},
+    'gohan':{700:(2,1,720),800:(2,2,820),900:(2,3,920),1900:(2,4,1920)},
+    'vegeta':{700:(2,1,760),800:(2,2,860),1900:(2,4,1960),1800:(2,5,1860),1700:(2,6,1760)},
+    'broly':{700:(4,1,4648),800:(4,2,4650)},
+    'trunks':{900:(2,2,960)},
+    'frieza':{701:(2,1,760)},
+    'cell':{1700:(3,1,1760)},
+}
+BOP_DB_KEYS=set(BOP_DB_FORMS)|{'majin_buu','kid_buu','jiren','jiren_full_power','beerus'}
+BOP_DB_DAMAGE={'broly':0.80,'vegeta':0.88}
+BOP_DB_VEGETA_FORM_COST={700:500,800:1000,1900:1500,1800:2000,1700:2000}
+
+
+def bopdb_forms(key,files,catalog):
+    if key not in BOP_DB_FORMS:return
+    helpers=set();definitions=set();writes=set()
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')):
+            if k=='statedef':definitions.add(n);continue
+            if k!='state':continue
+            t=_bop25_field(b,'type').lower()
+            helper=_bop25_field(b,'id')
+            if t=='helper' and helper.isdigit():helpers.add((n,int(helper)))
+            if t in ('varset','parentvarset'):
+                v=_bop25_field(b,'v');value=_bop25_field(b,'value')
+                if v.isdigit() and value.isdigit():
+                    for _,tr in bop28_triggers(b):
+                        m=re.fullmatch(r'(?i)numhelper\(\s*(\d+)\s*\)\s*=\s*1',tr)
+                        if n in (-1,-2,-3) and m and t=='varset':writes.add((int(v),int(value),int(m[1])))
+                    if t=='parentvarset' and n is not None:writes.add((int(v),int(value),n))
+    for n,(var,value,helper) in BOP_DB_FORMS[key].items():
+        if n not in catalog or n not in definitions or (n,helper) not in helpers or (var,value,helper) not in writes:
+            raise ValueError(f'{key}: reviewed native form evidence changed for {n}')
+        item=catalog[n]
+        item.update(kind='form',candidate=True,source='profile',universalForm=(var,value),reviewedDbForm=True)
+        # Keep a paid literal floor if the native state actually spends energy.
+        item.setdefault('universalEvidence',{})['formWrites']=[(var,value)]
+    print('Dragon Ball reviewed forms:',key,sorted(BOP_DB_FORMS[key]),flush=True)
+
+
+def bopdb_scaled_damage(value,factor):
+    # Preserve native expressions; avoid rewriting assignments or malformed syntax.
+    parts=bopgarou_damage_parts(value)
+    if not parts or len(parts)>2 or any(not x.strip() or ':=' in x for x in parts):return value
+    out=[]
+    for x in parts:
+        if re.fullmatch(r'\d+',x):out.append(str(max(1,round(int(x)*factor))) if int(x)>0 else '0')
+        elif re.fullmatch(r'-\d+',x):out.append(x)
+        else:out.append('ceil(('+x+') * '+str(factor)+')')
+    return ', '.join(out)
+
+
+def bopdb_balance(d,files):
+    key=d.name;report={'damage':0,'hitstun':0,'charge':0,'formCost':0,'buuEntry':0,'chargeOpening':0}
+    for p in files:
+        def change(n,k,h,b):
+            if k=='statedef' and key=='vegeta' and n in BOP_DB_VEGETA_FORM_COST:
+                v=_bop25_field(b,'poweradd')
+                if re.fullmatch(r'\+?\d+',v) and int(v)>0:
+                    report['formCost']+=1
+                    return _bop25_set(b,'poweradd',str(-BOP_DB_VEGETA_FORM_COST[n]))
+            if k!='state':return b
+            t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');neg=n in (-1,-2,-3)
+            if key in BOP_DB_DAMAGE and t in ('hitdef','projectile'):
+                damage=_bop25_field(b,'damage')
+                if damage:
+                    scaled=bopdb_scaled_damage(damage,BOP_DB_DAMAGE[key])
+                    if scaled!=damage:b=_bop25_set(b,'damage',scaled);report['damage']+=1
+                # Reduce the longest literal hit locks, not authored cinematic transitions.
+                if key=='broly':
+                    for field in ('ground.hittime','air.hittime'):
+                        x=_bop25_field(b,field)
+                        if x.isdigit() and int(x)>32:
+                            b=_bop25_set(b,field,str(max(26,round(int(x)*.75))));report['hitstun']+=1
+            if key=='vegeta' and n==500 and t=='poweradd' and v.isdigit() and int(v)>12:
+                b=_bop25_set(b,'value','12');report['charge']+=1
+            if neg and t in ('changestate','selfstate') and v=='500' and re.search(r'(?i)\bailevel\b',b):
+                # Safe charge opportunities after knockdowns, while keeping all other native conditions.
+                b,count=re.subn(r'(?im)^([ \t]*triggerall[ \t]*=[ \t]*)p2bodydist\s*x\s*>\s*100(?=\s*(?:;|$))',r'\1(P2BodyDist X > 100 || (P2StateType = L && P2BodyDist X >= 55 && Map(bop33_save) > 0))',b)
+                report['chargeOpening']+=count
+            if key=='majin_buu' and t in ('changestate','selfstate') and v in ('400','620') and n not in (400,620) and re.search(r'(?i)\bailevel\b',b):
+                # Cover native neutral and combo entry paths, not internal move continuations.
+                # Keep human controls, helpers, and compatibility mode untouched.
+                b=_bop25_gate(b,'!AILevel || IsHelper || Map(bop33_safe) > 0 || (Map(bop30_cd_400) <= 0 && Map(bop30_cd_620) <= 0 && (Map(bop33_save) <= 0 || Map(bop40_goal) = '+v+'))')
+                report['buuEntry']+=1
+            return b
+        _bop25_modify(p,change)
+    print('Dragon Ball targeted balance:',key,json.dumps(report),flush=True)
+    return report
+
+
+def bopdb_selftest():
+    assert bopdb_scaled_damage('100, 20',.8)=='80, 16'
+    assert bopdb_scaled_damage('0, 0',.8)=='0, 0'
+    assert bopdb_scaled_damage('ifelse(var(2),100,50), 20',.8)=='ceil((ifelse(var(2),100,50)) * 0.8), 16'
+    assert not ({'goku_tta','black_frieza'} & BOP_DB_KEYS)
+    print('Dragon Ball balance and form metadata regression passed',flush=True)
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     metadata={x['id']:x for x in json.loads(status.read_text()).get('expansion',[])} if status.is_file() else {}
@@ -5786,6 +5896,7 @@ def bop50_prepare(upstream):
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
         if ben_balance is not None:report[d.name]['benBalance']=ben_balance
         if d.name=='garou':report[d.name]['garouDamage']=bopgarou_balance(d,files)
+        if d.name in BOP_DB_KEYS:report[d.name]['dragonBallBalance']=bopdb_balance(d,files)
         if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
@@ -5860,6 +5971,8 @@ def bop50_clone(key,kind,num,body,item):
         # Add a conservative literal minimum to this cloned branch, rather than
         # inheriting a resource threshold from a different command variant.
         body=_bop25_gate(body,'Power >= '+str(ev['literalCost']))
+    if kind=='form' and item.get('reviewedDbForm'):
+        return bop28_clone(key,kind,num,body,manual,strict_manual=False,audited=True,universal=True)
     if kind=='form' and num in BOP_BEN_FORMS.get(key,set()):
         return bop28_clone(key,kind,num,body,manual,strict_manual=False,audited=True,universal=True)
     if manual and kind=='form' and not item.get('universalForm'):return None
@@ -5878,6 +5991,11 @@ def bop50_certify(upstream,profiles,report):
         candidates={a['state'] for a in p.get('catalog',[]) if a.get('candidate')}
         if p.get('rankedRoutes',0)!=len(actual):raise ValueError(k+': generated rank count mismatch')
         if not actual:raise ValueError(k+': no safe generated ability routes; review required before deployment')
+        if k in BOP_DB_FORMS:
+            recognized=set(p.get('form',[])) & BOP_DB_FORMS[k].keys()
+            if not recognized:raise ValueError(k+': no source-reviewed Dragon Ball transformation route survived compilation')
+            r['reviewedFormRoutes']=sorted(recognized)
+            r['unresolvedReviewedForms']=sorted(BOP_DB_FORMS[k].keys()-recognized)
         r.update(stage='static-validated',generatedRoutes=len(actual),candidateRoutes=len(candidates),unresolved=sorted(candidates-actual),skipped=p.get('skipped',[]),formGraph=p.get('formGraph',{}),runtime='pending CI browser gate')
         # Candidate routes that cannot be safely cloned remain native; explicit diagnostics.
         if candidates-actual:print('WARNING universal native-only/unresolved:',k,sorted(candidates-actual),flush=True)
@@ -5910,6 +6028,7 @@ def bop50_match_result(key,events,result):
 
 
 def bop50_selftest():
+    bopdb_selftest()
     # Deterministic safety tests are part of every native cache miss.
     b='type = ChangeState\ntrigger1 = AILevel > 0 && Ctrl\nvalue = ifelse(Pos Y < 0,1280,1200)\n'
     a=bop50_split(b,{1200,1280});assert a and 'value = 1280' in a[0] and '!(Pos Y < 0)' in a[1]
