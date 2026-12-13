@@ -3412,6 +3412,8 @@ def bop40_form_graph(files,r):
     graph={}
     for n,ws in writes.items():
         direct={x:next(iter(ys)) for x,ys in ws.items() if len(ys)==1};unlock=[]
+        reviewed=next((a.get('universalForm') for a in r.get('catalog',[]) if a['state']==n and a.get('reviewedDbForm')),None)
+        if reviewed:direct={reviewed[0]:reviewed[1]} # verified activation helper writes the root form flag
         for a in r.get('catalog',[]):
             if a['state']==n or a['state'] not in r.get(a['kind'],[]):continue
             if any((m:=re.fullmatch(r'(?i)var\(\s*(\d+)\s*\)\s*=\s*(-?\d+)',q)) and direct.get(int(m[1]))==int(m[2]) for q in a.get('requirements',[])):unlock.append(a['state'])
@@ -5990,6 +5992,11 @@ def bop50_certify(upstream,profiles,report):
         candidates={a['state'] for a in p.get('catalog',[]) if a.get('candidate')}
         if p.get('rankedRoutes',0)!=len(actual):raise ValueError(k+': generated rank count mismatch')
         if not actual:raise ValueError(k+': no safe generated ability routes; review required before deployment')
+        if k in BOP_DB_FORMS:
+            recognized=set(p.get('form',[])) & BOP_DB_FORMS[k].keys()
+            if not recognized:raise ValueError(k+': no source-reviewed Dragon Ball transformation route survived compilation')
+            r['reviewedFormRoutes']=sorted(recognized)
+            r['unresolvedReviewedForms']=sorted(BOP_DB_FORMS[k].keys()-recognized)
         r.update(stage='static-validated',generatedRoutes=len(actual),candidateRoutes=len(candidates),unresolved=sorted(candidates-actual),skipped=p.get('skipped',[]),formGraph=p.get('formGraph',{}),runtime='pending CI browser gate')
         # Candidate routes that cannot be safely cloned remain native; explicit diagnostics.
         if candidates-actual:print('WARNING universal native-only/unresolved:',k,sorted(candidates-actual),flush=True)
