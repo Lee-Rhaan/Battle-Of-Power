@@ -66,6 +66,30 @@
       "key": "BOP-Bleach-07-yamamoto-royal-guard.zip",
       "size": 118444681,
       "sha256": "ad704fb03afd404af246c2750a3f3aa65c6d7925135d63602cc8bf1d114cb571"
+    },
+    {
+      "tag": "bop-street-fighter-v1",
+      "key": "BOP-Street-Fighter-01-ryu-ken.zip",
+      "size": 114653463,
+      "sha256": "7684918124b6b5340358e3156e3800acc8e1f8d69a47178cbd94375c141bff01"
+    },
+    {
+      "tag": "bop-street-fighter-v1",
+      "key": "BOP-Street-Fighter-02-akuma.zip",
+      "size": 117158030,
+      "sha256": "0e88808728f3ca442194678737e65a5d0ffc7c5d9fb6653d7af6ba976bd56441"
+    },
+    {
+      "tag": "bop-street-fighter-v1",
+      "key": "BOP-Street-Fighter-03-oni.zip",
+      "size": 117157889,
+      "sha256": "f432d1a89224e9f8441800fad6866795238eb278b83ed27dc1374edb0679c758"
+    },
+    {
+      "tag": "bop-street-fighter-v1",
+      "key": "BOP-Street-Fighter-04-sagat-gouken-m-bison-1.zip",
+      "size": 47794675,
+      "sha256": "095984727819c50ba8cd0736100475a69035b5616342fe0c6f1f606bbc0a6423"
     }
   ]
 }
