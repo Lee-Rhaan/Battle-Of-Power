@@ -457,7 +457,7 @@ def bop42_storage_report(web,manifest):
 
 # Explicit reviewed exceptions for large, multi-form fighters; all others remain at 100 MiB.
 # DBS Goku measured 148.8 MiB after resumable range compression in build 252.
-BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {'naruto': 115, 'goku_dbs': 160}
+BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {'naruto': 115, 'goku_dbs': 160, 'ichigo': 230}  # 199.2 MiB prepared source; keep hard limit for all others
 
 
 def fighter_download_limit_mib(fighter_id):
@@ -4407,6 +4407,7 @@ def apply_bop28(upstream):
         if key in BOP50_KEYS:
             catalog=bop50_discover(files,catalog)
             bopdb_forms(key,files,catalog)
+            bopbleach_hints(key,files,catalog)
         if key in BOP_BEN_FORMS:
             for n in BOP_BEN_FORMS[key]:
                 if n not in catalog:raise ValueError(key+': missing reviewed transformation '+str(n))
@@ -4444,7 +4445,8 @@ def apply_bop28(upstream):
             counts={k:sum(a['kind']==k and a['candidate'] for a in catalog.values()) for k in BOP30_KINDS}
             dominant=max(counts,key=counts.get);r['personality']='Adaptive '+{'form':'form specialist','super':'power specialist','charge':'energy specialist','counter':'counter specialist','mobility':'mobility specialist','special':'technique specialist'}[dominant]
             r['weights']={k: min(26,8+counts[k]*2) for k in BOP30_KINDS}
-            if key in BOP_DB_FORMS:r['weights']['form']=32
+            if key in BOP_DB_FORMS or key in BOP_BLEACH_FORMS:r['weights']['form']=32
+            if key in BOP_BLEACH_CHARGE:r['weights']['charge']=max(24,r['weights']['charge'])
             if key=='majin_buu':r['weights'].update(super=32,charge=28,special=12)
         if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,451,452,480,490,620]
         if key=='katakuri':r['freeMeterRoutes']=[250,270,450,630,640,650]
@@ -5781,6 +5783,61 @@ BOP_DB_DAMAGE={'broly':0.80,'vegeta':0.88}
 BOP_DB_VEGETA_FORM_COST={700:500,800:1000,1900:1500,1800:2000,1700:2000}
 
 
+# Source-reviewed Bleach form hints from the prepared v1 release.
+# (activation state, helper ID or None, root variable or None, form value or None)
+# Only register existing routes with real helper or literal-write evidence.
+BOP_BLEACH_FORMS={
+    'ichigo':{800:(800,860,2,1),814:(815,15860,2,4),15800:(15800,2860,2,2),2800:(2800,2860,2,2)},
+    'byakuya':{700:(700,705,None,None)},
+    'ikkaku':{800:(800,860,2,1)},
+    'kenpachi':{2700:(2700,2760,2,1),3700:(3700,3760,2,2),4700:(4700,4760,2,3),4710:(4710,4760,2,3)},
+    'toshiro':{800:(800,860,2,1),190000:(190000,None,2,2)},
+    'shunsui':{2000:(2000,None,2,1)},
+    'renji':{3500:(3500,None,23,1)},
+}
+BOP_BLEACH_CHARGE={'ichigo':{500,11500},'yamamoto':{195},'oetsu_nimaiya':{195},'kenpachi':{500},
+    'aizen':{500},'byakuya':{500},'ikkaku':{500},'mayuri':{500},'renji':{500},
+    'shinji':{500},'shunsui':{500},'tenjiro':{500},'toshiro':{500},'yumichika':{500}}
+
+
+def bopbleach_hints(key,files,catalog):
+    if key not in BOP_BLEACH_FORMS and key not in BOP_BLEACH_CHARGE:return
+    helpers=set();writes=set();links=set();charge=set();definitions=set()
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')):
+            if k=='statedef':definitions.add(n);continue
+            if k!='state':continue
+            t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+            if t=='helper' and _bop25_field(b,'id').isdigit():helpers.add((n,int(_bop25_field(b,'id'))))
+            if t=='changestate' and v.isdigit() and n is not None and n>=0:links.add((n,int(v)))
+            if t=='varset':
+                for a,bv in bop50_literals(b):
+                    writes.add((n,a,bv,None))
+                    if n in (-1,-2,-3):
+                        for _,tr in bop28_triggers(b):
+                            m=re.fullmatch(r'(?i)\(?\s*numhelper\(\s*(\d+)\s*\)\s*=\s*1\s*\)?',tr)
+                            if m:writes.add((n,a,bv,int(m[1])))
+            if t=='poweradd' and (re.fullmatch(r'\+?[1-9]\d*',v) or (key,n) in (('ichigo',500),('oetsu_nimaiya',195))):
+                charge.add(n)
+    accepted=[]
+    for n,(activation,helper,var,value) in BOP_BLEACH_FORMS.get(key,{}).items():
+        ok=n in catalog and n in definitions and (n==activation or (n,activation) in links)
+        if helper is not None:
+            ok=ok and (activation,helper) in helpers
+            if var is not None:ok=ok and any((i,var,value,helper) in writes for i in (-1,-2,-3))
+        else:ok=ok and (activation,var,value,None) in writes
+        if not ok:
+            print('WARNING Bleach form evidence unresolved:',key,n,flush=True);continue
+        a=catalog[n];a.update(kind='form',candidate=True,source='profile',reviewedDbForm=True)
+        if var is not None:
+            a['universalForm']=(var,value);a.setdefault('universalEvidence',{})['formWrites']=[(var,value)]
+        accepted.append(n)
+    for n in sorted(BOP_BLEACH_CHARGE.get(key,set()) & charge & definitions & catalog.keys()):
+        a=catalog[n];a.update(kind='charge',candidate=True,source='profile')
+        a.setdefault('universalEvidence',{})['positiveMeter']=True
+    print('Bleach native hints:',key,'forms',accepted,'charge',sorted(BOP_BLEACH_CHARGE.get(key,set()) & charge & definitions & catalog.keys()),flush=True)
+
+
 def bopdb_forms(key,files,catalog):
     if key not in BOP_DB_FORMS:return
     helpers=set();definitions=set();writes=set()
@@ -5996,6 +6053,11 @@ def bop50_certify(upstream,profiles,report):
             if not recognized:raise ValueError(k+': no source-reviewed Dragon Ball transformation route survived compilation')
             r['reviewedFormRoutes']=sorted(recognized)
             r['unresolvedReviewedForms']=sorted(BOP_DB_FORMS[k].keys()-recognized)
+        if k in BOP_BLEACH_FORMS:
+            recognized=set(p.get('form',[])) & BOP_BLEACH_FORMS[k].keys()
+            r['reviewedBleachForms']=sorted(recognized)
+            r['unresolvedBleachForms']=sorted(BOP_BLEACH_FORMS[k].keys()-recognized)
+            if not recognized:print('WARNING no reviewed Bleach form compiled:',k,flush=True)
         r.update(stage='static-validated',generatedRoutes=len(actual),candidateRoutes=len(candidates),unresolved=sorted(candidates-actual),skipped=p.get('skipped',[]),formGraph=p.get('formGraph',{}),runtime='pending CI browser gate')
         # Candidate routes that cannot be safely cloned remain native; explicit diagnostics.
         if candidates-actual:print('WARNING universal native-only/unresolved:',k,sorted(candidates-actual),flush=True)
@@ -6059,6 +6121,11 @@ def bop50_go(source,profiles,form=False):
         for key in keys:
             if key in BOP_BEN_KEYS:continue
             p=profiles[key];forms=[(a['state'],a.get('universalForm')) for a in p.get('catalog',[]) if a['state'] in p.get('form',[]) and a.get('universalForm')]
+            if key in BOP_BLEACH_FORMS:
+                # Multiple native entry routes can reach the same persistent form; use a canonical state for tracking.
+                unique={}
+                for n,v in sorted(forms):unique.setdefault(tuple(v),n)
+                forms=[(n,v) for v,n in unique.items()]
             pairs=[tuple(x) for _,x in forms]
             # Only unambiguous single-variable forms; never write the pack's variables.
             if forms and len(set(pairs))==len(pairs) and len({v[0] for v in pairs})==1:

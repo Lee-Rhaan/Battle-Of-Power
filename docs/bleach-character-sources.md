@@ -1,0 +1,5 @@
+# Bleach v1 sources
+
+15 prepared characters, one Kenpachi TYBW version retained. Publish the seven revised BOP-Bleach ZIP bundles (each below 150 MiB) as assets of the public pre-release tag bop-bleach-v1. Keep them intact and do not rename. The pending lock records exact bytes and SHA-256. This PR does not activate the remote sources. After all seven published asset sizes and hashes match the lock, append its entries to the existing active lock, retaining Dragon Ball and all existing content. No R2 or paid service. The source packs have static balancing and safety corrections; native CI and real gameplay remain required to validate compatibility. Ichigo has a reviewed 230 MiB per-character packaging allowance; this is a limit, not a prediction of mobile download size. No additional mandatory full-length fights.
+
+Ichigo spans the first two bundles; both are required. The second contains a unique empty universal manifest and the remaining five parts. All 48 inner parts and all 15 reconstructed character ZIP checksums are unchanged. Do not mix the earlier four bundles with these seven.
