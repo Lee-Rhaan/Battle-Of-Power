@@ -5774,7 +5774,6 @@ BOP_DB_FORMS={
     'broly':{700:(4,1,4648),800:(4,2,4650)},
     'trunks':{900:(2,2,960)},
     'frieza':{701:(2,1,760)},
-    'black_frieza':{701:(2,1,760)},
     'cell':{1700:(3,1,1760)},
 }
 BOP_DB_KEYS=set(BOP_DB_FORMS)|{'majin_buu','kid_buu','jiren','jiren_full_power','beerus'}
@@ -5864,7 +5863,7 @@ def bopdb_selftest():
     assert bopdb_scaled_damage('100, 20',.8)=='80, 16'
     assert bopdb_scaled_damage('0, 0',.8)=='0, 0'
     assert bopdb_scaled_damage('ifelse(var(2),100,50), 20',.8)=='ceil((ifelse(var(2),100,50)) * 0.8), 16'
-    assert 'goku_tta' not in BOP_DB_KEYS
+    assert not ({'goku_tta','black_frieza'} & BOP_DB_KEYS)
     print('Dragon Ball balance and form metadata regression passed',flush=True)
 
 
