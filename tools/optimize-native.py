@@ -3368,6 +3368,9 @@ def bop40_native_guards(raw,r):
             kind=kinds.get(int(v),'paid');guard='Map(bop30_cd_'+v+') <= 0' if kind!='paid' else '1'
             family=bop41_family_gate(r,int(v))
             if family:guard+=' && '+family
+            if r.get('bleachTuned') and int(v) in r.get('bleachPressureRoutes',[]):
+                # Negative-state entry routes only; positive-state authored follow-ups stay intact.
+                b=_bop25_gate(b,'!AILevel || IsHelper || RoundState != 2 || Map(bop33_safe) > 0 || ('+guard+')')
             if kind=='charge':guard+=' && Power < PowerMax && (Power < PowerMax * 0.75 || Map(bop33_save) > 0)'
             if kind in ('super','special','form','paid') and int(v) not in r.get('freeMeterRoutes',[]):
                 guard+=' && (Map(bop33_save) <= 0 || Map(bop40_goal) = '+v+(' || Life < LifeMax * 0.22)' if int(v) in r.get('auditedRoutes',[]) else ' || InGuardDist || P2MoveType = A || Life < LifeMax * 0.22)')
@@ -3469,10 +3472,11 @@ def bop40_rank_block(raw,r):
                 global_pairs=[bop40_strip_power(v) for v in glob]
                 group_pairs=[[bop40_strip_power(v) for v in group] for group in neutral]
                 cost=max([c for _,c in global_pairs]+[c for group in group_pairs for _,c in group],default=0)
-                if cost>0 and (kind!='special' or cost>=1500 or expansion):
-                    # Ignore mixed zero-cost alternatives for this expensive goal.
+                free_form=bool(r.get('bleachTuned') and kind=='form' and cost==0)
+                if free_form or (cost>0 and (kind!='special' or cost>=1500 or expansion)):
+                    # Free persistent forms still require the original non-meter predicates.
                     gp=max((c for _,c in global_pairs),default=0)
-                    group_pairs=[x for x in group_pairs if max([gp]+[c for _,c in x])>0]
+                    if not free_form:group_pairs=[x for x in group_pairs if max([gp]+[c for _,c in x])>0]
                     if group_pairs:
                         r.setdefault('objectiveCosts',{})[num]=cost
                         interval='GameTime % 4 = 0' if reviewed else 'GameTime % 12 = 0'
@@ -3584,8 +3588,12 @@ func bop33Key(def string) string {
 }
 // Persistent, bounded objective selection. Only native non-energy readiness probes
 // nominate objectives; no stats, command predicates or form variables are changed.
+func bopBleachTuned(c *Char) bool {
+ switch bop30Key(c) {case "aizen","byakuya","ichigo","ikkaku","kenpachi","mayuri","oetsu_nimaiya","renji","shinji","shunsui","tenjiro","toshiro","uryu","yamamoto","yumichika":return true};return false
+}
 func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  expansion:=bop44Expansion(c)
+ bleach:=bopBleachTuned(c)
  if m.state==-999 {c.mapArray["bop33_safe"]=0;if bop33Safe(){c.mapArray["bop33_safe"]=1}}
  if tick%12!=0 && m.state!=-999{return}
  routes:=bop33Routes[bop30Key(c)];if len(routes)==0{return}
@@ -3605,11 +3613,14 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  if m.bop40Goal==0 && tick>=m.bop40RestUntil && maxPower>0 && c.life*5>=c.lifeMax && c.mapArray["bop33_safe"]==0 {
   var best int32=-1;var goal int32
   for n,r:=range routes {
-   if (r.kind!=0 && r.kind!=1 && r.kind!=5) || r.cost<=0 || r.cost>maxPower || m.bop31Counts[n]>0 || tick<m.bop40Tried[n] {continue}
+   if (r.kind!=0 && r.kind!=1 && r.kind!=5) || (r.cost<=0 && !(bleach && r.kind==0)) || r.cost>maxPower || m.bop31Counts[n]>0 || tick<m.bop40Tried[n] {continue}
    ready:=int32(c.mapArray[r.ready]);if ready<=0 || tick+1-ready>90 {continue}
    score:=int32(100)+int32(w[r.kind])+r.unlocks*3
    if r.kind==0 {score+=180};if r.kind==5 {score-=90};if power>=r.cost {score+=35}
    if expansion && r.kind==1 {score+=r.cost/12;if power>=r.cost {score+=120}}
+   if bleach && r.kind==0 {score+=400}
+   if bleach && r.kind==1 {score+=r.cost/8+100}
+   if bleach && r.kind==5 {score-=120}
    score+=bop41Priority(c,m,n,r.kind)
    if bop30Key(c)=="ben_ultimate_alien" && power>=r.cost {score+=260}
    if score>best || (score==best && n<goal) {best=score;goal=n}
@@ -3621,6 +3632,9 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  goalCost:=routes[m.bop40Goal].cost;if bop30Key(c)=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {goalCost=1000}
  save:=reserve && power<goalCost
  c.mapArray["bop33_save"]=0;if reserve {c.mapArray["bop33_save"]=1}
+ // Do not lock a Bleach fighter into energy reservation for a funded objective
+ // whose native geometry is temporarily unavailable. The rank bonus still applies.
+ if bleach && !save {c.mapArray["bop33_save"]=0}
  for n,r:=range routes {
   used:=bop41Uses(c,m,n)
   recent:=m.bop42Recent[n]
@@ -3630,6 +3644,11 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
   if r.kind==0 && m.bop31Form>=0 && n!=m.bop31Form && used==0 {score+=90}
   score+=bop41Priority(c,m,n,r.kind)
   if expansion && used==0 && r.kind==1 && r.cost>0 && power>=r.cost {score+=200+r.cost/20}
+  if bleach {
+   if r.kind==0 && used==0 {score+=300}
+   if r.kind==1 && used==0 && power>=r.cost {score+=120+r.cost/20}
+   if r.kind==3 || r.kind==5 {score-=Min(recent,int32(6))*70}
+  }
   if n==m.bop40Goal && !save {score+=550}
   if bop30Key(c)=="ben_ultimate_alien" && r.kind==1 && r.cost>0 && power>=r.cost && used==0 {score+=120}
   if r.kind==2 {score-=75;if save {score+=470};if maxPower>0 && power*4>=maxPower*3 && !save {score-=180}}
@@ -3839,7 +3858,7 @@ def patch_bop30(upstream,profiles):
         # Track labelled native entries as well, even when no additional route was safe.
         for item in r.get('catalog',[]):
             if item['kind'] in BOP30_KINDS and item['state'] not in abilities and (item['source']=='profile' or item['candidate']):abilities[item['state']]=item['kind']
-        entries=','.join(str(n)+':{'+json.dumps(k)+','+json.dumps('bop30_cd_'+str(n))+','+json.dumps('bop30_seen_'+str(n))+','+str(260 if key=='majin_buu' and n in (400,620) else rest[k])+'}' for n,k in sorted(abilities.items()))
+        entries=','.join(str(n)+':{'+json.dumps(k)+','+json.dumps('bop30_cd_'+str(n))+','+json.dumps('bop30_seen_'+str(n))+','+str(bopbleach_cooldown(key,n,k,260 if key=='majin_buu' and n in (400,620) else rest[k]))+'}' for n,k in sorted(abilities.items()))
         lines.append(json.dumps(key)+':{[6]float32{'+','.join(map(str,weights))+'},map[int32]bop30Ability{'+entries+'}},')
     s+='\n'+bop50_go(BOP30_GO,profiles)+'\n'+BOP31_GO+'\nvar bop30Profiles=map[string]bop30ProfileData{\n'+'\n'.join(lines)+'\n}\n'
     p.write_text(s)
@@ -4420,6 +4439,8 @@ def apply_bop28(upstream):
                 catalog[6010].setdefault('universalEvidence',{}).update(literalCost=0,threshold=0,positiveMeter=True)
 
         names=bop41_audit_catalog(key,catalog,files)
+        if key in BOP_BLEACH_CHARGE:
+            bopbleach_catalog(key,catalog,known)
         profile={kind:list(known.get(kind,[])) for kind in BOP30_KINDS}
         for n,item in catalog.items():
             if item['candidate'] and n not in profile[item['kind']] and len(profile[item['kind']])<96:profile[item['kind']].append(n)
@@ -4446,8 +4467,11 @@ def apply_bop28(upstream):
             dominant=max(counts,key=counts.get);r['personality']='Adaptive '+{'form':'form specialist','super':'power specialist','charge':'energy specialist','counter':'counter specialist','mobility':'mobility specialist','special':'technique specialist'}[dominant]
             r['weights']={k: min(26,8+counts[k]*2) for k in BOP30_KINDS}
             if key in BOP_DB_FORMS or key in BOP_BLEACH_FORMS:r['weights']['form']=32
-            if key in BOP_BLEACH_CHARGE:r['weights']['charge']=max(24,r['weights']['charge'])
+            if key in BOP_BLEACH_CHARGE:
+                r['bleachTuned']=True
+                r['weights'].update(form=40 if key in BOP_BLEACH_FORMS else 8,super=34,charge=18,special=16,counter=14)
             if key=='majin_buu':r['weights'].update(super=32,charge=28,special=12)
+        if key=='byakuya':r['bleachPressureRoutes']=[800,810,820]
         if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,451,452,480,490,620]
         if key=='katakuri':r['freeMeterRoutes']=[250,270,450,630,640,650]
         if key=='enel':r['freeMeterRoutes']=[1000,1010,1050,1060,1100,1110,1200,1210]
@@ -5842,6 +5866,75 @@ def bopbleach_hints(key,files,catalog):
     print('Bleach native hints:',key,'forms',accepted,'charge',sorted(BOP_BLEACH_CHARGE.get(key,set()) & charge & definitions & catalog.keys()),flush=True)
 
 
+# Targeted corrections from build 267's Bleach tournament telemetry.
+# Only touch known source routes; do not synthesize form variables or animations.
+BOP_BLEACH_SUPERS={'aizen':{1200,2200,3000},'byakuya':{720}}
+BOP_BLEACH_DAMAGE={'byakuya':.90,'kenpachi':.90,'renji':.90,'mayuri':.94}
+
+def bopbleach_catalog(key,catalog,known):
+    for n in BOP_BLEACH_SUPERS.get(key,set()):
+        if n in catalog:
+            a=catalog[n]
+            if a.get('candidate') and a.get('universalEvidence',{}).get('attack'):
+                a['kind']='super'
+                for kind in known:
+                    if n in known[kind]:known[kind].remove(n)
+    if key=='yamamoto' and 3000 in catalog:
+        # Sacrificio is a self-sacrifice, not a normal CPU ultimate.
+        catalog[3000]['candidate']=False
+        for kind in known:
+            if 3000 in known[kind]:known[kind].remove(3000)
+    if key=='byakuya':
+        for n in (800,810,820):
+            if n in catalog:catalog[n]['family']=800
+
+def bopbleach_cooldown(key,n,kind,default):
+    if key not in BOP_BLEACH_CHARGE:return default
+    if key=='byakuya' and n in (800,810,820):return 240
+    if key=='shinji' and n in (400,1100):return 210
+    if key=='oetsu_nimaiya' and kind=='super':return 300
+    if kind=='special':return max(default,145)
+    if kind=='counter':return max(default,130)
+    return default
+
+def bopbleach_controller(key,n,k,b,report):
+    if k!='state':return b
+    t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+    if key=='yamamoto' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='3000':
+        report['sacrificeEntry']+=1
+        return _bop25_gate(b,'AILevel = 0 || IsHelper')
+    if key in BOP_BLEACH_DAMAGE and t in ('hitdef','projectile'):
+        damage=_bop25_field(b,'damage')
+        if damage:
+            scaled=bopdb_scaled_damage(damage,BOP_BLEACH_DAMAGE[key])
+            if scaled!=damage:
+                report['damage']+=1
+                return _bop25_set(b,'damage',scaled)
+    return b
+
+def bopbleach_balance(d,files):
+    report={'sacrificeEntry':0,'damage':0}
+    for p in files:
+        _bop25_modify(p,lambda n,k,h,b:bopbleach_controller(d.name,n,k,b,report))
+    if d.name=='yamamoto' and not report['sacrificeEntry']:
+        print('WARNING Yamamoto sacrifice entry not found; inspect source revision',flush=True)
+    print('Bleach targeted balance:',d.name,json.dumps(report),flush=True)
+    return report
+
+def bopbleach_selftest():
+    r={'sacrificeEntry':0,'damage':0}
+    b='type = ChangeState\ntrigger1 = AILevel > 0\nvalue = 3000\n'
+    assert 'AILevel = 0 || IsHelper' in bopbleach_controller('yamamoto',-1,'state',b,r)
+    assert bopbleach_controller('yamamoto',3003,'state',b,r)==b
+    assert bopbleach_controller('aizen',-1,'state',b,r)==b
+    hit='type = HitDef\ndamage = 100, 20\n'
+    assert '90, 18' in bopbleach_controller('kenpachi',200,'state',hit,r)
+    assert bopbleach_controller('ichigo',200,'state',hit,r)==hit
+    assert bopbleach_cooldown('byakuya',810,'special',110)==240
+    assert bopbleach_cooldown('naruto',810,'special',110)==110
+    assert r=={'sacrificeEntry':1,'damage':1}
+    print('Bleach targeted combat regression passed',flush=True)
+
 def bopdb_forms(key,files,catalog):
     if key not in BOP_DB_FORMS:return
     helpers=set();definitions=set();writes=set()
@@ -6016,6 +6109,7 @@ def bop50_prepare(upstream):
         if ben_balance is not None:report[d.name]['benBalance']=ben_balance
         if d.name=='garou':report[d.name]['garouDamage']=bopgarou_balance(d,files)
         if d.name in BOP_DB_KEYS:report[d.name]['dragonBallBalance']=bopdb_balance(d,files)
+        if d.name in BOP_BLEACH_CHARGE:report[d.name]['bleachBalance']=bopbleach_balance(d,files)
         if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
@@ -6079,6 +6173,7 @@ def bop50_discover(files,catalog):
 
 
 def bop50_clone(key,kind,num,body,item):
+    if key=='yamamoto' and num==3000:return None # self-sacrifice stays human-only
     if key=='ben_master_control' and num==10000:return None # manual Omnitrix menu is not a CPU route
     if key=='ben_ultimate_alien' and num==301:return None # stale selector, native 300 is authoritative
     tr=' '.join(x for _,x in bop28_triggers(body));manual=bool(re.search(r'(?i)\bcommand\b',tr))
@@ -6157,6 +6252,7 @@ def bop50_match_result(key,events,result):
 
 def bop50_selftest():
     bopdb_selftest()
+    bopbleach_selftest()
     # Numeric AIR aliases must resolve the standing animation, not action 010.
     air='[Begin Action 010]\n9,9,0,0,5\n[Begin Action 000]\n0,0,0,0,8\n[Begin Action 1]\n1,0,0,0,8\n'
     assert bop50_section(air,'Begin Action 0')[2]=='0,0,0,0,8\n'
