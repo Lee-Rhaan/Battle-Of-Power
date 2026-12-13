@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "bundles": [
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-01.zip",
+      "size": 282069141,
+      "sha256": "87b4c20e314f380eb3d7d8f226c65e25704aa08b80acaed3339e2007009e070e"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-02.zip",
+      "size": 276413893,
+      "sha256": "165c8ee47758b74a702e06b647af10ed6c1a74b1148ed85f275fac649f4f8324"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-03.zip",
+      "size": 272869185,
+      "sha256": "b5f78f3837a3c2f5b163a9457052cafdb0ed190ee892d8e524a556a5b1b85334"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-04.zip",
+      "size": 39443591,
+      "sha256": "d59c26189d37a2fd1189d7e6401a53e985ac338fae809f42c24e92a3a3504292"
+    }
+  ]
+}
