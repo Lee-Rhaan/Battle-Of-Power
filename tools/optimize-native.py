@@ -5317,7 +5317,11 @@ def bop50_sprite_sizes(data):
 
 
 def bop50_section(raw,name):
-    m=re.search(r'(?im)^[ \t]*\['+re.escape(name)+r'\][^\r\n]*\r?\n',raw)
+    # AIR action IDs are integers: [Begin Action 000] is action 0, not a
+    # different animation. Match numeric aliases without changing the assets.
+    action=re.fullmatch(r'(?i)Begin Action (\d+)',name)
+    pattern=r'Begin[ \t]+Action[ \t]+0*'+str(int(action[1])) if action else re.escape(name)
+    m=re.search(r'(?im)^[ \t]*\['+pattern+r'\][^\r\n]*\r?\n',raw)
     if not m:return None
     nxt=re.search(r'(?m)^[ \t]*\[',raw[m.end():]);end=m.end()+nxt.start() if nxt else len(raw)
     return m.end(),end,raw[m.end():end]
@@ -5328,12 +5332,12 @@ def bop50_measure(d,refs):
     sizes=bop50_sprite_sizes(bop27_path(d,refs['sprite']).read_bytes())
     air=bop27_path(d,refs['anim']).read_text(encoding='latin1')
     idle=bop50_section(air,'Begin Action 0')
-    if not idle:raise ValueError('No idle AIR action 0')
+    if not idle:raise ValueError(f'{d.name}: no idle AIR action 0 in {refs["anim"]}')
     frames=[]
     for line in idle[2].splitlines():
         m=re.match(r'^\s*(\d+)\s*,\s*(\d+)\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*(-?\d+)',line)
         if m and (dim:=sizes.get((int(m[1]),int(m[2])))) and 4<=dim[1]<=8192:frames.append(dim[1])
-    if not frames:raise ValueError('Idle sprites unresolved')
+    if not frames:raise ValueError(f'{d.name}: idle sprites unresolved in {refs["anim"]}')
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
     if not sec:raise ValueError('No CNS Size section')
     def scale(k):
@@ -6091,6 +6095,12 @@ def bop50_match_result(key,events,result):
 
 def bop50_selftest():
     bopdb_selftest()
+    # Numeric AIR aliases must resolve the standing animation, not action 010.
+    air='[Begin Action 010]\n9,9,0,0,5\n[Begin Action 000]\n0,0,0,0,8\n[Begin Action 1]\n1,0,0,0,8\n'
+    assert bop50_section(air,'Begin Action 0')[2]=='0,0,0,0,8\n'
+    assert bop50_section(air,'Begin Action 10')[2]=='9,9,0,0,5\n'
+    assert bop50_section(air,'Begin Action 2') is None
+    assert bop50_section('[Size]\nxscale=1\n','size')[2]=='xscale=1\n'
     # Deterministic safety tests are part of every native cache miss.
     b='type = ChangeState\ntrigger1 = AILevel > 0 && Ctrl\nvalue = ifelse(Pos Y < 0,1280,1200)\n'
     a=bop50_split(b,{1200,1280});assert a and 'value = 1280' in a[0] and '!(Pos Y < 0)' in a[1]
