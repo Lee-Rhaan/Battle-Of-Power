@@ -5879,11 +5879,6 @@ def bopbleach_catalog(key,catalog,known):
                 a['kind']='super'
                 for kind in known:
                     if n in known[kind]:known[kind].remove(n)
-    if key=='yamamoto' and 3000 in catalog:
-        # Sacrificio is a self-sacrifice, not a normal CPU ultimate.
-        catalog[3000]['candidate']=False
-        for kind in known:
-            if 3000 in known[kind]:known[kind].remove(3000)
     if key=='byakuya':
         for n in (800,810,820):
             if n in catalog:catalog[n]['family']=800
@@ -5893,6 +5888,7 @@ def bopbleach_cooldown(key,n,kind,default):
     if key=='byakuya' and n in (800,810,820):return 240
     if key=='shinji' and n in (400,1100):return 210
     if key=='oetsu_nimaiya' and kind=='super':return 300
+    if key=='yamamoto' and n==3000:return 480
     if kind=='special':return max(default,145)
     if kind=='counter':return max(default,130)
     return default
@@ -5900,9 +5896,29 @@ def bopbleach_cooldown(key,n,kind,default):
 def bopbleach_controller(key,n,k,b,report):
     if k!='state':return b
     t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
-    if key=='yamamoto' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='3000':
-        report['sacrificeEntry']+=1
-        return _bop25_gate(b,'AILevel = 0 || IsHelper')
+    if key=='yamamoto' and n in (3000,3001,3002,3003):
+        # Flight recorder places the near-total HP loss in Sacrificio's 3003->3002
+        # sequence. Rewrite only an identifiable near-total SELF cost, not hits,
+        # target damage, helper life, or the native entry / power prerequisites.
+        expr=re.sub(r'[\s()]','',v).lower()
+        full_set=t=='lifeset' and expr in ('0','1')
+        full_add=t=='lifeadd' and (expr in ('-life','1-life','-life+1','-lifemax','-lifemax+1','1-lifemax') or bool(re.fullmatch(r'-[0-9]+',expr) and int(expr)<=-1000))
+        if full_set or full_add:
+            cost='ceil(Life * 0.20)'
+            # LifeSet is absolute and bypasses defence multipliers. Keep at least
+            # 1 HP without healing, and charge only once on this state's entry.
+            remaining='ifelse(Life > 0, max(1, Life - '+cost+'), 0)'
+            if full_add:
+                # Preserve the controller type and authored helper behavior.
+                value='ifelse(IsHelper, ('+v+'), -min(max(0, Life - 1), '+cost+'))'
+                b=_bop25_set(b,'kill','0')
+                b=_bop25_set(b,'absolute','1')
+            else:
+                value='ifelse(IsHelper, ('+v+'), '+remaining+')'
+            b=_bop25_set(b,'persistent','0')
+            report['sacrificeCost']+=1
+            report.setdefault('sacrificeStates',[]).append(n)
+            return _bop25_set(b,'value',value)
     if key in BOP_BLEACH_DAMAGE and t in ('hitdef','projectile'):
         damage=_bop25_field(b,'damage')
         if damage:
@@ -5913,26 +5929,35 @@ def bopbleach_controller(key,n,k,b,report):
     return b
 
 def bopbleach_balance(d,files):
-    report={'sacrificeEntry':0,'damage':0}
+    report={'sacrificeCost':0,'damage':0}
     for p in files:
         _bop25_modify(p,lambda n,k,h,b:bopbleach_controller(d.name,n,k,b,report))
-    if d.name=='yamamoto' and not report['sacrificeEntry']:
-        print('WARNING Yamamoto sacrifice entry not found; inspect source revision',flush=True)
+    if d.name=='yamamoto' and report['sacrificeCost']!=1:
+        raise ValueError('Yamamoto: expected exactly one near-total Sacrificio self-life controller in states 3000-3003; inspect source before deployment: '+json.dumps(report))
     print('Bleach targeted balance:',d.name,json.dumps(report),flush=True)
     return report
 
 def bopbleach_selftest():
-    r={'sacrificeEntry':0,'damage':0}
+    r={'sacrificeCost':0,'damage':0}
     b='type = ChangeState\ntrigger1 = AILevel > 0\nvalue = 3000\n'
-    assert 'AILevel = 0 || IsHelper' in bopbleach_controller('yamamoto',-1,'state',b,r)
+    assert bopbleach_controller('yamamoto',-1,'state',b,r)==b
     assert bopbleach_controller('yamamoto',3003,'state',b,r)==b
     assert bopbleach_controller('aizen',-1,'state',b,r)==b
+    life='type = LifeSet\ntrigger1 = AnimTime = 0\nvalue = 1\n'
+    patched=bopbleach_controller('yamamoto',3003,'state',life,r)
+    assert 'Life * 0.20' in patched and 'persistent = 0' in patched and 'max(1, Life -' in patched and 'IsHelper' in patched
+    assert bopbleach_controller('yamamoto',200,'state',life,r)==life
+    assert bopbleach_controller('aizen',3003,'state',life,r)==life
+    extra={'sacrificeCost':0,'damage':0}
+    add=bopbleach_controller('yamamoto',3002,'state','type = LifeAdd\ntrigger1 = Time = 0\nvalue = -Life+1\n',extra)
+    assert 'Life * 0.20' in add and 'kill = 0' in add and 'absolute = 1' in add
+    assert bopbleach_cooldown('yamamoto',3000,'super',240)==480
     hit='type = HitDef\ndamage = 100, 20\n'
     assert '90, 18' in bopbleach_controller('kenpachi',200,'state',hit,r)
     assert bopbleach_controller('ichigo',200,'state',hit,r)==hit
     assert bopbleach_cooldown('byakuya',810,'special',110)==240
     assert bopbleach_cooldown('naruto',810,'special',110)==110
-    assert r=={'sacrificeEntry':1,'damage':1}
+    assert r=={'sacrificeCost':1,'sacrificeStates':[3003],'damage':1}
     print('Bleach targeted combat regression passed',flush=True)
 
 def bopdb_forms(key,files,catalog):
@@ -6173,7 +6198,6 @@ def bop50_discover(files,catalog):
 
 
 def bop50_clone(key,kind,num,body,item):
-    if key=='yamamoto' and num==3000:return None # self-sacrifice stays human-only
     if key=='ben_master_control' and num==10000:return None # manual Omnitrix menu is not a CPU route
     if key=='ben_ultimate_alien' and num==301:return None # stale selector, native 300 is authoritative
     tr=' '.join(x for _,x in bop28_triggers(body));manual=bool(re.search(r'(?i)\bcommand\b',tr))
