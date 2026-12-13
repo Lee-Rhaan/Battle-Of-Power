@@ -640,7 +640,7 @@ function homeAdvanced(){
  add('Team mode',training?teamOptions.slice(0,1):teamOptions,r.team,v=>{r.team=v;partners.hidden=v==='single';});
  add('Arena',[[0,'Automatic arena'],...homeStages.map(s=>[s.id,s.label])],r.stage,v=>r.stage=Number(v));
  if(!training){add('Round timer',[[0,'Game default'],[60,'60 seconds'],[99,'99 seconds'],[120,'120 seconds'],[240,'240 seconds']],r.timer,v=>r.timer=Number(v));add('Rounds to win',[[0,'Game default'],[1,'1 win'],[2,'2 wins'],[3,'3 wins']],r.wins,v=>r.wins=Number(v));}
- for(const [i,id] of [homeA,homeB].entries()){const f=findHomeFighter(id);add(`Player ${i+1} palette`,[[0,'Automatic'],...(f?.pals||[]).map(p=>[p,'Palette '+p])],r.pal[i],v=>r.pal[i]=Number(v));}
+ r.pal=[0,0]; // Canonical costume; distinct palettes are assigned only to duplicate fighters.
  for(let i=0;i<2;i++){const sel=add(`Player ${i+1} teammate`,[['','Choose teammate'],...homeRoster.map(f=>[f.id,f.label])],r.partners[i]??'',v=>r.partners[i]=v===''?null:Number(v),partners);sel.setAttribute('aria-label',`Player ${i+1} teammate`);}
  partners.hidden=r.team==='single';content.append(fields,partners,node('p','Legendary AI is automatic. Turns mode uses team size to determine rounds. Training keeps its normal unlimited timer.','cup-muted'));
  const foot=node('div',undefined,'arena-footer');foot.append(button('Cancel',quickPicker),button('Apply options',()=>{homeRules=r;quickPicker();},'primary'));content.append(foot);

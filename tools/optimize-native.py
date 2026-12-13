@@ -1979,7 +1979,7 @@ func TestRanges(t *testing.T){
 
 
 
-CUP_LUA = "-- Battle of Power Cup: the engine, not the bracket UI, determines match winners.\nlocal function bopCupRound(players)\n    local cap = 1\n    while cap < #players do cap = cap * 2 end\n    local byes = cap - #players\n    local advance, pairs = {}, {}\n    for i = 1, byes do advance[#advance+1] = players[i] end\n    for i = byes+1, #players, 2 do pairs[#pairs+1] = {players[i], players[i+1]} end\n    return advance, pairs\nend\nlocal function bopCupRun(homeRules)\n    local roster, valid, names = {}, {}, {}\n    for _, ref in ipairs(main.t_randomChars) do\n        local c = start.f_getCharData(ref)\n        if c and c.playable and not valid[ref] and (c.char or ''):lower() ~= 'randomselect' then\n            local name = tostring(c.name or c.char or ref):gsub('[\\r\\n\\t]', ' '):gsub('%s+$','')\n            local path=tostring(c.char or ''):lower():gsub('\\\\','/')\n            if path:match('zoro_d[/%.]') then name='Zoro (Daniel)' elseif path:match('zoro[/%.]') then name='Zoro (Dressrosa)' end\n            for _,v in pairs(names) do if v==name then name=name..' ['..ref..']'; break end end\n            valid[ref], names[ref] = true, name\n            roster[#roster+1] = tostring(ref)..'\\t'..name\n        end\n    end\n    local function ui(action, payload) return bopCupUI(action, payload or '') end\n    local function restore()\n        esc(false)\n        main.f_default()\n        bgReset(motif[main.background].BGDef)\n        playBgm({source='motif.title', interrupt=true})\n        fadeInInit(motif[main.group].fadein.FadeData)\n    end\n    local function waitCommand()\n        while true do\n            local cmd = ui('poll')\n            if cmd ~= '' then return cmd end\n            if shutdown() then esc(false); return 'cancel' end\n            if esc() then esc(false) end\n            refresh()\n        end\n    end\n    local function waitBetween(frames)\n        local elapsed = 0\n        while elapsed < frames do\n            local cmd = ui('poll')\n            if shutdown() or cmd=='cancel' then esc(false); return false end\n            if esc() then esc(false) end\n            if cmd ~= 'hold' then elapsed = elapsed + 1 end\n            refresh()\n        end\n        return true\n    end\n    -- A match that did not produce a winner is not a tournament result.\n    -- Only an explicit browser action may abandon the current bracket.\n    local function recoverMatch(action, reason)\n        esc(false)\n        if ui(action, reason)=='cancel' then return false end\n        while not shutdown() do\n            local cmd=ui('poll')\n            if cmd=='retry' then esc(false); return true end\n            if cmd=='cancel' then esc(false); return false end\n            if esc() then esc(false) end\n            refresh()\n        end\n        return false\n    end\n    local function finish(action, payload)\n        esc(false)\n        if ui(action, payload)~='cancel' then waitCommand() end\n        ui('close')\n        restore()\n    end\n    if #roster < 2 then finish('abort', 'At least two playable fighters are required.'); return end\n    if ui('setup', table.concat(roster,'\\n'))=='cancel' then restore(); return end\n    local cmd = waitCommand()\n    if cmd == 'cancel' then ui('close'); restore(); return end\n    local wins, seconds, level, seed, ids = cmd:match('^start|(%d+)|(%d+)|(%d+)|(%a+)|([%d,]+)$')\n    wins,seconds,level = tonumber(wins),tonumber(seconds),tonumber(level)\n    local players, seen = {}, {}\n    if ids then for n in ids:gmatch('%d+') do\n        local ref=tonumber(n)\n        if not valid[ref] or seen[ref] then finish('abort','Invalid participant selection.'); return end\n        seen[ref]=true; players[#players+1]=ref\n    end end\n    if #players < 2 or #players > #roster or (wins~=1 and wins~=2 and wins~=3) or not seconds or seconds<30 or seconds>240 or not level or level<1 or level>8 then\n        finish('abort','Invalid tournament settings.'); return\n    end\n    if seed=='random' then main.f_tableShuffle(players) end\n    ui('begin',table.concat(players,','))\n    local total, completed, round = #players-1, 0, 0\n    while #players>1 do\n        round=round+1\n        local advance, matches=bopCupRound(players)\n        local description={}\n        for _,ref in ipairs(advance) do description[#description+1]='B,'..ref end\n        for _,pair in ipairs(matches) do description[#description+1]='M,'..pair[1]..','..pair[2] end\n        ui('round',round..'|'..table.concat(description,';'))\n        for _,pair in ipairs(matches) do\n            local left,right=pair[1],pair[2]\n            local winner=nil\n            local attempt=0\n            while winner==nil do\n                attempt=attempt+1\n                ui('match',table.concat({round,completed+1,total,left,right,attempt},','))\n                -- Brief matchup card; no additional roster preload or fake outcome.\n                if not waitBetween(120) then finish('abort','Tournament cancelled.'); return end\n                main.f_default()\n                clearSelected()\n                resetGameParams()\n                setGameMode('watch')\n                setHomeTeam(1)\n                setMatchNo(1)\n                main.cpuSide={true,true}\n                main.pauseMenu=false\n                main.motif.continuescreen=false\n                main.motif.victoryscreen=false\n                main.motif.winscreen=false\n                local palState={}\n                for side,ref in ipairs(pair) do\n                    local p=start.p[side]\n                    p.teamMode=0; p.numChars=1; p.turnsOffset=0\n                    p.t_selected={}; p.t_selTemp={}\n                    setTeamMode(side,0,1)\n                    setCom(side,8)\n                    local data=start.f_getCharData(ref)\n                    local pal=(data.pal and #data.pal>0) and main.f_getUniquePalette(ref,palState) or 1\n                    selectChar(side,ref,pal)\n                    p.t_selected[1]={ref=ref,pal=pal,pn=start.f_getPlayerNo(side,1)}\n                end\n                start.f_setRounds(seconds,{wins,wins})\n                start.f_setStage()\n                esc(false)\n                ui('fight')\n                loadStart(start.f_buildLoadStartParams({continue=false,vsscreen=false,victoryscreen=false,winscreen=false}))\n                local nativeWinner=game()\n                refresh()\n                if shutdown() then ui('close'); return end\n                local interrupted=(nativeWinner==-1 or esc())\n                local side=nativeWinner\n                esc(false)\n                if not interrupted and (side==1 or side==2) then winner=pair[side]; break end\n                if interrupted or side==-1 or attempt>=3 then\n                    local reason=(interrupted or side==-1) and 'Match interrupted. Your bracket is preserved.' or 'Three draws. Your bracket is preserved.'\n                    if not recoverMatch('recover',reason) then finish('abort','Tournament ended by user.'); return end\n                    attempt=0\n                else\n                    ui('draw', 'Draw — replaying the same matchup.')\n                    if not waitBetween(90) then finish('abort','Tournament cancelled.'); return end\n                end\n            end\n            completed=completed+1\n            advance[#advance+1]=winner\n            ui('result',table.concat({round,left,right,winner,completed,total},','))\n            if not waitBetween(132) then finish('abort','Tournament cancelled.'); return end\n        end\n        players=advance\n    end\n    finish('champion',tostring(players[1]))\nend\n-- Use the upstream's existing recognised menu key, but replace its debug action.\nmain.t_itemname.randomtest = function() return bopCupRun end\nmain.bopWatchSingle = function(rules) return bopCupRun(rules) end\n"
+CUP_LUA = "-- Battle of Power Cup: the engine, not the bracket UI, determines match winners.\nlocal function bopCupRound(players)\n    local cap = 1\n    while cap < #players do cap = cap * 2 end\n    local byes = cap - #players\n    local advance, pairs = {}, {}\n    for i = 1, byes do advance[#advance+1] = players[i] end\n    for i = byes+1, #players, 2 do pairs[#pairs+1] = {players[i], players[i+1]} end\n    return advance, pairs\nend\nlocal function bopCupRun(homeRules)\n    local roster, valid, names = {}, {}, {}\n    for _, ref in ipairs(main.t_randomChars) do\n        local c = start.f_getCharData(ref)\n        if c and c.playable and not valid[ref] and (c.char or ''):lower() ~= 'randomselect' then\n            local name = tostring(c.name or c.char or ref):gsub('[\\r\\n\\t]', ' '):gsub('%s+$','')\n            local path=tostring(c.char or ''):lower():gsub('\\\\','/')\n            if path:match('zoro_d[/%.]') then name='Zoro (Daniel)' elseif path:match('zoro[/%.]') then name='Zoro (Dressrosa)' end\n            for _,v in pairs(names) do if v==name then name=name..' ['..ref..']'; break end end\n            valid[ref], names[ref] = true, name\n            roster[#roster+1] = tostring(ref)..'\\t'..name\n        end\n    end\n    local function ui(action, payload) return bopCupUI(action, payload or '') end\n    local function restore()\n        esc(false)\n        main.f_default()\n        bgReset(motif[main.background].BGDef)\n        playBgm({source='motif.title', interrupt=true})\n        fadeInInit(motif[main.group].fadein.FadeData)\n    end\n    local function waitCommand()\n        while true do\n            local cmd = ui('poll')\n            if cmd ~= '' then return cmd end\n            if shutdown() then esc(false); return 'cancel' end\n            if esc() then esc(false) end\n            refresh()\n        end\n    end\n    local function waitBetween(frames)\n        local elapsed = 0\n        while elapsed < frames do\n            local cmd = ui('poll')\n            if shutdown() or cmd=='cancel' then esc(false); return false end\n            if esc() then esc(false) end\n            if cmd ~= 'hold' then elapsed = elapsed + 1 end\n            refresh()\n        end\n        return true\n    end\n    -- A match that did not produce a winner is not a tournament result.\n    -- Only an explicit browser action may abandon the current bracket.\n    local function recoverMatch(action, reason)\n        esc(false)\n        if ui(action, reason)=='cancel' then return false end\n        while not shutdown() do\n            local cmd=ui('poll')\n            if cmd=='retry' then esc(false); return true end\n            if cmd=='cancel' then esc(false); return false end\n            if esc() then esc(false) end\n            refresh()\n        end\n        return false\n    end\n    local function finish(action, payload)\n        esc(false)\n        if ui(action, payload)~='cancel' then waitCommand() end\n        ui('close')\n        restore()\n    end\n    if #roster < 2 then finish('abort', 'At least two playable fighters are required.'); return end\n    if ui('setup', table.concat(roster,'\\n'))=='cancel' then restore(); return end\n    local cmd = waitCommand()\n    if cmd == 'cancel' then ui('close'); restore(); return end\n    local wins, seconds, level, seed, ids = cmd:match('^start|(%d+)|(%d+)|(%d+)|(%a+)|([%d,]+)$')\n    wins,seconds,level = tonumber(wins),tonumber(seconds),tonumber(level)\n    local players, seen = {}, {}\n    if ids then for n in ids:gmatch('%d+') do\n        local ref=tonumber(n)\n        if not valid[ref] or seen[ref] then finish('abort','Invalid participant selection.'); return end\n        seen[ref]=true; players[#players+1]=ref\n    end end\n    if #players < 2 or #players > #roster or (wins~=1 and wins~=2 and wins~=3) or not seconds or seconds<30 or seconds>240 or not level or level<1 or level>8 then\n        finish('abort','Invalid tournament settings.'); return\n    end\n    if seed=='random' then main.f_tableShuffle(players) end\n    ui('begin',table.concat(players,','))\n    local total, completed, round = #players-1, 0, 0\n    while #players>1 do\n        round=round+1\n        local advance, matches=bopCupRound(players)\n        local description={}\n        for _,ref in ipairs(advance) do description[#description+1]='B,'..ref end\n        for _,pair in ipairs(matches) do description[#description+1]='M,'..pair[1]..','..pair[2] end\n        ui('round',round..'|'..table.concat(description,';'))\n        for _,pair in ipairs(matches) do\n            local left,right=pair[1],pair[2]\n            local winner=nil\n            local attempt=0\n            while winner==nil do\n                attempt=attempt+1\n                ui('match',table.concat({round,completed+1,total,left,right,attempt},','))\n                -- Brief matchup card; no additional roster preload or fake outcome.\n                if not waitBetween(120) then finish('abort','Tournament cancelled.'); return end\n                main.f_default()\n                clearSelected()\n                resetGameParams()\n                setGameMode('watch')\n                setHomeTeam(1)\n                setMatchNo(1)\n                main.cpuSide={true,true}\n                main.pauseMenu=false\n                main.motif.continuescreen=false\n                main.motif.victoryscreen=false\n                main.motif.winscreen=false\n                local palState={}\n                for side,ref in ipairs(pair) do\n                    local p=start.p[side]\n                    p.teamMode=0; p.numChars=1; p.turnsOffset=0\n                    p.t_selected={}; p.t_selTemp={}\n                    setTeamMode(side,0,1)\n                    setCom(side,8)\n                    local data=start.f_getCharData(ref)\n                    local used=palState[ref] or {}; palState[ref]=used; local pal=start.f_bopPalette(ref,used); used[pal]=true\n                    selectChar(side,ref,pal)\n                    p.t_selected[1]={ref=ref,pal=pal,pn=start.f_getPlayerNo(side,1)}\n                end\n                start.f_setRounds(seconds,{wins,wins})\n                start.f_setStage()\n                esc(false)\n                ui('fight')\n                loadStart(start.f_buildLoadStartParams({continue=false,vsscreen=false,victoryscreen=false,winscreen=false}))\n                local nativeWinner=game()\n                refresh()\n                if shutdown() then ui('close'); return end\n                local interrupted=(nativeWinner==-1 or esc())\n                local side=nativeWinner\n                esc(false)\n                if not interrupted and (side==1 or side==2) then winner=pair[side]; break end\n                if interrupted or side==-1 or attempt>=3 then\n                    local reason=(interrupted or side==-1) and 'Match interrupted. Your bracket is preserved.' or 'Three draws. Your bracket is preserved.'\n                    if not recoverMatch('recover',reason) then finish('abort','Tournament ended by user.'); return end\n                    attempt=0\n                else\n                    ui('draw', 'Draw — replaying the same matchup.')\n                    if not waitBetween(90) then finish('abort','Tournament cancelled.'); return end\n                end\n            end\n            completed=completed+1\n            advance[#advance+1]=winner\n            ui('result',table.concat({round,left,right,winner,completed,total},','))\n            if not waitBetween(132) then finish('abort','Tournament cancelled.'); return end\n        end\n        players=advance\n    end\n    finish('champion',tostring(players[1]))\nend\n-- Use the upstream's existing recognised menu key, but replace its debug action.\nmain.t_itemname.randomtest = function() return bopCupRun end\nmain.bopWatchSingle = function(rules) return bopCupRun(rules) end\n"
 
 def apply_cup_balance(upstream):
     # Apply to installed copies only. No sprite, command or state logic changes.
@@ -4471,6 +4471,7 @@ def apply_bop28(upstream):
                 r['bleachTuned']=True
                 r['weights'].update(form=40 if key in BOP_BLEACH_FORMS else 8,super=34,charge=18,special=16,counter=14)
             if key=='majin_buu':r['weights'].update(super=32,charge=28,special=12)
+            if key in BOP_STREET_KEYS:r['weights'].update(charge=34,super=27,special=14)
         if key=='byakuya':r['bleachPressureRoutes']=[800,810,820]
         if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,451,452,480,490,620]
         if key=='katakuri':r['freeMeterRoutes']=[250,270,450,630,640,650]
@@ -4602,7 +4603,7 @@ def patch_bop28_max_cpu(script):
 
 
 BOP29_GO='package main\n\n// Battle of Power: bounded, presentation-only director and short-term CPU memory.\n// No hit points, energy, priority or collision outcomes are changed here.\ntype bop29Memory struct {\n id int32\n state int32\n life int32\n pressure, ranged, aerial, guarded, charging float32\n maxCombo int32\n}\nvar bop29Memo [MaxPlayerNo]bop29Memory\nvar bop29LastTick int32 = -1\nvar bop29LastRound int32 = -1\nvar bop29WideUntil int32\nvar bop29LastClash int32 = -1000\nvar bop29LastKO bool\nvar bop32DualActive bool\nvar bop29WideMix float32\n\nfunc bop29Reset() {\n bop29Memo = [MaxPlayerNo]bop29Memory{}\n bop29LastTick = -1; bop29LastRound = -1; bop29WideUntil = 0\n bop29LastClash = -1000; bop29LastKO = false; bop32DualActive=false; bop29WideMix = 0\n}\nfunc bop29Kind(c *Char) string {\n if c == nil || c.ss.sb.playerNo != c.playerNo { return "" }\n return bop29Profile(c.gi().def, c.ss.no)\n}\nfunc bop29Decay(old float32, yes bool) float32 {\n v:=old*.88; if yes {v+=.12}; return v\n}\nfunc bop29Tick(s *System) {\n if s.matchTime < bop29LastTick {bop29Reset()}\n if s.round != bop29LastRound {bop29Memo=[MaxPlayerNo]bop29Memory{}; bop29LastRound=s.round; bop29LastKO=false; bop32DualActive=false; bop29WideUntil=0}\n if s.matchTime==bop29LastTick {return}; bop29LastTick=s.matchTime\n if s.roundState()!=2 {\n  if s.getSlowtime()>0 && !bop29LastKO {bop29LastKO=true;bop29WideUntil=s.matchTime+70;bop29Event("ko", "", 0,0)}\n  return\n }\n for pn, group := range s.chars {\n  if len(group)==0 || group[0]==nil {continue}; c:=group[0]\n  if c.teamside<0 || !c.activelyFighting() || !c.alive() {continue}\n  m:=&bop29Memo[pn]; if m.id!=c.id { *m=bop29Memory{id:c.id,state:-999,life:c.life} }\n  if c.ss.no!=m.state {\n   kind:=bop29Kind(c)\n   if kind!="" {bop29Event(kind,c.gi().displayname,c.teamside+1,0); if kind=="form" || kind=="super" {bop29WideUntil=s.matchTime+90}}\n   m.state=c.ss.no\n  }\n  if n:=c.comboCount();n>m.maxCombo {m.maxCombo=n}\n  if s.matchTime%6==0 && c.getAILevel()>0 {\n   e:=c.p2(); if e!=nil && e.alive() {\n    dx:=Abs(c.pos[0]*c.localscl-e.pos[0]*e.localscl)\n    m.pressure=bop29Decay(m.pressure,e.ss.moveType==MT_A && dx<110)\n    m.ranged=bop29Decay(m.ranged,e.ss.moveType==MT_A && dx>=110)\n    m.aerial=bop29Decay(m.aerial,e.ss.stateType==ST_A)\n    m.guarded=bop29Decay(m.guarded,e.inGuardState())\n    m.charging=bop29Decay(m.charging,bop29Kind(e)=="charge")\n    if c.mapArray==nil {c.mapArray=make(map[string]float32)}\n    c.mapArray["bop29_pressure"]=m.pressure; c.mapArray["bop29_ranged"]=m.ranged\n    c.mapArray["bop29_aerial"]=m.aerial; c.mapArray["bop29_guard"]=m.guarded\n    c.mapArray["bop29_charge"]=m.charging\n   }\n  }\n  if s.matchTime%60==0 {bop29Event("combo", "",c.teamside+1,m.maxCombo)}\n  m.life=c.life\n }\n // Distinguish simultaneous observed ultimate states from actual projectile contact.\n sides:=[2]bool{}\n for _,group:=range s.chars {if len(group)>0 && group[0]!=nil {c:=group[0];if c.teamside>=0 && c.teamside<2 && c.alive() && c.activelyFighting() && bop29Kind(c)=="super" {sides[c.teamside]=true}}}\n dual:=sides[0] && sides[1]\n if dual && !bop32DualActive {bop29Event("dualSuper","",0,0);bop29WideUntil=Max(bop29WideUntil,s.matchTime+75)}\n bop32DualActive=dual\n // Extend the wide shot during long native supers, without adding pauses.\n if s.supertime>0 {bop29WideUntil=Max(bop29WideUntil,s.matchTime+18)}\n}\nfunc bop29Clash() {\n if sys.roundState()!=2 || sys.matchTime-bop29LastClash<25 {return}\n bop29LastClash=sys.matchTime; bop29WideUntil=Max(bop29WideUntil,sys.matchTime+60)\n bop29Event("clash","",0,0)\n}\n// Render-only framing. Never alter simulation camera, collisions or move timing.\nvar bop296Frames int32\nvar bop31PrevSpan float32\nvar bop31PrevCenter float32\nvar bop31CameraValid bool\nfunc bop29Camera(s *System,x,y,scl,dx,dy,dscl float32)(float32,float32,float32) {\n if s.stage==nil || scl<=0 {return dx,dy,dscl}\n state:=s.roundState()\n // Record real rendered battle frames independently of match time (which can pause).\n bop296Frames++\n if bop296Frames%45==0 {bop29Event("heartbeat","",int(state),s.matchTime)}\n intro:=state==0 || state==1\n if s.postMatchFlg {intro=false}\n active:=intro || state==2 || s.getSlowtime()>0\n if !active {bop29WideMix=0;bop31CameraValid=false;return dx,dy,dscl}\n // Determine root positions and estimate oversized on-screen sprite dimensions.\n // Read only current metadata, never decode or upload textures in the director.\n var lo,hi,largest,airHeight float32\n supers:=0\n count:=0\n for _,group:=range s.chars {\n  if len(group)==0 || group[0]==nil {continue}\n  root:=group[0]\n  if root.teamside<0 || !root.activelyFighting() {continue}\n  px:=root.pos[0]*root.localscl\n  if count==0 {lo=px;hi=px} else {lo=Min(lo,px);hi=Max(hi,px)}\n  count++\n  airHeight=Max(airHeight,Abs(root.pos[1]*root.localscl))\n  if bop29Kind(root)=="super" {supers++}\n  for i,c:=range group {\n   if i>=48 {break}\n   if c==nil || c.anim==nil || c.anim.spr==nil {continue}\n   sp:=c.anim.spr\n   w:=float32(sp.Size[0])*Abs(c.size.xscale*c.localscl)\n   h:=float32(sp.Size[1])*Abs(c.size.yscale*c.localscl)\n   // Normalised occupancy; helper sprites count too (dragon/susanoo, etc.).\n   largest=Max(largest,Max(w/float32(s.gameWidth),h/float32(s.gameHeight)))\n  }\n }\n span:=hi-lo;center:=(lo+hi)*.5\n predicted:=span\n if bop31CameraValid && !intro {predicted+=Min(float32(s.gameWidth)*.40,Max(float32(0),(span-bop31PrevSpan)*8));predicted+=Min(float32(s.gameWidth)*.12,Abs(center-bop31PrevCenter)*3)}\n bop31PrevSpan=span;bop31PrevCenter=center;bop31CameraValid=count>=2\n aerial:=airHeight>float32(s.gameHeight)*.34\n oversized:=largest>.58\n if oversized {bop29WideUntil=Max(bop29WideUntil,s.matchTime+36)}\n wide:=intro || oversized || aerial || supers>=2 || predicted>float32(s.gameWidth)*.67 || s.supertime>0 || s.matchTime<=bop29WideUntil\n if !s.cam.ZoomEnable {\n  // Even a fixed-camera stage should not show only one intro participant.\n  if intro {return x,y,scl};return dx,dy,dscl\n }\n goal:=float32(0);if wide {goal=1}\n speed:=float32(.30);if !wide {speed=.035}\n if intro {bop29WideMix=1} else {bop29WideMix+=(goal-bop29WideMix)*speed}\n if bop29WideMix<.005 {return dx,dy,dscl}\n target:=Min(scl,float32(.70))\n if intro {target=Min(scl,float32(.84))}\n if oversized {target=Min(target,Max(float32(.30),float32(.68)/largest))}\n if aerial {target=Min(target,float32(s.gameHeight)/(airHeight+float32(s.gameHeight)*.8))}\n if supers>=2 {target=Min(target,float32(.56))}\n if count>=2 && predicted>0 {target=Min(target,float32(s.gameWidth)/(predicted+float32(s.gameWidth)*.42))}\n target=Max(s.cam.MinScale,target)\n // Never zoom in on an already wider shot. Suppress one-sided scripted intro zooms.\n if !intro {target=Min(target,dscl)}\n scale:=Max(s.cam.MinScale,dscl+(target-dscl)*bop29WideMix)\n cx:=x;if count>=2 {cx=(lo+hi)*.5}\n cy:=y\n return s.cam.XBound(scale,dx+(cx-dx)*bop29WideMix),dy+(cy-dy)*bop29WideMix,scale\n}\n'
-BOP29_LUA = "    -- Native multi-fighter competition runner. Only engine results advance competitors.\n    local function battle(left,right,wins,seconds,homeRules)\n        main.f_default()\n        clearSelected(); resetGameParams()\n        local mode=homeRules and homeRules.mode or 'watch'\n        local training=mode=='training'\n        local watching=mode=='watch'\n        -- The original handler sets mode-specific Lua flags. Its returned selection\n        -- callback must not run: the fighters have already been chosen in the browser.\n        if homeRules and not watching and type(homeRules.initialize)=='function' then\n            local ok,err=pcall(homeRules.initialize)\n            if not ok then\n                print('BOP navigation: optional native menu initialization failed: '..tostring(err))\n                main.f_default(); clearSelected(); resetGameParams()\n            end\n        end\n        setGameMode(mode); setHomeTeam(1); setMatchNo(1)\n        main.cpuSide={watching,not training}; main.pauseMenu=not watching\n        main.motif.continuescreen=false; main.motif.victoryscreen=false; main.motif.winscreen=false\n        local palState={}\n        for side,team in ipairs({left,right}) do\n            local p=start.p[side]; local mode=#team>1 and 1 or 0\n            p.teamMode=mode; p.numChars=#team; p.turnsOffset=0; p.t_selected={}; p.t_selTemp={}\n            setTeamMode(side,mode,#team)\n            for member,ref in ipairs(team) do\n                local pn=start.f_getPlayerNo(side,member)\n                setCom(pn,main.cpuSide[side] and 8 or 0)\n                local data=start.f_getCharData(ref)\n                local pal=homeRules and homeRules.pals[side] or 0\n                if pal==0 then pal=(data.pal and #data.pal>0) and main.f_getUniquePalette(ref,palState) or 1 end\n                selectChar(side,ref,pal)\n                p.t_selected[member]={ref=ref,pal=pal,pn=pn}\n            end\n        end\n        start.f_setRounds(seconds,{wins,wins})\n        if homeRules and homeRules.stage>0 then start.f_setStage(homeRules.stage,true) else start.f_setStage() end\n        if training then setRoundTime(-1); setMatchWins(1,0); setMatchWins(2,0) end\n        esc(false); if not homeRules then ui('fight') end\n        loadStart(start.f_buildLoadStartParams({continue=false,vsscreen=false,victoryscreen=false,winscreen=false}))\n        local nativeWinner=game(); refresh()\n        local interrupted=(nativeWinner==-1 or esc()); esc(false)\n        if shutdown() then return -2 end\n        if interrupted then return -1 end\n        return nativeWinner\n    end\n    local function runExtra(mode,players,wins,seconds,repeats)\n        local completed=0\n        local function contest(left,right,total)\n            local attempt=0\n            while true do\n                attempt=attempt+1\n                ui('extraMatch',table.concat({table.concat(left,','),table.concat(right,','),completed+1,total,attempt},'|'))\n                if not waitBetween(100) then return -1 end\n                local side=battle(left,right,wins,seconds)\n                if side==1 or side==2 then\n                    completed=completed+1\n                    ui('extraResult',table.concat({table.concat(left,','),table.concat(right,','),side,completed,total},'|'))\n                    if not waitBetween(100) then return -1 end\n                    return side\n                end\n                if side==-2 then return -1 end\n                if side==-1 or attempt>=3 then\n                    local reason=side==-1 and 'Match interrupted. Completed fixtures are preserved.' or 'Three draws. Completed fixtures are preserved.'\n                    if not recoverMatch('extraRecover',reason) then return -1 end\n                    attempt=0\n                else\n                    ui('extraDraw','Draw — replaying the same matchup.'); if not waitBetween(60) then return -1 end\n                end\n            end\n        end\n        if mode=='power' then\n            ui('extraBegin','power|0')\n            while #players>1 do\n                local left,right={},{}\n                if #players>=4 then\n                    left={table.remove(players,1),table.remove(players,1)}\n                    right={table.remove(players,1),table.remove(players,1)}\n                else left={table.remove(players,1)};right={table.remove(players,1)} end\n                local side=contest(left,right,0)\n                if side~=1 and side~=2 then finish('extraAbort','Arena ended without a decisive result.'); return end\n                for _,id in ipairs(side==1 and left or right) do players[#players+1]=id end\n                ui('extraSurvivors',table.concat(players,','))\n                if not waitBetween(90) then finish('extraAbort','Arena cancelled.');return end\n            end\n            finish('extraChampion',tostring(players[1])); return\n        end\n        local fixtures={}\n        for i=1,#players-1 do for j=i+1,#players do\n            local a,b=players[i],players[j]\n            if mode=='lab' or (universes[a]~='Unassigned' and universes[b]~='Unassigned' and universes[a]~=universes[b]) then\n                for k=1,repeats do\n                    fixtures[#fixtures+1]= k%2==1 and {a,b} or {b,a}\n                end\n            end\n        end end\n        if #fixtures==0 then finish('extraAbort','Select fighters from at least two assigned universes.');return end\n        ui('extraBegin',mode..'|'..#fixtures)\n        -- Real round-robin outcomes, with home/away order alternated in the lab.\n        for _,p in ipairs(fixtures) do\n            local side=contest({p[1]},{p[2]},#fixtures)\n            if side~=1 and side~=2 then finish('extraAbort','Session stopped before all fixtures completed. Completed results are retained.');return end\n        end\n        finish('extraComplete',mode)\n    end\n\n    if type(homeRules)=='table' and homeRules.team=='single' then\n        local seconds=homeRules.timer>0 and homeRules.timer or (tonumber(main.roundTime) or 99)\n        local wins=homeRules.wins>0 and homeRules.wins or (main.matchWins and main.matchWins.single and tonumber(main.matchWins.single[1]) or 2)\n        return battle(homeRules.teams[1],homeRules.teams[2],wins,seconds,homeRules)\n    end\n"
+BOP29_LUA = "    -- Native multi-fighter competition runner. Only engine results advance competitors.\n    local function battle(left,right,wins,seconds,homeRules)\n        main.f_default()\n        clearSelected(); resetGameParams()\n        local mode=homeRules and homeRules.mode or 'watch'\n        local training=mode=='training'\n        local watching=mode=='watch'\n        -- The original handler sets mode-specific Lua flags. Its returned selection\n        -- callback must not run: the fighters have already been chosen in the browser.\n        if homeRules and not watching and type(homeRules.initialize)=='function' then\n            local ok,err=pcall(homeRules.initialize)\n            if not ok then\n                print('BOP navigation: optional native menu initialization failed: '..tostring(err))\n                main.f_default(); clearSelected(); resetGameParams()\n            end\n        end\n        setGameMode(mode); setHomeTeam(1); setMatchNo(1)\n        main.cpuSide={watching,not training}; main.pauseMenu=not watching\n        main.motif.continuescreen=false; main.motif.victoryscreen=false; main.motif.winscreen=false\n        local palState={}\n        for side,team in ipairs({left,right}) do\n            local p=start.p[side]; local mode=#team>1 and 1 or 0\n            p.teamMode=mode; p.numChars=#team; p.turnsOffset=0; p.t_selected={}; p.t_selTemp={}\n            setTeamMode(side,mode,#team)\n            for member,ref in ipairs(team) do\n                local pn=start.f_getPlayerNo(side,member)\n                setCom(pn,main.cpuSide[side] and 8 or 0)\n                local data=start.f_getCharData(ref)\n                local used=palState[ref] or {}; palState[ref]=used; local pal=start.f_bopPalette(ref,used); used[pal]=true\n                selectChar(side,ref,pal)\n                p.t_selected[member]={ref=ref,pal=pal,pn=pn}\n            end\n        end\n        start.f_setRounds(seconds,{wins,wins})\n        if homeRules and homeRules.stage>0 then start.f_setStage(homeRules.stage,true) else start.f_setStage() end\n        if training then setRoundTime(-1); setMatchWins(1,0); setMatchWins(2,0) end\n        esc(false); if not homeRules then ui('fight') end\n        loadStart(start.f_buildLoadStartParams({continue=false,vsscreen=false,victoryscreen=false,winscreen=false}))\n        local nativeWinner=game(); refresh()\n        local interrupted=(nativeWinner==-1 or esc()); esc(false)\n        if shutdown() then return -2 end\n        if interrupted then return -1 end\n        return nativeWinner\n    end\n    local function runExtra(mode,players,wins,seconds,repeats)\n        local completed=0\n        local function contest(left,right,total)\n            local attempt=0\n            while true do\n                attempt=attempt+1\n                ui('extraMatch',table.concat({table.concat(left,','),table.concat(right,','),completed+1,total,attempt},'|'))\n                if not waitBetween(100) then return -1 end\n                local side=battle(left,right,wins,seconds)\n                if side==1 or side==2 then\n                    completed=completed+1\n                    ui('extraResult',table.concat({table.concat(left,','),table.concat(right,','),side,completed,total},'|'))\n                    if not waitBetween(100) then return -1 end\n                    return side\n                end\n                if side==-2 then return -1 end\n                if side==-1 or attempt>=3 then\n                    local reason=side==-1 and 'Match interrupted. Completed fixtures are preserved.' or 'Three draws. Completed fixtures are preserved.'\n                    if not recoverMatch('extraRecover',reason) then return -1 end\n                    attempt=0\n                else\n                    ui('extraDraw','Draw — replaying the same matchup.'); if not waitBetween(60) then return -1 end\n                end\n            end\n        end\n        if mode=='power' then\n            ui('extraBegin','power|0')\n            while #players>1 do\n                local left,right={},{}\n                if #players>=4 then\n                    left={table.remove(players,1),table.remove(players,1)}\n                    right={table.remove(players,1),table.remove(players,1)}\n                else left={table.remove(players,1)};right={table.remove(players,1)} end\n                local side=contest(left,right,0)\n                if side~=1 and side~=2 then finish('extraAbort','Arena ended without a decisive result.'); return end\n                for _,id in ipairs(side==1 and left or right) do players[#players+1]=id end\n                ui('extraSurvivors',table.concat(players,','))\n                if not waitBetween(90) then finish('extraAbort','Arena cancelled.');return end\n            end\n            finish('extraChampion',tostring(players[1])); return\n        end\n        local fixtures={}\n        for i=1,#players-1 do for j=i+1,#players do\n            local a,b=players[i],players[j]\n            if mode=='lab' or (universes[a]~='Unassigned' and universes[b]~='Unassigned' and universes[a]~=universes[b]) then\n                for k=1,repeats do\n                    fixtures[#fixtures+1]= k%2==1 and {a,b} or {b,a}\n                end\n            end\n        end end\n        if #fixtures==0 then finish('extraAbort','Select fighters from at least two assigned universes.');return end\n        ui('extraBegin',mode..'|'..#fixtures)\n        -- Real round-robin outcomes, with home/away order alternated in the lab.\n        for _,p in ipairs(fixtures) do\n            local side=contest({p[1]},{p[2]},#fixtures)\n            if side~=1 and side~=2 then finish('extraAbort','Session stopped before all fixtures completed. Completed results are retained.');return end\n        end\n        finish('extraComplete',mode)\n    end\n\n    if type(homeRules)=='table' and homeRules.team=='single' then\n        local seconds=homeRules.timer>0 and homeRules.timer or (tonumber(main.roundTime) or 99)\n        local wins=homeRules.wins>0 and homeRules.wins or (main.matchWins and main.matchWins.single and tonumber(main.matchWins.single[1]) or 2)\n        return battle(homeRules.teams[1],homeRules.teams[2],wins,seconds,homeRules)\n    end\n"
 # V2.9: competition suite, camera director and adaptive CPU memory.
 BOP29_UNIVERSES={**{k:'One Piece' for k in BOP27_ONEPIECE},**{k:'Naruto' for k in ('naruto','sasuke','madara','itachi','minato','guy','obito','kakashi','pain')}}
 
@@ -4993,6 +4994,41 @@ def build_arena_ui(upstream):
 
 # V2.9.3: native menu remains the authority for game-mode dispatch. The browser
 # renders only the home/quick-selection UI, and passes validated fighter refs.
+def patch_bop_default_palettes(source):
+    anchor='function start.f_selectPal(ref, palno)'
+    if source.count(anchor)!=1:raise ValueError('Upstream changed: palette selection')
+    i=source.index(anchor)
+    end=source.index('\nfunction start.f_getPlayerNo',i)
+    # The default is palette 1 when actually defined; fall back to the first
+    # valid authored default, then lowest existing palette. Mirror matches
+    # select the first unused palette without randomizing distinct fighters.
+    policy='''function start.f_bopPalette(ref, used)
+    local data=start.f_getCharData(ref)
+    local available,seen={},{}
+    for _,p in ipairs(data.pal or {}) do
+        if type(p)=='number' and p>0 and not seen[p] then available[#available+1]=p;seen[p]=true end
+    end
+    table.sort(available)
+    local primary=seen[1] and 1 or nil
+    if not primary then
+        for _,p in ipairs(data.pal_defaults or {}) do if seen[p] then primary=p;break end end
+    end
+    primary=primary or available[1] or 1
+    if not used[primary] then return primary end
+    for _,p in ipairs(available) do if not used[p] then return p end end
+    return primary
+end
+
+function start.f_selectPal(ref, palno)
+    local assigned={}
+    start.f_setAssignedPal(ref,assigned)
+    return start.f_bopPalette(ref,assigned)
+end
+
+'''
+    return source[:i]+policy+source[end:]
+
+
 def patch_home_selected_palette(source):
     # The upstream file uses the same palette assignment for generated opponents
     # and for the explicitly selected fighters. Restrict the patch to the latter.
@@ -5300,7 +5336,8 @@ end
         if rules.timer>0 then roundTime=rules.timer end
         if rules.wins>0 then t_rounds={rules.wins,rules.wins} end
     end''','V2.9.5 match rules')
-    st=patch_home_selected_palette(st)
+    st=patch_bop_default_palettes(st)
+    # Explicit palette picks no longer override the canonical/mirror policy.
     start_path.write_text(st)
     print('Installed responsive home bridge and preserved match options')
 
@@ -5377,11 +5414,11 @@ def bop50_measure(d,refs):
     return p,raw,sec,sx,sy,h,len(frames)
 
 
-def bop50_scale(d,refs,target):
+def bop50_scale(d,refs,target,exact=False):
     p,raw,sec,sx,sy,h,frames=bop50_measure(d,refs)
     # Never squash a fighter's aspect ratio. Keep sensible existing proportions;
     # extreme outliers are flagged for review rather than arbitrarily multiplied.
-    ratio=1.0 if target*.85<=h<=target*1.15 else target/h
+    ratio=1.0 if (target*.98<=h<=target*1.02 if exact else target*.85<=h<=target*1.15) else target/h
     if not .20<=ratio<=3.:raise ValueError(f'{d.name}: idle height {h:.1f} requires unsupported {ratio:.2f}x scale')
     if ratio!=1:
         body=_bop25_set(_bop25_set(sec[2],'xscale',f'{sx*ratio:.5f}'),'yscale',f'{sy*ratio:.5f}')
@@ -6103,6 +6140,155 @@ def bopuryu_dispatch(files):
     print('Uryu: split seven native techniques and charge into explicit human/CPU routes',flush=True)
 
 
+# Reference is M.Bison's qualified build #274: 67.0 at localcoord 320.
+BOP_REFERENCE_HEIGHT=67.0
+BOP_STREET_KEYS={'ryu','ken','akuma','sagat','gouken','m_bison'}
+BOP_STREET_CHARGE=889990
+
+
+def bopscale_pair(value,ratio):
+    # World-relative literal offsets only. A Const(size.*scale), target redirect
+    # or compound expression may already account for scaling: do not double it.
+    match=re.fullmatch(r'\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*',value)
+    if not match:return None
+    return ', '.join(f'{float(x)*ratio:.5f}'.rstrip('0').rstrip('.') or '0' for x in match.groups())
+
+
+def bopscale_geometry(files,ratio):
+    report={'spawnOffsets':0,'bodyAnchors':0,'expressionOffsetsUnchanged':0}
+    if abs(ratio-1)<.0001:return report
+    # Follow helper-only states through literal continuations; don't adjust their
+    # child offsets as if they were attached directly to the root fighter.
+    helpers=set();edges={};roots={0,20,21,40,45,50,100,105,120,130,140,150,190,191,195}
+    for path in files:
+        for _,_,n,k,h,b in _bop25_blocks(path.read_text(encoding='latin1')):
+            if k!='state':continue
+            t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+            if t=='helper' and _bop25_field(b,'stateno').isdigit():helpers.add(int(_bop25_field(b,'stateno')))
+            if t in ('changestate','selfstate') and v.isdigit():
+                if n in (-1,-2,-3):roots.add(int(v))
+                elif n is not None and n>=0:edges.setdefault(n,set()).add(int(v))
+    def closure(seen):
+        pending=list(seen)
+        while pending:
+            for n in edges.get(pending.pop(),()):
+                if n not in seen:seen.add(n);pending.append(n)
+        return seen
+    helper_states=closure(helpers.copy());root_states=closure(roots.copy())-helper_states
+    for path in files:
+        def adjust(n,k,h,b):
+            if k!='state' or n not in root_states:return b
+            t=_bop25_field(b,'type').lower()
+            if t not in ('helper','projectile','explod'):return b
+            if _bop25_field(b,'postype').lower() not in ('','p1'):return b
+            if _bop25_field(b,'space').lower() in ('screen','stage'):return b
+            if t=='explod' and _bop25_field(b,'ontop')=='1':return b
+            if _bop25_field(b,'redirectid'):return b
+            field='offset' if t=='projectile' else 'pos'
+            value=_bop25_field(b,field)
+            if not value:return b
+            scaled=bopscale_pair(value,ratio)
+            if scaled is None:report['expressionOffsetsUnchanged']+=1;return b
+            if scaled!=value:report['spawnOffsets']+=1;return _bop25_set(b,field,scaled)
+            return b
+        _bop25_modify(path,adjust)
+    return report
+
+
+def bopakuma_visuals(files):
+    r={'backgroundFlags':0,'darkPaletteEffects':0,'persistentScreenOverlays':0}
+    for p in files:
+        def adjust(n,k,h,b):
+            if k!='state':return b
+            t=_bop25_field(b,'type').lower()
+            if t=='assertspecial':
+                # NoBG/NoFG deliberately hide the entire arena. Remove only
+                # these flags, not NoShadow, NoGuard, timing or combat flags.
+                flags=[(f,_bop25_field(b,f)) for f in ('flag','flag2','flag3')]
+                bad=[f for f,v in flags if v.lower() in ('nobg','nofg')]
+                if bad:
+                    r['backgroundFlags']+=len(bad)
+                    keep=[v for f,v in flags if v and f not in bad]
+                    if not keep:return _bop25_set(b,'type','Null')
+                    b=re.sub(r'(?im)^[ \t]*flag[23]?[ \t]*=[^\r\n]*(?:\r?\n|$)','',b)
+                    for i,v in enumerate(keep):b=_bop25_set(b,'flag' if i==0 else 'flag'+str(i+1),v)
+            if t in ('allpalfx','bgpalfx'):
+                # Preserve short impact flashes; prevent persistent/long global
+                # darkening and intro-driven palette overlays.
+                time=_bop25_field(b,'time');mul=_bop25_field(b,'mul')
+                dark=bool(re.fullmatch(r'\s*\d+\s*,\s*\d+\s*,\s*\d+\s*',mul) and max(map(int,mul.split(',')))<128) or _bop25_field(b,'invertall')=='1'
+                if time=='-1' or (dark and time.isdigit() and int(time)>30):
+                    b=_bop25_set(b,'time','20');b=_bop25_gate(b,'RoundState = 2 && MoveType = A');r['darkPaletteEffects']+=1
+            if t=='explod' and _bop25_field(b,'ontop')=='1' and (_bop25_field(b,'space').lower()=='screen' or _bop25_field(b,'postype').lower() in ('left','right','front','back')) and _bop25_field(b,'removetime')=='-1':
+                b=_bop25_set(b,'removetime','45');b=_bop25_gate(b,'RoundState = 2');r['persistentScreenOverlays']+=1
+            return b
+        _bop25_modify(p,adjust)
+    print('Akuma arena visibility:',json.dumps(r),flush=True);return r
+
+
+def bopstreet_charge(d,files):
+    # These six packs have no registered native charging ability. Add an
+    # interruptible, CPU-only BOP meter charge rather than fake a native move.
+    state=BOP_STREET_CHARGE
+    if any(n==state for p in files for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1'))):raise ValueError(d.name+': charge state collision')
+    target=next((p for p in files if any(k=='statedef' and n==-2 for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')))),None)
+    if target is None:raise ValueError(d.name+': missing negative state for charge')
+    for p in files:
+        def guard(n,k,h,b):
+            if k=='state' and n in (-1,-2,-3) and _bop25_field(b,'type').lower() in ('changestate','selfstate') and re.search(r'(?i)\b(?:ailevel|command)\b',' '.join(v for _,v in bop28_triggers(b))):
+                return _bop25_gate(b,f'!AILevel || IsHelper || StateNo != {state} || MoveType = H || RoundState != 2 || !Alive')
+            return b
+        _bop25_modify(p,guard)
+    raw=target.read_text(encoding='latin1')
+    anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
+    if not anchor:raise ValueError(d.name+': missing charge insertion anchor')
+    entry=f'''
+[State -2, BOP Street energy charge]
+type = ChangeState
+triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+triggerall = Ctrl && StateType = S && MoveType = I
+triggerall = Power < PowerMax * 0.85
+triggerall = Map(bop30_cd_{state}) <= 0
+triggerall = !InGuardDist && P2MoveType != A && (enemynear, NumProj) = 0
+triggerall = (P2BodyDist X >= 110 || (P2StateType = L && P2BodyDist X >= 55))
+trigger1 = Map(bop33_save) > 0
+trigger2 = Random < 90
+value = {state}
+ctrl = 0
+
+'''
+    body=f'''
+[Statedef {state}]
+type = S
+movetype = I
+physics = S
+anim = 0
+ctrl = 0
+velset = 0,0
+
+[State {state}, BOP energy]
+type = PowerAdd
+triggerall = !IsHelper && AILevel > 0 && Alive && RoundState = 2
+trigger1 = Power < PowerMax
+value = 12
+
+[State {state}, BOP release]
+type = ChangeState
+trigger1 = Time >= 150
+trigger2 = Power >= PowerMax
+trigger3 = RoundState != 2
+trigger4 = P2MoveType = A && (InGuardDist || P2BodyDist X < 85)
+trigger5 = (enemynear, NumProj) > 0
+trigger6 = P2BodyDist X < 40
+trigger7 = AILevel = 0
+value = 0
+ctrl = 1
+
+'''
+    target.write_bytes((raw[:anchor.end()]+entry+raw[anchor.end():]+body).encode('latin1'))
+    return state
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     metadata={x['id']:x for x in json.loads(status.read_text()).get('expansion',[])} if status.is_file() else {}
@@ -6124,18 +6310,35 @@ def bop50_prepare(upstream):
         if issues:raise ValueError(d.name+': '+ '; '.join(issues))
         if not files or not {'cmd','cns','sprite','anim'}<=refs.keys():raise ValueError(d.name+': incomplete source')
         if any(p.suffix.lower() not in ('.cmd','.cns','.st') for p in files):raise ValueError(d.name+': unsupported non-CNS local script; manual review required')
-        target=float(metadata.get(d.name,{}).get('targetHeight') or default)
+        target=BOP_REFERENCE_HEIGHT
         if not 45<=target<=115:raise ValueError(d.name+': target height out of bounds')
         BOP50_KEYS.add(d.name)
         if d.name=='uryu':bopuryu_dispatch(files)
-        scale=bop50_scale(d,refs,target);scale['referenceSampleCount']=len(measured)
+        scale=bop50_scale(d,refs,target,exact=True);scale['referenceSampleCount']=len(measured)
+        geometry=bopscale_geometry(files,scale['factor'])
         ben_balance=bopben_balance(d,files,refs) if d.name in BOP_BEN_KEYS else None
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
+        report[d.name]['geometry']=geometry
+        if d.name in BOP_STREET_KEYS:report[d.name]['streetChargeState']=bopstreet_charge(d,files)
+        if d.name=='akuma':report[d.name]['arenaVisibility']=bopakuma_visuals(files)
         if ben_balance is not None:report[d.name]['benBalance']=ben_balance
         if d.name=='garou':report[d.name]['garouDamage']=bopgarou_balance(d,files)
         if d.name in BOP_DB_KEYS:report[d.name]['dragonBallBalance']=bopdb_balance(d,files)
         if d.name in BOP_BLEACH_CHARGE:report[d.name]['bleachBalance']=bopbleach_balance(d,files)
         if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
+    # Legacy reviewed fighters keep their curated AI profiles. Standardize their
+    # idle height separately without enabling the universal compiler for them.
+    reviewed_scale={}
+    for d in directories:
+        if d.name not in BOP50_REVIEWED:continue
+        try:
+            refs=bop27_def(d);issues=[];files=bop28_scripts(d,refs,issues)
+            if issues:raise ValueError('; '.join(issues))
+            scale=bop50_scale(d,refs,BOP_REFERENCE_HEIGHT,exact=True)
+            reviewed_scale[d.name]={'scale':scale,'geometry':bopscale_geometry(files,scale['factor'])}
+        except (OSError,ValueError,KeyError,TypeError,struct.error) as e:
+            reviewed_scale[d.name]={'unresolved':str(e)};print('WARNING reviewed scale unresolved:',d.name,e,flush=True)
+    (upstream/'bop-reference-scale.json').write_text(json.dumps({'target':BOP_REFERENCE_HEIGHT,'reviewed':reviewed_scale},indent=2)+'\n')
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
 
@@ -6233,6 +6436,7 @@ def bop50_certify(upstream,profiles,report):
         candidates={a['state'] for a in p.get('catalog',[]) if a.get('candidate')}
         if p.get('rankedRoutes',0)!=len(actual):raise ValueError(k+': generated rank count mismatch')
         if not actual:raise ValueError(k+': no safe generated ability routes; review required before deployment')
+        if k in BOP_STREET_KEYS and BOP_STREET_CHARGE not in p.get('charge',[]):raise ValueError(k+': BOP charge route did not compile')
         if k in BOP_DB_FORMS:
             recognized=set(p.get('form',[])) & BOP_DB_FORMS[k].keys()
             if not recognized:raise ValueError(k+': no source-reviewed Dragon Ball transformation route survived compilation')
@@ -6277,6 +6481,9 @@ def bop50_match_result(key,events,result):
 def bop50_selftest():
     bopdb_selftest()
     bopbleach_selftest()
+    assert bopscale_pair('80, -100',.5)=='40, -50'
+    assert bopscale_pair('Const(size.xscale)*80,-100',.5) is None
+    assert bopscale_pair('0,0',.5)=='0, 0'
     # Numeric AIR aliases must resolve the standing animation, not action 010.
     air='[Begin Action 010]\n9,9,0,0,5\n[Begin Action 000]\n0,0,0,0,8\n[Begin Action 1]\n1,0,0,0,8\n'
     assert bop50_section(air,'Begin Action 0')[2]=='0,0,0,0,8\n'
