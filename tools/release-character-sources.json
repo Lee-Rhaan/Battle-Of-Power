@@ -24,6 +24,48 @@
       "key": "BOP-Dragon-Ball-04-gods-and-jiren.zip",
       "size": 121827075,
       "sha256": "7c4d49d029c3f29bf5ccaca8597063a848ed0d9e94d545cf86917959e1c8ef88"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-01-ichigo-a.zip",
+      "size": 104860382,
+      "sha256": "ffa5c6ab5211cce45aaf362aafe7790643761b5b67e23c209b6b97a863249d5f"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-02-ichigo-b.zip",
+      "size": 104068997,
+      "sha256": "2c8f866158097bcb15b8b5e609ec381b39da94bb7e395a19a44122b8a05c3ece"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-03-toshiro-ikkaku-yumichika.zip",
+      "size": 112583624,
+      "sha256": "98abf62755f42383a0dd94f9507e4e5660d699e03c0fda3dd84b42c4aa3e5d98"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-04-kenpachi-uryu.zip",
+      "size": 129510115,
+      "sha256": "1337df371e0d453fd395ff602af4829194a4928af6296934db540beeaa22557c"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-05-renji-shunsui.zip",
+      "size": 146904020,
+      "sha256": "06a751dd7075cb00528e133e376c254f35add22ab291639416fc7b4caf4ee779"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-06-byakuya-aizen-mayuri.zip",
+      "size": 154424774,
+      "sha256": "c5a1d2332bf62b44413e818ed623adc9e2501d145a58f22e99a4ecc3b87f60af"
+    },
+    {
+      "tag": "bop-bleach-v1",
+      "key": "BOP-Bleach-07-yamamoto-royal-guard.zip",
+      "size": 118444681,
+      "sha256": "ad704fb03afd404af246c2750a3f3aa65c6d7925135d63602cc8bf1d114cb571"
     }
   ]
 }
