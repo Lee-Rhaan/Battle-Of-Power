@@ -5317,7 +5317,11 @@ def bop50_sprite_sizes(data):
 
 
 def bop50_section(raw,name):
-    m=re.search(r'(?im)^[ \t]*\['+re.escape(name)+r'\][^\r\n]*\r?\n',raw)
+    # AIR action IDs are integers: [Begin Action 000] is action 0, not a
+    # different animation. Match numeric aliases without changing the assets.
+    action=re.fullmatch(r'(?i)Begin Action (\d+)',name)
+    pattern=r'Begin[ \t]+Action[ \t]+0*'+str(int(action[1])) if action else re.escape(name)
+    m=re.search(r'(?im)^[ \t]*\['+pattern+r'\][^\r\n]*\r?\n',raw)
     if not m:return None
     nxt=re.search(r'(?m)^[ \t]*\[',raw[m.end():]);end=m.end()+nxt.start() if nxt else len(raw)
     return m.end(),end,raw[m.end():end]
@@ -5328,12 +5332,12 @@ def bop50_measure(d,refs):
     sizes=bop50_sprite_sizes(bop27_path(d,refs['sprite']).read_bytes())
     air=bop27_path(d,refs['anim']).read_text(encoding='latin1')
     idle=bop50_section(air,'Begin Action 0')
-    if not idle:raise ValueError('No idle AIR action 0')
+    if not idle:raise ValueError(f'{d.name}: no idle AIR action 0 in {refs["anim"]}')
     frames=[]
     for line in idle[2].splitlines():
         m=re.match(r'^\s*(\d+)\s*,\s*(\d+)\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*(-?\d+)',line)
         if m and (dim:=sizes.get((int(m[1]),int(m[2])))) and 4<=dim[1]<=8192:frames.append(dim[1])
-    if not frames:raise ValueError('Idle sprites unresolved')
+    if not frames:raise ValueError(f'{d.name}: idle sprites unresolved in {refs["anim"]}')
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
     if not sec:raise ValueError('No CNS Size section')
     def scale(k):
@@ -5797,7 +5801,7 @@ BOP_BLEACH_FORMS={
 }
 BOP_BLEACH_CHARGE={'ichigo':{500,11500},'yamamoto':{195},'oetsu_nimaiya':{195},'kenpachi':{500},
     'aizen':{500},'byakuya':{500},'ikkaku':{500},'mayuri':{500},'renji':{500},
-    'shinji':{500},'shunsui':{500},'tenjiro':{500},'toshiro':{500},'yumichika':{500}}
+    'shinji':{500},'shunsui':{500},'tenjiro':{500},'toshiro':{500},'yumichika':{500},'uryu':{115}}
 
 
 def bopbleach_hints(key,files,catalog):
@@ -5817,7 +5821,7 @@ def bopbleach_hints(key,files,catalog):
                         for _,tr in bop28_triggers(b):
                             m=re.fullmatch(r'(?i)\(?\s*numhelper\(\s*(\d+)\s*\)\s*=\s*1\s*\)?',tr)
                             if m:writes.add((n,a,bv,int(m[1])))
-            if t=='poweradd' and (re.fullmatch(r'\+?[1-9]\d*',v) or (key,n) in (('ichigo',500),('oetsu_nimaiya',195))):
+            if t=='poweradd' and (re.fullmatch(r'\+?[1-9]\d*',v) or (key,n) in (('ichigo',500),('oetsu_nimaiya',195)) or (key=='uryu' and n==115 and re.fullmatch(r'(?i)floor\(cond\(.*powermax / 280.*powermax / 270.*powermax / 260.*powermax / 250.*\)\)',v))):
                 charge.add(n)
     accepted=[]
     for n,(activation,helper,var,value) in BOP_BLEACH_FORMS.get(key,{}).items():
@@ -5924,6 +5928,63 @@ def bopdb_selftest():
     print('Dragon Ball balance and form metadata regression passed',flush=True)
 
 
+# Uryu Academy uses a private scratch variable as a seven-way command
+# dispatcher. Convert only the audited source shape, not arbitrary assignments.
+BOP_URYU_ROUTES={3000:('ultimate','super',35,130,11,1000,0),
+    1400:('super_1','super',50,200,7,1500,1450),
+    1500:('super_2','super',25,120,7,1500,1550),
+    1000:('skill_1','special',10,230,3,1000,1050),
+    1100:('skill_2','special',60,200,3,1000,1150),
+    1200:('skill_3','special',0,65,3,1000,1250),
+    1300:('skill_4','special',15,225,3,1000,1350)}
+
+
+def bopuryu_dispatch(files):
+    # var(54) is used only by this dispatcher. Refuse to rewrite if that changes.
+    count=sum(len(re.findall(r'(?i)\bvar\s*\(\s*54\s*\)',p.read_text(encoding='latin1'))) for p in files)
+    if count!=8:raise ValueError('uryu: dispatcher scratch variable usage changed')
+    changed=0;charge=0
+    for p in files:
+        raw=p.read_bytes().decode('latin1');parts=[];pos=0
+        for a,z,n,k,h,b in _bop25_blocks(raw):
+            if k!='state' or n not in (-1,-2) or _bop25_field(b,'type').lower()!='changestate':continue
+            v=_bop25_field(b,'value');tr=bop28_triggers(b)
+            common=[x for g,x in tr if g=='triggerall']
+            def route(label,num,gates,conditions):
+                return ('\n[State '+str(n)+', '+label+']\ntype = ChangeState\n'+
+                    ''.join('triggerall = '+x+'\n' for x in gates)+
+                    ''.join('trigger1 = '+x+'\n' for x in conditions)+
+                    'value = '+str(num)+'\n'+
+                    ''.join(f+' = '+_bop25_field(b,f)+'\n' for f in ('ctrl','anim','persistent','ignorehitpause') if _bop25_field(b,f))+'\n')
+            if n==-1 and re.fullmatch(r'(?i)var\s*\(\s*54\s*\)',v):
+                groups=[[x for g,x in tr if g=='trigger'+str(i)] for i in range(1,8)]
+                if len(tr)!=len(common)+21:raise ValueError('uryu: dispatcher group count changed')
+                replacements=[]
+                for (num,(cmd,kind,lo,hi,prob,cost,helper)),group in zip(BOP_URYU_ROUTES.items(),groups):
+                    expected=f'(((ailevel) && (p2bodydist x = [{lo}, {hi}]) && (p2bodydist y = [-45, 5]) && (random < (ailevel * {prob}))) || ((!ailevel) && (command = "{cmd}")))'
+                    predicate=('((pos y = 0) && (power >= 0) && (helper(30900), fvar(21) = 1))' if num==3000 else
+                        f'((pos y = 0) && (power >= '+('(powermax / 2)' if kind=='super' else '1000')+f') && (numhelper({helper}) = 0))')
+                    normalize=lambda x:re.sub(r'\s+','',x).lower()
+                    if [normalize(x) for x in group]!=[normalize(expected),normalize(predicate),normalize('var(54) := '+str(num))]:
+                        raise ValueError('uryu: reviewed dispatcher predicates changed for '+str(num))
+                    # Human route retains original resource and helper conditions.
+                    replacements.append(route('Uryu human '+kind,num,common,['AILevel = 0','command = "'+cmd+'"',group[1]]))
+                    # CPU route retains native geometry and meter checks; expose
+                    # the known paid floor and remove only redundant RNG on clones.
+                    replacements.append(route('Uryu CPU '+kind,num,common+['AILevel > 0','Power >= '+str(cost)],
+                        [f'P2BodyDist X = [{lo},{hi}]','P2BodyDist Y = [-45,5]',f'Random < (AILevel * {prob})',group[1]]))
+                parts.extend([raw[pos:a],''.join(replacements)]);pos=z;changed+=1
+            elif n==-2 and v=='115' and any('command = "s"' in x.lower() for _,x in tr):
+                human=[x for g,x in tr if g=='trigger1'];cpu=[x for g,x in tr if g=='trigger2']
+                if len(human)!=1 or len(cpu)!=2 or not any('ailevel' in x.lower() for x in cpu) or not any('numhelper(30900)' in x.lower() for x in common):
+                    raise ValueError('uryu: reviewed charge predicates changed')
+                parts.extend([raw[pos:a],route('Uryu human energy charge',115,common,human)+route('Uryu CPU energy charge',115,common,cpu)]);pos=z;charge+=1
+        if pos:
+            parts.append(raw[pos:]);p.write_bytes(''.join(parts).encode('latin1'))
+    if changed!=1 or charge!=1:raise ValueError('uryu: reviewed dispatcher or charge missing')
+    print('Uryu: split seven native techniques and charge into explicit human/CPU routes',flush=True)
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     metadata={x['id']:x for x in json.loads(status.read_text()).get('expansion',[])} if status.is_file() else {}
@@ -5948,6 +6009,7 @@ def bop50_prepare(upstream):
         target=float(metadata.get(d.name,{}).get('targetHeight') or default)
         if not 45<=target<=115:raise ValueError(d.name+': target height out of bounds')
         BOP50_KEYS.add(d.name)
+        if d.name=='uryu':bopuryu_dispatch(files)
         scale=bop50_scale(d,refs,target);scale['referenceSampleCount']=len(measured)
         ben_balance=bopben_balance(d,files,refs) if d.name in BOP_BEN_KEYS else None
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
@@ -6022,6 +6084,10 @@ def bop50_clone(key,kind,num,body,item):
     tr=' '.join(x for _,x in bop28_triggers(body));manual=bool(re.search(r'(?i)\bcommand\b',tr))
     if re.search(r'(?i):=|\b(?:debug|cheat|testmode|partner)\b',tr) or not re.search(r'(?i)\b(?:command|ailevel)\b',tr):return None
     ev=item.get('universalEvidence',{})
+    if key=='uryu' and (num in BOP_URYU_ROUTES or num==115):
+        if manual:return None # retain native human entry; CPU geometry is authoritative
+        if num in BOP_URYU_ROUTES and not ev.get('attack'):return None
+        body=bop41_strip_rng(body)
     # Paid techniques without an explicit threshold, conditional writes and hit escapes
     # cannot be safely synthesized. Native execution remains available.
     if ev.get('literalCost',0)>0:
@@ -6091,6 +6157,12 @@ def bop50_match_result(key,events,result):
 
 def bop50_selftest():
     bopdb_selftest()
+    # Numeric AIR aliases must resolve the standing animation, not action 010.
+    air='[Begin Action 010]\n9,9,0,0,5\n[Begin Action 000]\n0,0,0,0,8\n[Begin Action 1]\n1,0,0,0,8\n'
+    assert bop50_section(air,'Begin Action 0')[2]=='0,0,0,0,8\n'
+    assert bop50_section(air,'Begin Action 10')[2]=='9,9,0,0,5\n'
+    assert bop50_section(air,'Begin Action 2') is None
+    assert bop50_section('[Size]\nxscale=1\n','size')[2]=='xscale=1\n'
     # Deterministic safety tests are part of every native cache miss.
     b='type = ChangeState\ntrigger1 = AILevel > 0 && Ctrl\nvalue = ifelse(Pos Y < 0,1280,1200)\n'
     a=bop50_split(b,{1200,1280});assert a and 'value = 1280' in a[0] and '!(Pos Y < 0)' in a[1]
