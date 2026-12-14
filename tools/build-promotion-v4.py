@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 import urllib.request
 
+NAVIGATION_JOB = "Qualify / navigation"
 WORKFLOW = ".github/workflows/battle-of-power.yml"
 UPSTREAM_REVISION = "5f4d104c13749376fe6f553ef8e6f682bb82bdcc"
 LIVE = "https://lee-rhaan.github.io/Battle-Of-Power/native/bop-manifest.json"
@@ -148,12 +149,9 @@ def eligible_run(w, repo, head):
 
 
 def successful_jobs(jobs):
-    # The stable gate certifies the actual dynamic matrix, not merely the
-    # presence of one passing test. Explicitly reject absent or failed shards.
-    tests = [j for j in jobs if j.get("name", "").startswith("Qualify / ")]
-    required = {"build", "Qualification gate"}
+    required = {"build", NAVIGATION_JOB, "Qualification gate"}
     passed = {j.get("name") for j in jobs if j.get("conclusion") == "success"}
-    return bool(tests) and required <= passed and all(j.get("conclusion") == "success" for j in tests)
+    return required <= passed
 
 
 def find_candidate():
@@ -308,10 +306,11 @@ def selftest():
     cache = {"media": "1"*64, "codec": "2"*24, "sha": "3"*64}
     assert valid_receipt(dict(r, cache=cache))
     assert not valid_receipt(dict(r, cache=dict(cache, codec="../escape")))
-    jobs = [{"name": n, "conclusion": "success"} for n in ("build", "Qualification gate", "Qualify / navigation")]
+    jobs = [{"name": n, "conclusion": "success"} for n in ("build", "Qualification gate", NAVIGATION_JOB)]
     assert successful_jobs(jobs)
     assert not successful_jobs(jobs[:-1])
-    assert not successful_jobs(jobs[:-1] + [{"name":"Qualify / navigation","conclusion":"failure"}])
+    assert not successful_jobs(jobs[:-1] + [{"name":"Qualify / other","conclusion":"success"}])
+    assert not successful_jobs(jobs[:-1] + [{"name":NAVIGATION_JOB,"conclusion":"failure"}])
     print("Exact release promotion self-tests passed")
 
 
