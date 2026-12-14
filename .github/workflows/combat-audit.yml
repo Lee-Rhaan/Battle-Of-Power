@@ -16,10 +16,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Resolve pinned Fiiight revision
+        id: engine_pin
+        run: |
+          revision=$(python3 tools/build-promotion-v4.py engine_revision)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: Nawaf-AlHussain/FightingGameEngine-Fiiight
-          ref: main
+          ref: ${{ steps.engine_pin.outputs.revision }}
           path: _fiiight
           submodules: recursive
           persist-credentials: false
@@ -45,8 +50,14 @@ jobs:
           status = json.loads((root/'roster-status.json').read_text())
           records = []
           roster = status.get('roster', {})
-          if not roster:
-              raise SystemExit('No installed roster found')
+          if not roster or 'm_bison' not in roster:
+              raise SystemExit('Missing production roster or M. Bison reference')
+          scale = root/'bop-reference-scale.json'
+          if scale.is_file():
+              report = json.loads(scale.read_text())
+              measured = set(report['reviewed']) | set(report['universal'])
+              if measured != set(roster) or report['reference'] != 'm_bison':
+                  raise SystemExit('Audit scale coverage differs from installed roster')
           def copy(p):
               if p.is_symlink() or not p.is_file(): return
               rel = p.relative_to(root)
@@ -66,15 +77,17 @@ jobs:
           for folder in ('engine/src','engine/data','content/data','content/script'):
               for p in sorted((root/folder).rglob('*')):
                   if p.suffix.lower() in {'.go','.lua','.def','.cns','.cmd','.st','.zss','.txt','.json','.air'}: copy(p)
-          for name in ('roster-status.json','bop-audio-report.json'):
+          for name in ('roster-status.json','bop-audio-report.json','bop-reference-scale.json','bop-universal-report.json'):
               copy(root/name)
           (dest/'source-index.json').write_text(json.dumps({'stage':sys.argv[1],'roster':roster,'files':records},indent=2))
           print(f'{sys.argv[1]}: {len(roster)} fighters, {len(records)} text files')
           PY
+      - name: Materialize production GitHub Release packs and verify checksums
+        run: python3 tools/release-character-sources.py materialize
       - name: Install exact character archives
         run: python3 tools/prepare-native.py _fiiight mugen-packs
-      - name: Capture installed source before any combat patches
-        run: python3 /tmp/bop_collect.py original
+      - name: Capture installed source before optimization
+        run: python3 /tmp/bop_collect.py installed
       - name: Run current optimizer for comparison (no WASM build)
         if: ${{ inputs.include_patched }}
         shell: bash
@@ -83,6 +96,8 @@ jobs:
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           python3 -m pip install Pillow==11.3.0
           python3 tools/optimize-native.py prepare _fiiight 2>&1 | tee _combat_audit/project/optimizer.log
+          test -s _fiiight/bop-reference-scale.json
+          test -s _fiiight/bop-universal-report.json
       - name: Capture resulting combat scripts, including partial output on failure
         if: ${{ always() && inputs.include_patched }}
         shell: bash
