@@ -6895,6 +6895,51 @@ def bop_hokage_genos_selftest():
     print('Hokage/Genos static balance regression passed',flush=True)
 
 
+
+# Modest Saitama buff: improve authored hit damage without boosting chip,
+# direct-life scripted finishers, meter, speed, health or attack frequency.
+def bopsaitama_hit_damage(value):
+    parts=bopgarou_damage_parts(value)
+    if len(parts) not in (1,2) or any(not p or ':=' in p for p in parts):return value
+    hit=parts[0]
+    if re.fullmatch(r'\d+',hit):
+        damage=int(hit)
+        # Preserve large cinematic hits and limit the added damage per hit.
+        if damage>0:parts[0]=str(damage+min(30,round(damage*.12)))
+    elif not re.fullmatch(r'-\d+',hit):
+        # Do not amplify life-dependent or random damage expressions, which
+        # may encode a finisher or have nondeterministic results.
+        if re.search(r'(?i)\b(?:life|lifemax|random)\b',hit):return value
+        parts[0]='('+hit+') + min(30, max(0, floor(('+hit+') * 0.12)))'
+    return ', '.join(parts)
+
+def bopsaitama_balance(d,files):
+    report={'hitDamage':0}
+    for p in files:
+        def change(n,k,h,b):
+            if k!='state' or _bop25_field(b,'type').lower() not in ('hitdef','projectile'):return b
+            damage=_bop25_field(b,'damage')
+            if not damage:return b
+            new=bopsaitama_hit_damage(damage)
+            if new==damage:return b
+            report['hitDamage']+=1
+            return _bop25_set(b,'damage',new)
+        _bop25_modify(p,change)
+    print('Saitama modest hit damage buff:',json.dumps(report),flush=True)
+    return report
+
+def bopsaitama_selftest():
+    assert bopsaitama_hit_damage('100, 20')=='112, 20'
+    assert bopsaitama_hit_damage('500, 40')=='530, 40'
+    assert bopsaitama_hit_damage('0, 0')=='0, 0'
+    assert bopsaitama_hit_damage('-10, 0')=='-10, 0'
+    assert bopsaitama_hit_damage('enemy, LifeMax, 0')=='enemy, LifeMax, 0'
+    assert bopsaitama_hit_damage('random, 0')=='random, 0'
+    assert bopsaitama_hit_damage('var(2) := 100, 0')=='var(2) := 100, 0'
+    assert bopsaitama_hit_damage('ifelse(var(2),100,50), 5')=='(ifelse(var(2),100,50)) + min(30, max(0, floor((ifelse(var(2),100,50)) * 0.12))), 5'
+    print('Saitama damage buff static regression passed',flush=True)
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     roster=set(json.loads(status.read_text())['roster'])
@@ -6930,6 +6975,7 @@ def bop50_prepare(upstream):
         if ben_balance is not None:report[d.name]['benBalance']=ben_balance
         if d.name=='garou':report[d.name]['garouDamage']=bopgarou_balance(d,files)
         if d.name in ('hashirama','genos'):report[d.name]['targetedCombat']=bop_hokage_genos_balance(d,files)
+        if d.name=='saitama':report[d.name]['saitamaDamage']=bopsaitama_balance(d,files)
         if d.name in BOP_DB_KEYS:report[d.name]['dragonBallBalance']=bopdb_balance(d,files)
         if d.name in BOP_BLEACH_CHARGE:report[d.name]['bleachBalance']=bopbleach_balance(d,files)
         if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
@@ -7092,6 +7138,7 @@ def bop50_selftest():
     bopdb_selftest()
     bopbleach_selftest()
     bop_hokage_genos_selftest()
+    bopsaitama_selftest()
     assert bopscale_pair('80, -100',.5)=='40, -50'
     assert bopscale_pair('Const(size.xscale)*80,-100',.5) is None
     assert bopscale_pair('0,0',.5)=='0, 0'
