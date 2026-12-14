@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths-ignore:
       - 'README.md'
+      - 'docs/**'
   schedule:
     - cron: '23 2 * * 0'
   pull_request:
@@ -22,7 +23,7 @@ permissions:
   contents: read
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('bop-ci-{0}', github.event.pull_request.number) || 'battle-of-power-pages' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   promotion:
     name: Resolve exact qualified release
@@ -37,6 +38,10 @@ jobs:
       artifact: ${{ steps.lookup.outputs.artifact }}
       asset_deploy: ${{ steps.lookup.outputs.asset_deploy }}
       receipt: ${{ steps.lookup.outputs.receipt }}
+      native: ${{ steps.lookup.outputs.native }}
+      cache_artifact: ${{ steps.lookup.outputs.cache_artifact }}
+      media: ${{ steps.lookup.outputs.media }}
+      codec: ${{ steps.lookup.outputs.codec }}
       docs_only: ${{ steps.docs.outputs.only }}
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +57,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
-          if [ "$(git diff --no-renames --name-only HEAD^1 HEAD)" = README.md ]; then
+          if git diff --quiet HEAD^1 HEAD -- . ':(exclude)README.md' ':(exclude)docs/**'; then
             echo "only=true" >> "$GITHUB_OUTPUT"
           else
             echo "only=false" >> "$GITHUB_OUTPUT"
@@ -122,7 +127,7 @@ jobs:
           native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
           echo "native=$native" >> "$GITHUB_OUTPUT"
           echo "codec=$codec" >> "$GITHUB_OUTPUT"
-          media=$({ python3 --version; python3 -c 'import PIL,zlib,platform; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION,platform.machine())'; ffmpeg -version; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
+          media=$({ python3 --version; python3 -c 'import PIL,zlib,platform; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION,platform.machine())'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
           echo "media=$media" >> "$GITHUB_OUTPUT"
           # Immutable Git tree ID for source objects, separate from the optimizer.
           roster=$(git rev-parse HEAD:mugen-packs)
@@ -220,8 +225,10 @@ jobs:
       - name: Fetch and verify public GitHub release character sources
         if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true'
         run: python3 tools/release-character-sources.py materialize
+      # The release ZIPs alone are over 2 GiB. Avoid evicting shared
+      # conversion results to save a copy that only this PR could restore.
       - name: Save verified release source archive cache
-        if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true' && steps.release_source_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild
+        if: github.event_name != 'pull_request' && steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true' && steps.release_source_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
@@ -248,6 +255,7 @@ jobs:
         run: |
           python3 tools/build-cache-v3.py selftest
           python3 tools/build-promotion-v4.py selftest
+          python3 tools/tests/build.py
           python3 tools/release-character-sources.py selftest
           python3 tools/tests/combat.py
           node --test tools/tests/offline.mjs
@@ -270,8 +278,14 @@ jobs:
         working-directory: _fiiight
         env:
           BOP_ENGINE_CACHE_HIT: ${{ steps.engine_cache.outputs.cache-hit }}
+          BOP_MEDIA_CACHE: ${{ !inputs.force_rebuild && '.bop-media-cache' || '' }}
         run: |
           set -euo pipefail
+          if [ -n "$BOP_MEDIA_CACHE" ]; then
+            export BOP_MEDIA_CACHE="../$BOP_MEDIA_CACHE"
+            ZIPOPT=$(python3 ../tools/optimize-native.py zip-options .)
+            export ZIPOPT
+          fi
           cache=../_bop-engine-cache
           if [ "$BOP_ENGINE_CACHE_HIT" = true ] &&
              [ -f "$cache/ikemen.wasm" ] && [ -f "$cache/sha256" ] &&
@@ -300,12 +314,14 @@ jobs:
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         env:
           BOP_RANGE_CACHE: .bop-range-cache
+          BOP_MEDIA_CACHE: ${{ !inputs.force_rebuild && '.bop-media-cache' || '' }}
           BOP_FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
           # A partial failed restore must never be mixed into a new build.
           rm -rf _bop-native
-          mkdir -p _bop-native
-          cp -a _fiiight/web/. _bop-native/
+          # Packaging consumes the temporary ZIP and WASM. Avoid copying
+          # several GiB on the same filesystem just to unlink them.
+          mv _fiiight/web _bop-native
           sed -i '/script src="assets-cdn.js"/d' _bop-native/index.html
           sed -i 's/<title>Fighting Game Engine<\/title>/<title>Battle of Power - MUGEN<\/title>/' _bop-native/index.html
           rm -rf _bop-native/test
@@ -406,7 +422,9 @@ jobs:
                   count+=1
           print('Deduplicated identical deployment blobs:',count)
           PY
-          tar -cf _handoff/site.tar _site _cloudflare-assets tools/optimize-native.py tools/cloudflare-assets.py tools/build-promotion-v4.py
+          # Carry the unfinalized shell for main's native cache. Its blobs
+          # already exist in the qualified site, so never archive them twice.
+          tar --exclude='_bop-native/asset-blobs' -cf _handoff/site.tar _site _cloudflare-assets _bop-native tools/optimize-native.py tools/cloudflare-assets.py tools/build-promotion-v4.py
           (cd _handoff && sha256sum site.tar > site.tar.sha256)
       - name: Upload exact release to independent runners
         uses: actions/upload-artifact@v4
@@ -456,8 +474,31 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      # PR-scoped Actions caches cannot be restored by a later PR. Carry
+      # only data that can be independently checked against the next inputs.
+      - name: Stage reusable conversions for an exact merge
+        id: cache_bundle
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.native_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: tar -cf _handoff/cache.tar .bop-media-cache .bop-range-cache
+      - name: Upload temporary build caches
+        id: cache_upload
+        if: steps.cache_bundle.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: bop-intermediates-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _handoff/cache.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
       - name: Record exact promotion receipt
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          BOP_NATIVE_ID: ${{ steps.keys.outputs.native }}
+          BOP_MEDIA_ID: ${{ steps.keys.outputs.media }}
+          BOP_CODEC_ID: ${{ steps.keys.outputs.codec }}
+          BOP_CACHE_UPLOADED: ${{ steps.cache_upload.outcome == 'success' }}
         run: python3 tools/build-promotion-v4.py record
       - name: Upload promotion receipt
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -644,6 +685,65 @@ jobs:
           else
             test "$BOP_BUILD" = success && test "$BOP_QUALIFY" = success
           fi
+  share_caches:
+    name: Save verified build caches on main
+    needs: promotion
+    if: needs.promotion.outputs.reuse == 'true' && needs.promotion.outputs.cache_artifact != ''
+    # Independent of publication. Failure only makes the next build colder.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /tools/build-promotion-v4.py
+            /tools/optimize-native.py
+            /tools/cloudflare-assets.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.promotion.outputs.cache_artifact }}
+          run-id: ${{ needs.promotion.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: _handoff
+      - name: Validate cache provenance, digest and paths
+        env:
+          BOP_PROMOTION_RECEIPT: ${{ needs.promotion.outputs.receipt }}
+        run: python3 tools/build-promotion-v4.py unpack_cache
+      - uses: actions/cache/save@v4
+        with:
+          path: .bop-media-cache
+          key: bop-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.promotion.outputs.media }}-${{ needs.promotion.outputs.native }}
+      - uses: actions/cache/save@v4
+        with:
+          path: .bop-range-cache
+          key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.promotion.outputs.codec }}-${{ needs.promotion.outputs.native }}
+      # For a lightweight deployment, warm the native cache here while
+      # publish verifies the remote assets. Full deployments already have
+      # these files on the publisher, which saves them without a second download.
+      - uses: actions/download-artifact@v4
+        if: needs.promotion.outputs.asset_deploy == 'false'
+        with:
+          name: bop-site-${{ needs.promotion.outputs.run_id }}
+          run-id: ${{ needs.promotion.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: _handoff
+      - name: Verify full native qualification artifact
+        if: needs.promotion.outputs.asset_deploy == 'false'
+        env:
+          BOP_PROMOTION_RECEIPT: ${{ needs.promotion.outputs.receipt }}
+        run: |
+          python3 tools/build-promotion-v4.py unpack_native
+          cp -al _site/native/asset-blobs _bop-native/
+      - uses: actions/cache/save@v4
+        if: needs.promotion.outputs.asset_deploy == 'false'
+        with:
+          path: _bop-native
+          key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.promotion.outputs.native }}
   publish:
     name: Publish qualified release
     permissions:
@@ -687,6 +787,18 @@ jobs:
         env:
           BOP_PROMOTION_RECEIPT: ${{ needs.promotion.outputs.receipt }}
         run: python3 tools/build-promotion-v4.py unpack
+      - name: Reuse qualified blobs in the unfinalized native cache
+        id: native_seed
+        if: needs.promotion.outputs.reuse == 'true' && env.BOP_ASSET_DEPLOY == 'true'
+        continue-on-error: true
+        run: cp -al _site/native/asset-blobs _bop-native/
+      - name: Save promoted native build for future pull requests
+        if: steps.native_seed.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: _bop-native
+          key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.promotion.outputs.native }}
       - name: Verify and unpack newly qualified release
         if: needs.promotion.outputs.reuse != 'true'
         run: |

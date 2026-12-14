@@ -464,6 +464,98 @@ def fighter_download_limit_mib(fighter_id):
     return BOP_FIGHTER_DOWNLOAD_LIMITS_MIB.get(fighter_id, 100)
 
 
+def split_candidate(path, size):
+    return (size >= BOP_SPLIT_MIN and path.lower().startswith(('chars/', 'stages/'))
+            and path.lower().endswith(('.sff', '.snd')))
+
+
+def zip_index_path():
+    root = os.environ.get('BOP_MEDIA_CACHE')
+    return Path(root) / 'zip-index.json' if root else None
+
+
+@lru_cache(maxsize=1)
+def previous_zip_entries():
+    # Only the legacy whole-file descriptor is reused. The actual published
+    # blocks always come from the new ZIP and pass normal range validation.
+    path = zip_index_path()
+    if path:
+        try:
+            envelope = json.loads(path.read_text())
+            data = envelope['entries']
+            if hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest() != envelope['sha256']:
+                return {}
+            for e in data:
+                if (not isinstance(e['path'], str) or e['method'] not in (0, 8)
+                        or not all(type(e[k]) is int for k in ('raw', 'crc', 'bytes'))
+                        or not 0 < e['bytes'] <= e['raw']
+                        or not all(re.fullmatch('[0-9a-f]{64}', e[k]) for k in ('sha', 'rawSha'))):
+                    return {}
+            return {e['path']: e for e in data}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return {}
+
+
+def save_zip_entries(entries):
+    path = zip_index_path()
+    if path:
+        data = [{k: e[k] for k in ('path', 'rawSha', 'raw', 'crc', 'sha', 'bytes', 'method')}
+                for e in entries if e.get('ranges')]
+        checksum = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({'entries': data, 'sha256': checksum}))
+        except OSError as exc:
+            print('Optional ZIP index write skipped:', exc)
+
+
+def zip_options(upstream):
+    # Info-ZIP's -n is a colon-separated list of literal suffixes. Only
+    # include simple, complete relative paths, never arbitrary ZIP options.
+    stored = []
+    for name, entry in previous_zip_entries().items():
+        if (not re.fullmatch(r'[a-zA-Z0-9_./ ()-]+', name) or '..' in PurePosixPath(name).parts
+                or not split_candidate(name, entry['raw'])):
+            continue
+        source = upstream / 'content' / name
+        if source.is_file() and source.stat().st_size == entry['raw']:
+            with source.open('rb') as f:
+                if hashlib.file_digest(f, 'sha256').hexdigest() == entry['rawSha']:
+                    stored.append(name)
+    return '-n ".Z:.zip:.zoo:.arc:.lzh:.arj:' + ':'.join(stored) + '"' if stored else ''
+
+
+def package_entry(z, source, e, blobs):
+    path = e.filename
+    source.seek(e.header_offset)
+    header = source.read(30)
+    if header[:4] != b'PK\x03\x04':
+        raise ValueError('Bad local header')
+    name_len, extra_len = struct.unpack_from('<HH', header, 26)
+    source.seek(name_len + extra_len, 1)
+    payload = source.read(e.compress_size)
+    if len(payload) != e.compress_size:
+        raise ValueError('Truncated ZIP entry')
+    sha = hashlib.sha256(payload).hexdigest()
+    entry = {'path': path, 'bytes': e.compress_size, 'raw': e.file_size,
+             'method': e.compress_type, 'crc': e.CRC, 'sha': sha}
+    if split_candidate(path, e.file_size):
+        original = z.read(e)  # validates ZIP headers and CRC, including for stored entries
+        previous = previous_zip_entries().get(path)
+        if (e.compress_type == zipfile.ZIP_STORED and previous
+                and previous['rawSha'] == sha and previous['crc'] == e.CRC
+                and previous['raw'] == len(original)):
+            # Retain the original compressed hash for devices with legacy
+            # whole-file caches. The temporary stored entry isn't published.
+            entry.update({k: previous[k] for k in ('bytes', 'method', 'sha')})
+        return entry, split_archive(blobs, entry, original)
+    target = blobs / (sha + '.bin')
+    if not target.exists():
+        target.write_bytes(payload)
+    return entry, []
+
+
 def package(web):
     ui=Path(__file__).resolve().parents[1]/'_fiiight'/'bop-ui'
     if ui.is_dir(): shutil.copytree(ui,web/'bop-ui',dirs_exist_ok=True)
@@ -480,22 +572,12 @@ def package(web):
             if path.casefold() in seen: raise ValueError('Duplicate asset path: '+path)
             seen.add(path.casefold())
             if e.compress_type not in (0,8) or e.flag_bits&1: raise ValueError('Unsupported ZIP entry: '+path)
-            source.seek(e.header_offset); header=source.read(30)
-            if header[:4]!=b'PK\x03\x04': raise ValueError('Bad local header')
-            name_len,extra_len=struct.unpack_from('<HH',header,26)
-            source.seek(name_len+extra_len,1)
-            raw=source.read(e.compress_size)
-            if len(raw)!=e.compress_size: raise ValueError('Truncated ZIP entry')
-            sha=hashlib.sha256(raw).hexdigest(); target=blobs/(sha+'.bin')
-            entry={'path':path,'bytes':e.compress_size,'raw':e.file_size,'method':e.compress_type,'crc':e.CRC,'sha':sha}
+            entry, parts = package_entry(z, source, e, blobs)
             entries.append(entry)
-            if e.file_size>=BOP_SPLIT_MIN and path.lower().startswith(('chars/','stages/')) and p.suffix.lower() in ('.sff','.snd'):
-                original=z.read(e)
-                parts=split_archive(blobs,entry,original)
+            if parts:
                 entries.extend(parts);dirs.append(path+'.bopblock')
-                range_report.append({'file':path,'oldBytes':e.compress_size,'newBytes':entry['rangeBytes'],'blocks':len(entry['ranges'])})
+                range_report.append({'file':path,'oldBytes':entry['bytes'],'newBytes':entry['rangeBytes'],'blocks':len(entry['ranges'])})
                 print('Resumable archive:',range_report[-1],flush=True)
-            elif not target.exists(): target.write_bytes(raw)
         groups,select=catalogue(z,entries,stages)
         stage_deps={}
         for stage in stages:
@@ -566,6 +648,7 @@ def package(web):
     (web/'bop-network-report.json').write_text(json.dumps({'release':GAME_VERSION,'ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
     patch_shell(web)
     prune_range_cache()
+    save_zip_entries(entries)
     # Do not publish duplicate bulk data. Keep raw input in the upstream build checkout.
     (web/'content.zip').unlink(); wasm.unlink()
     print(f'Engine transfer: {engine["bytes"]} -> {engine["gzipBytes"]} bytes; {len(groups)} content groups')
@@ -1293,17 +1376,34 @@ def load_preoptimized(upstream):
         print('Verified preoptimized inputs:',marker.parent.name,len(data['assets']),flush=True)
     return ready
 
+def optimize_sprites(upstream, preoptimized):
+    # Each conversion owns one file. Bound the number of large SFFs resident
+    # at once and keep the report in the same order as the serial build.
+    paths = sorted(p for p in (upstream/'content/chars').rglob('*')
+                   if p.suffix.lower() == '.sff' and p.is_file())
+
+    def convert(p):
+        name = str(p.relative_to(upstream))
+        if p in preoptimized:
+            return dict(preoptimized[p], file=name, preoptimized=True)
+        original = p.read_bytes()
+        converted, result = bopbuild_sprite(original)
+        if converted != original:
+            p.write_bytes(converted)
+        return dict(result, file=name)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, os.cpu_count() or 1)) as pool:
+        report = list(pool.map(convert, paths))
+    for result in report:
+        print('Fast indexed sprites:', result, flush=True)
+    return report
+
+
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);expansion_tuning=bop43_apply(upstream);bop44_apply(upstream,expansion_tuning);universal_tuning=bop50_prepare(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);bop43_verify_profiles(v28_report,expansion_tuning);bop50_certify(upstream,v28_report,universal_tuning);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');fast_report=[];preoptimized=load_preoptimized(upstream)
+    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);expansion_tuning=bop43_apply(upstream);bop44_apply(upstream,expansion_tuning);universal_tuning=bop50_prepare(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);bop43_verify_profiles(v28_report,expansion_tuning);bop50_certify(upstream,v28_report,universal_tuning);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');preoptimized=load_preoptimized(upstream)
     health_report=bop4000_health(upstream)
-    for p in sorted((upstream/'content/chars').rglob('*')):
-        if p.is_file() and p.suffix.lower()=='.sff':
-            if p in preoptimized:
-                fast_report.append(dict(preoptimized[p],file=str(p.relative_to(upstream)),preoptimized=True));continue
-            original=p.read_bytes();converted,result=bopbuild_sprite(original)
-            if converted!=original:p.write_bytes(converted)
-            result['file']=str(p.relative_to(upstream));fast_report.append(result);print('Fast indexed sprites:',result,flush=True)
+    fast_report = optimize_sprites(upstream, preoptimized)
     texture_report=build_texture_plans(upstream);report=[];menus=[]
     for p in sorted((upstream/'content/chars').rglob('*')):
         if not p.is_file():continue
@@ -1332,7 +1432,10 @@ def prepare_v10(upstream):
 def verify_site(site):
     web=site/'native'; m=json.loads((web/'bop-manifest.json').read_text()); blobs=web/'asset-blobs'; checked=set()
     bypath={e['path']:e for e in m['entries']}
+    verified_parts = set()
     for e in m['entries']:
+        if e['path'] in verified_parts:
+            continue
         if e.get('ranges'):
             offset=0;pieces=[];transfer=0
             for i,r in enumerate(e['ranges']):
@@ -1340,6 +1443,9 @@ def verify_site(site):
                 assert part['path']==e['path']+'.bopblock/'+f'{i:06d}' and part['parent']==e['path'] and part['offset']==offset and r['offset']==offset, e['path']
                 assert all(part[k]==r[k] for k in ('sha','raw','bytes')),e['path']
                 piece=decoded_blob(blobs,part);pieces.append(piece);offset+=len(piece);transfer+=part['bytes']
+                # The same entry follows its parent in the flat manifest.
+                # Its digest, decoded length and CRC have all been checked.
+                verified_parts.add(part['path'])
             decoded=b''.join(pieces)
             assert offset==e['raw'] and transfer==e['rangeBytes'] and hashlib.sha256(decoded).hexdigest()==e['rawSha'] and zlib.crc32(decoded)&0xffffffff==e['crc'],e['path']
             if e['path'].lower().endswith('.sff'):
@@ -7782,5 +7888,5 @@ def bopci_shard(site):
     print('DISTRIBUTED QUALIFICATION PASSED:',selected,flush=True)
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['prepare','package','finalize','verify','smoke','selftest','ci-plan','ci-shard']); parser.add_argument('path',type=Path); args=parser.parse_args()
-    {'prepare':prepare_v10,'package':package,'finalize':finalize,'verify':verify_site,'smoke':browser_smoke,'selftest':native_selftest,'ci-plan':bopci_plan,'ci-shard':bopci_shard}[args.action](args.path)
+    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['zip-options','prepare','package','finalize','verify','smoke','selftest','ci-plan','ci-shard']); parser.add_argument('path',type=Path); args=parser.parse_args()
+    {'zip-options':lambda root: print(zip_options(root)), 'prepare':prepare_v10,'package':package,'finalize':finalize,'verify':verify_site,'smoke':browser_smoke,'selftest':native_selftest,'ci-plan':bopci_plan,'ci-shard':bopci_shard}[args.action](args.path)
