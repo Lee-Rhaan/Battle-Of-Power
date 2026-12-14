@@ -1615,7 +1615,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                     candidate.click(timeout=3000);break
             page.wait_for_timeout(500)
         # Record native callbacks in addition to the UI's normal behaviour.
-        page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap','flightState','flightOwn','expansionRecovery','flightLife','flightLifeMax','flightPower','flightPause','flightHelpers','attackTicks','special','super','form','counter','mobility','charge','eligibleRoute','persistentForm','damageWindow'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>16000)l.shift();}return ev(k,n,s,v);};}""")
+        page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap','flightState','flightTime','flightAnim','flightElem','flightOwn','opponentDamage','foreignLock','heldAnimation','stateCycle','stateLoopLimit','invalidProjectile','expansionRecovery','flightLife','flightLifeMax','flightPower','flightPause','flightHelpers','attackTicks','special','super','form','counter','mobility','charge','eligibleRoute','persistentForm','damageWindow'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>16000)l.shift();}return ev(k,n,s,v);};}""")
         def btn(name): return page.get_by_role('button',name=name,exact=True)
         def pick_two():
             cards=page.locator('#bop-cup-ui .home-pick')
@@ -1951,6 +1951,24 @@ def native_selftest(upstream):
         d=Path(tmp);src=upstream/'engine/src'
         for name in ('bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
             shutil.copyfile(src/name,d/name)
+        (d/'stall_test.go').write_text('package main\nimport "testing"\n'+BOP_STALL_GO+r'''
+func TestCombatProgress(t *testing.T) {
+ for _,kind:=range []string{"foreignLock","heldAnimation","stateCycle","free","moving","animated","paused"} {
+  var w bopStallWatch
+  got:=""
+  for i:=int32(0);i<1500;i++ {
+   state,elem,x:=int32(500),int32(1),float32(0)
+   if kind=="foreignLock" || kind=="stateCycle" {state+=i%2}
+   if kind=="animated" {elem+=i%3}
+   if kind=="moving" {x=float32(i)}
+   if e:=w.sample(kind!="foreignLock",kind=="paused",kind=="free",state,1,elem,x,0);e!="" {got=e;break}
+  }
+  want:=""
+  if kind=="foreignLock" || kind=="heldAnimation" || kind=="stateCycle" {want=kind}
+  if got!=want {t.Fatalf("%s: got %q, want %q",kind,got,want)}
+ }
+}
+''')
         (d/'stub.go').write_text(r'''package main
 import ("fmt";"os";"io")
 var bopTestOpens []string
@@ -3191,6 +3209,39 @@ def bop30_tune_clone(clone,kind,num):
 
 # No direct hitpoint, energy, damage, collision or winner modifications.
 # All values below are preferences and timers consumed by native entry triggers.
+# Pure, bounded observer shared with the native and WASM fixture tests. One
+# update per simulation tick, independent of rendering speed or the round clock.
+BOP_STALL_GO=r'''
+type bopStallWatch struct {
+ foreign,held,cycle,changes int32
+ last,previous,anim,elem int32
+ x,y float32
+}
+
+func (w *bopStallWatch) sample(own,paused,free bool,state,anim,elem int32,x,y float32) string {
+ if paused {return ""}
+ if !own {
+  w.foreign++;w.held=0;w.cycle=0;w.changes=0
+  if w.foreign==720 {return "foreignLock"}
+  return ""
+ }
+ w.foreign=0
+ if free || x!=w.x || y!=w.y {
+  *w=bopStallWatch{last:state,previous:state,anim:anim,elem:elem,x:x,y:y}
+  return ""
+ }
+ if state==w.last && anim==w.anim && elem==w.elem {w.held++} else {w.held=0}
+ if state!=w.last {
+  if state!=w.previous {w.cycle=0;w.changes=0}
+  w.previous=w.last;w.last=state;w.changes++
+ }
+ w.cycle++;w.anim=anim;w.elem=elem
+ if w.held==720 {return "heldAnimation"}
+ if w.cycle>=720 && w.changes>=12 {w.cycle=0;w.changes=0;return "stateCycle"}
+ return ""
+}
+'''
+
 BOP30_GO=r'''
 // Expansion-only: recover verified prolonged foreign-state or extreme-position stalls.
 // No HP/meter edits. Native state transitions execute in CNS, not from render code.
@@ -3240,6 +3291,13 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  own:=c.ss.sb.playerNo==c.playerNo
  c.mapArray["bop33_own"]=0;if own {c.mapArray["bop33_own"]=1}
  c.mapArray["bop40_clock"]=float32(tick+1)
+ // Observe only. Never cancel a throw, force an idle state or edit life.
+ elem:=int32(-1);if c.anim!=nil {elem=c.anim.curelem}
+ paused:=sys.supertime>0 || c.pauseBool || c.pause() || c.hitPause()
+ free:=c.ctrl() || c.inGuardState() || c.ss.stateType==ST_L
+ if event:=m.bopStall.sample(own,paused,free,c.ss.no,c.animNo,elem,c.pos[0],c.pos[1]);event!="" {
+  bop29Event(event,"",c.teamside+1,c.ss.no)
+ }
  if bop44Expansion(c) {bop44Watch(c,m,own)}
  if own {
   if a,ok:=profile.abilities[c.ss.no];ok {
@@ -3272,7 +3330,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  if c.ss.moveType==MT_I && bop29Kind(c)!="charge" {m.bop30IdleGain+=gain}
  if c.powerMax>0 {m.bop30MeterSum+=int32(1000*bop30Bound(float32(power)/float32(c.powerMax),0,1));if power>=c.powerMax {m.bop30Full++}}
  if c.ss.moveType==MT_H || c.ss.stateType==ST_L {m.bop30Stun++;m.bop32StunRun++;m.bop32StunPeak=Max(m.bop32StunPeak,m.bop32StunRun)} else {m.bop32StunRun=0}
- if c.ss.moveType==MT_A {m.bop30Attack++}
+ if own && c.ss.moveType==MT_A {m.bop30Attack++}
  if m.bop30Ticks>=60 {
   bop29Event("stunPeak","",c.teamside+1,m.bop32StunPeak)
   bop29Event("sampleTicks","",c.teamside+1,m.bop30Ticks);bop29Event("stunTicks","",c.teamside+1,m.bop30Stun);bop29Event("attackTicks","",c.teamside+1,m.bop30Attack);bop29Event("damageTaken","",c.teamside+1,m.bop30Damage)
@@ -3703,6 +3761,9 @@ func bop33Frame(s *System) {
   if c.teamside<0 || c.teamside>1 || !c.activelyFighting(){continue}
   side:=c.teamside+1
   bop29Event("flightState","",side,c.ss.no)
+  bop29Event("flightTime","",side,c.ss.time)
+  bop29Event("flightAnim","",side,c.animNo)
+  if c.anim!=nil {bop29Event("flightElem","",side,c.anim.curelem)}
   bop29Event("flightLife","",side,c.life)
   bop29Event("flightLifeMax","",side,c.lifeMax)
   bop29Event("flightPower","",side,c.getPower())
@@ -3857,6 +3918,24 @@ def bop33_selftest():
 
 
 def patch_bop30(upstream,profiles):
+    char=upstream/'engine/src/char.go'
+    apply_damage='c.lifeAdd(-float64(c.ghv.damage), true, true)'
+    # Report actual life lost at the native hit/guard application point. Ignore
+    # self-costs, helper victims and healing. The GetHitVar owner includes projectiles.
+    observed="""before := c.life
+                c.lifeAdd(-float64(c.ghv.damage), true, true)
+                attacker := c.ghv.playerno
+                if before > c.life && c.helperIndex == 0 && c.teamside >= 0 && c.teamside < 2 &&
+                    attacker >= 0 && attacker < MaxSimul*2 && attacker&1 != c.teamside && sys.roundState() == 2 {
+                    bop29Event("opponentDamage", "", 2-c.teamside, before-c.life)
+                }"""
+    source=once(char.read_text(),apply_damage,observed,'opponent hit telemetry')
+    for anchor,event in (
+        ('if sys.changeStateNest >= MaxLoop {','bop29Event("stateLoopLimit", "", c.teamside+1, c.ss.no)'),
+        ('if p.anim == nil && c.anim != nil {','if p.animNo >= 0 {bop29Event("invalidProjectile", "", c.teamside+1, p.animNo)}'),
+    ):
+        source=once(source,anchor,anchor+'\n\t\t'+event,event)
+    char.write_text(source)
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
     s=once(s,'import ("path"; "strings")','import ("path"; "strings"; "time")','V3.0 strategy RNG')
     s=once(s,' maxCombo int32',''' maxCombo int32
@@ -3879,6 +3958,7 @@ def patch_bop30(upstream,profiles):
  bop42Recent map[int32]int32
  bop42GoalPower,bop42GoalProgress int32
  bop44Stall int32
+ bopStall bopStallWatch
  bop40Tried map[int32]int32
  bop40Eligible map[int32]bool
  bop40Ready map[int32]bool''','V3.0 strategy memory')
@@ -3895,7 +3975,7 @@ def patch_bop30(upstream,profiles):
             if item['kind'] in BOP30_KINDS and item['state'] not in abilities and (item['source']=='profile' or item['candidate']):abilities[item['state']]=item['kind']
         entries=','.join(str(n)+':{'+json.dumps(k)+','+json.dumps('bop30_cd_'+str(n))+','+json.dumps('bop30_seen_'+str(n))+','+str(bopbleach_cooldown(key,n,k,260 if key=='majin_buu' and n in (400,620) else rest[k]))+'}' for n,k in sorted(abilities.items()))
         lines.append(json.dumps(key)+':{[6]float32{'+','.join(map(str,weights))+'},map[int32]bop30Ability{'+entries+'}},')
-    s+='\n'+bop50_go(BOP30_GO,profiles)+'\n'+BOP31_GO+'\nvar bop30Profiles=map[string]bop30ProfileData{\n'+'\n'.join(lines)+'\n}\n'
+    s+='\n'+BOP_STALL_GO+'\n'+bop50_go(BOP30_GO,profiles)+'\n'+BOP31_GO+'\nvar bop30Profiles=map[string]bop30ProfileData{\n'+'\n'.join(lines)+'\n}\n'
     p.write_text(s)
 
 
@@ -4620,6 +4700,7 @@ def apply_bop28(upstream):
             new.insert(0,'\n[State -2, BOP28 charge exit]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && StateNo = 99605 && Time >= 20\ntrigger1 = Power >= PowerMax\ntrigger2 = P2BodyDist X < 55 || InGuardDist || (enemynear, NumProj) > 0\ntrigger3 = Time >= 240\nvalue = 99606\n\n');r['chargeExit']+=1
         insertion.write_bytes((raw[:m.end()]+''.join(new)+raw[m.end():]).encode('latin1'))
         bop41_character_repairs(key,files,insertion,r)
+        if key in BOP_STREET_KEYS:bopstreet_protect_charge(files)
         report[key]=r
     print('V3.0 ability availability summary:',json.dumps({k:{'personality':v['personality'],'additionalRoutes':{kind:len(v[kind]) for kind in BOP30_KINDS},'catalogStates':len(v['catalog']),'skipped':v['skipped']} for k,v in report.items()}),flush=True)
     return report
@@ -5503,41 +5584,57 @@ def bop_idle_visible_heights(data,wanted):
     return result
 
 
-def bop_idle_body_height(body):
-    import statistics
-    # Use the largest individual hurtbox per declaration, not the union of
-    # outlying weapon or aura boxes. Idle hurtboxes are source-space evidence.
-    heights=[];boxes=[]
+def bop_idle_body_height(boxes):
+    # Clsn2 often splits the head, torso and legs across several rectangles.
+    # Merge touching vertical spans, ignoring detached aura/effect boxes.
+    spans=[]
+    for top,bottom in sorted(boxes):
+        if spans and top<=spans[-1][1]+1:
+            spans[-1]=(spans[-1][0],max(bottom,spans[-1][1]))
+        else:spans.append((top,bottom))
+    return max((b-a for a,b in spans if 8<=b-a<=8192),default=None)
+
+
+def bop_idle_frames(body):
+    default=[];local=None;active=None;remaining=0
     for line in body.splitlines():
         line=line.split(';',1)[0].strip()
-        if re.match(r'(?i)^clsn2(?:default)?\s*:',line):
-            if boxes:heights.append(max(boxes))
-            boxes=[]
-        m=re.fullmatch(r'(?i)clsn2\[\d+\]\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)',line)
-        if m:
-            h=abs(int(m[4])-int(m[2]))
-            if 8<=h<=8192:boxes.append(h)
-    if boxes:heights.append(max(boxes))
-    return statistics.median(heights) if heights else None
+        decl=re.fullmatch(r'(?i)clsn2(default)?\s*:\s*(\d+)',line)
+        if decl:
+            active=[];remaining=int(decl[2])
+            if decl[1]:default=active
+            else:local=active
+            continue
+        box=re.fullmatch(r'(?i)clsn2\s*\[\s*\d+\s*\]\s*=\s*-?\d+\s*,\s*(-?\d+)\s*,\s*-?\d+\s*,\s*(-?\d+)',line)
+        if box and remaining:
+            active.append(tuple(sorted((int(box[1]),int(box[2])))))
+            remaining-=1
+        frame=re.match(r'^(-?\d+)\s*,\s*(-?\d+)\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*-?\d+',line)
+        if frame:
+            yield (int(frame[1]),int(frame[2])),bop_idle_body_height(default if local is None else local)
+            local=None;remaining=0
 
 
-def bop50_measure(d,refs,visible=True):
+def bop50_measure(d,refs,visible=True,details=None):
     import statistics
     data=bop27_path(d,refs['sprite']).read_bytes();sizes=bop50_sprite_sizes(data)
     air=bop27_path(d,refs['anim']).read_text(encoding='latin1')
     idle=bop50_section(air,'Begin Action 0')
     if not idle:raise ValueError(f'{d.name}: no idle AIR action 0 in {refs["anim"]}')
-    frames=[];keys=[]
-    for line in idle[2].splitlines():
-        m=re.match(r'^\s*(\d+)\s*,\s*(\d+)\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*(-?\d+)',line)
-        if m and (dim:=sizes.get((int(m[1]),int(m[2])))) and 4<=dim[1]<=8192:keys.append((int(m[1]),int(m[2])))
-    visible_heights=bop_idle_visible_heights(data,set(keys)) if visible else {}
-    body=bop_idle_body_height(idle[2]) if visible else None
-    for key in keys:
-        canvas=sizes[key][1];height=visible_heights.get(key)
-        if body and 0.35*canvas<=body<=1.15*canvas:
-            if height is None or height>body*1.25:height=body
-        frames.append(height or canvas)
+    keys=[(key,body) for key,body in bop_idle_frames(idle[2]) if sizes.get(key) and 4<=sizes[key][1]<=8192]
+    visible_heights=bop_idle_visible_heights(data,{key for key,_ in keys}) if visible else {}
+    frames=[];canvases=[];sources={'pixels':0,'body':0,'canvas':0};disagreements=0
+    for key,body in keys:
+        canvas=sizes[key][1];canvases.append(canvas)
+        height=visible_heights.get(key)
+        if height is not None and height<=canvas:
+            sources['pixels']+=1
+            if body and abs(body-height)>.25*height:disagreements+=1
+        elif visible and body and .35*canvas<=body<=1.15*canvas:
+            height=body;sources['body']+=1
+        else:
+            height=canvas;sources['canvas']+=1
+        frames.append(height)
     if not frames:raise ValueError(f'{d.name}: idle sprites unresolved in {refs["anim"]}')
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
     if not sec:raise ValueError('No CNS Size section')
@@ -5551,12 +5648,15 @@ def bop50_measure(d,refs,visible=True):
     width=float(coord.split(',')[0]) if coord else 320.
     if not 80<=width<=4096:raise ValueError('Unsupported localcoord')
     h=statistics.median(frames)*sy*320/width
+    if details is not None:
+        details.update(heightSources=sources,bodyDisagreements=disagreements,
+                       canvasHeight320=round(statistics.median(canvases)*sy*320/width,2))
     return p,raw,sec,sx,sy,h,len(frames)
 
 
 def bop50_scale(d,refs,target,exact=False):
-    p,raw,sec,sx,sy,h,frames=bop50_measure(d,refs)
-    canvas=bop50_measure(d,refs,visible=False)[5]
+    details={}
+    p,raw,sec,sx,sy,h,frames=bop50_measure(d,refs,details=details)
     # Never squash a fighter's aspect ratio. Keep sensible existing proportions;
     # extreme outliers are flagged for review rather than arbitrarily multiplied.
     ratio=1.0 if (target*.98<=h<=target*1.02 if exact else target*.85<=h<=target*1.15) else target/h
@@ -5569,7 +5669,11 @@ def bop50_scale(d,refs,target,exact=False):
             old=_bop25_field(body,field);new=bopscale_pair(old,ratio)
             if new is not None:body=_bop25_set(body,field,new)
         p.write_bytes((raw[:sec[0]]+body+raw[sec[1]:]).encode('latin1'))
-    return {'idleHeight320':round(h,2),'canvasHeight320':round(canvas,2),'target':round(target,2),'after':round(h*ratio,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
+    # Re-read the actual serialized CNS scale, including rounding and defaults.
+    after=bop50_measure(d,refs)[5] if ratio!=1 else h
+    if exact and abs(after-target)>target*.0201:
+        raise ValueError(f'{d.name}: written height {after:.3f} misses reference {target:.3f}')
+    return {**details,'idleHeight320':round(h,2),'target':round(target,2),'after':round(after,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
 
 
 def bop50_split(b,states):
@@ -6343,8 +6447,54 @@ def bopbeerus_scale_helper(files,ratio):
     return changed
 
 
+# Only these reviewed projectile actions use literal drawing scales, with
+# proj.doscale=0. The engine otherwise inherits the root's Clsn scale even
+# when the projectile has its own authored size. Do not touch dynamic formulas.
+BOP_BEN_PROJECTILES={1251:'1405',1400:'1405',1500:'1405',38401:'38402'}
+
+
+def bop_attack_scales(files,ratio,key):
+    report={'projectiles':0,'helperScales':0,'helperTransforms':0}
+    if key not in ('ben_ultimate_alien','beerus'):return report
+    seen=set()
+    def adjust(n,k,h,b):
+        if k!='state':return b
+        t=_bop25_field(b,'type').lower()
+        if key=='ben_ultimate_alien':
+            if t!='projectile' or n not in BOP_BEN_PROJECTILES:return b
+            pair=bopscale_pair(_bop25_field(b,'projscale'),ratio)
+            if (not pair or _bop25_field(b,'projanim')!=BOP_BEN_PROJECTILES[n]
+                or _bop25_field(b,'projclsnscale') or n in seen):
+                raise ValueError(f'{key}: unexpected projectile contract in {n}')
+            seen.add(n);report['projectiles']+=1
+            return _bop25_set(_bop25_set(b,'projscale',pair),'projclsnscale',pair)
+        if n==1000 and t=='helper' and _bop25_field(b,'stateno')=='1030':
+            # Hakai Ball already derives both sizes from helper 999999.
+            if not all(_bop25_field(b,'size.'+axis) for axis in ('xscale','yscale')):
+                raise ValueError('beerus: Hakai Ball size missing')
+            report['helperScales']+=1
+            return _bop25_set(b,'ownclsnscale','1')
+        if n==1030 and t=='transformclsn':raise ValueError('beerus: duplicate Hakai Ball transform')
+        if n==1030 and t=='angledraw':
+            scale=_bop25_field(b,'scale')
+            if not scale or not bop28_triggers(b):raise ValueError('beerus: missing Hakai Ball scale or timing')
+            report['helperTransforms']+=1
+            # TransformClsn resets each tick. Match each AngleDraw window,
+            # leaving the authored idle gap and the visual spin alone.
+            return (b.rstrip()+'\n\n[State 1030, BOP Hakai Ball collision]\ntype = TransformClsn\n'
+                    +''.join(f'{g} = {v}\n' for g,v in bop28_triggers(b))+'scale = '+scale+'\n\n')
+        return b
+    for p in files:_bop25_modify(p,adjust)
+    if key=='ben_ultimate_alien' and seen!=BOP_BEN_PROJECTILES.keys():
+        raise ValueError(key+': missing reviewed projectile states')
+    if key=='beerus' and (report['helperScales'],report['helperTransforms'])!=(1,2):
+        raise ValueError('beerus: unexpected Hakai Ball geometry')
+    return report
+
+
 def bopscale_geometry(files,ratio,key=''):
     report={'spawnOffsets':0,'rootBindings':0,'expressionOffsetsUnchanged':0,'nativeMultiplier':0}
+    report.update(bop_attack_scales(files,ratio,key))
     if abs(ratio-1)<.0001:return report
     if key=='beerus':report['nativeMultiplier']=bopbeerus_scale_helper(files,ratio)
     # Follow helper-only states through literal continuations; don't adjust their
@@ -6421,6 +6571,19 @@ def bopakuma_visuals(files):
     print('Akuma arena visibility:',json.dumps(r),flush=True);return r
 
 
+def bopstreet_protect_charge(files):
+    # Compile from the author's predicates first. This guard contains a hit-stun
+    # exception, not a requirement to be hit. Apply it to both native entries and
+    # the synthesized entries before their eligibility checks are generated.
+    state=BOP_STREET_CHARGE
+    for p in files:
+        def guard(n,k,h,b):
+            if k=='state' and n in (-1,-2,-3) and _bop25_field(b,'type').lower() in ('changestate','selfstate') and re.search(r'(?i)\b(?:ailevel|command)\b',' '.join(v for _,v in bop28_triggers(b))):
+                return _bop25_gate(b,f'!AILevel || IsHelper || StateNo != {state} || MoveType = H || RoundState != 2 || !Alive')
+            return b
+        _bop25_modify(p,guard)
+
+
 def bopstreet_charge(d,files):
     # These six packs have no registered native charging ability. Add an
     # interruptible, CPU-only BOP meter charge rather than fake a native move.
@@ -6428,12 +6591,6 @@ def bopstreet_charge(d,files):
     if any(n==state for p in files for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1'))):raise ValueError(d.name+': charge state collision')
     target=next((p for p in files if any(k=='statedef' and n==-2 for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')))),None)
     if target is None:raise ValueError(d.name+': missing negative state for charge')
-    for p in files:
-        def guard(n,k,h,b):
-            if k=='state' and n in (-1,-2,-3) and _bop25_field(b,'type').lower() in ('changestate','selfstate') and re.search(r'(?i)\b(?:ailevel|command)\b',' '.join(v for _,v in bop28_triggers(b))):
-                return _bop25_gate(b,f'!AILevel || IsHelper || StateNo != {state} || MoveType = H || RoundState != 2 || !Alive')
-            return b
-        _bop25_modify(p,guard)
     raw=target.read_text(encoding='latin1')
     anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
     if not anchor:raise ValueError(d.name+': missing charge insertion anchor')
@@ -6486,25 +6643,17 @@ ctrl = 1
 
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
-    metadata={x['id']:x for x in json.loads(status.read_text()).get('expansion',[])} if status.is_file() else {}
+    roster=set(json.loads(status.read_text())['roster'])
     directories=list(bop30_playable_dirs(upstream));new=[d for d in directories if d.name not in BOP50_REVIEWED]
-    import statistics
-    measured=[]
-    if new:
-        for d in directories:
-            if d.name not in BOP50_REVIEWED:continue
-            try:
-                h=bop50_measure(d,bop27_def(d))[5]
-                if 40<=h<=120:measured.append(h)
-            except (OSError,ValueError,KeyError,TypeError,struct.error):continue
+    selected={d.name for d in directories}
+    if selected!=roster:raise ValueError(f'Scale coverage differs from installed roster: {sorted(selected^roster)}')
     reference=next((d for d in directories if d.name=='m_bison'),None)
-    # Preserve the exact on-screen Bison size from build #278. Convert its
-    # previous canvas target to a visible-body target using the actual archive.
-    target=BOP_REFERENCE_HEIGHT
-    if reference is not None:
-        refs=bop27_def(reference);visible=bop50_measure(reference,refs)[5];canvas=bop50_measure(reference,refs,visible=False)[5]
-        target=visible*BOP_REFERENCE_HEIGHT/canvas
-        print('Bison body reference:',json.dumps({'visibleHeight':visible,'canvasHeight':canvas,'target':target}),flush=True)
+    if reference is None:raise ValueError('Missing M. Bison scale reference. Install the locked release packs before optimization.')
+    # Preserve Bison's build #278 size, converting its canvas target to visible pixels.
+    refs=bop27_def(reference);visible=bop50_measure(reference,refs)[5];canvas=bop50_measure(reference,refs,visible=False)[5]
+    target=visible*BOP_REFERENCE_HEIGHT/canvas
+    if not 30<=target<=115:raise ValueError('Bison target height out of bounds')
+    print('Bison body reference:',json.dumps({'visibleHeight':visible,'canvasHeight':canvas,'target':target}),flush=True)
     for d in new:
         refs=bop27_def(d)
         if not refs:raise ValueError(d.name+': canonical DEF required')
@@ -6512,10 +6661,12 @@ def bop50_prepare(upstream):
         if issues:raise ValueError(d.name+': '+ '; '.join(issues))
         if not files or not {'cmd','cns','sprite','anim'}<=refs.keys():raise ValueError(d.name+': incomplete source')
         if any(p.suffix.lower() not in ('.cmd','.cns','.st') for p in files):raise ValueError(d.name+': unsupported non-CNS local script; manual review required')
-        if not 30<=target<=115:raise ValueError(d.name+': target height out of bounds')
         BOP50_KEYS.add(d.name)
         if d.name=='uryu':bopuryu_dispatch(files)
-        scale=bop50_scale(d,refs,target,exact=True);scale['referenceSampleCount']=len(measured)
+        scale=bop50_scale(d,refs,target,exact=True)
+        if d.name=='ben_ultimate_alien':
+            size=bop50_section(bop27_path(d,refs['cns']).read_text(encoding='latin1'),'size')[2]
+            if _bop25_field(size,'proj.doscale') not in ('','0'):raise ValueError(d.name+': unexpected proj.doscale')
         geometry=bopscale_geometry(files,scale['factor'],d.name)
         ben_balance=bopben_balance(d,files,refs) if d.name in BOP_BEN_KEYS else None
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
@@ -6538,8 +6689,8 @@ def bop50_prepare(upstream):
             scale=bop50_scale(d,refs,target,exact=True)
             reviewed_scale[d.name]={'scale':scale,'geometry':bopscale_geometry(files,scale['factor'],d.name)}
         except (OSError,ValueError,KeyError,TypeError,struct.error) as e:
-            reviewed_scale[d.name]={'unresolved':str(e)};print('WARNING reviewed scale unresolved:',d.name,e,flush=True)
-    (upstream/'bop-reference-scale.json').write_text(json.dumps({'target':target,'reviewed':reviewed_scale,'universal':{k:v['scale'] for k,v in report.items()}},indent=2)+'\n')
+            raise ValueError(f'{d.name}: reviewed scale unresolved: {e}') from e
+    (upstream/'bop-reference-scale.json').write_text(json.dumps({'reference':reference.name,'target':target,'reviewed':reviewed_scale,'universal':{k:v['scale'] for k,v in report.items()}},indent=2)+'\n')
     print('Reviewed body scale:',json.dumps(reviewed_scale),flush=True)
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
@@ -6625,7 +6776,7 @@ def bop50_clone(key,kind,num,body,item):
     if manual and kind=='form' and not item.get('universalForm'):return None
     if manual and kind=='charge' and not ev.get('positiveMeter'):return None
     if manual and kind in ('special','super','counter') and not ev.get('attack'):return None
-    if re.search(r'(?i)(?:^|\s)movetype\s*=\s*H\b',tr):return None
+    if re.search(r'(?i)\bmovetype\s*=\s*H\b',tr):return None
     # Command-only free techniques are accepted only with actual attack/charge evidence,
     # intact source conditions, root control and a conservative range bound.
     return bop28_clone(key,kind,num,body,manual,strict_manual=False,audited=False,universal=bool(ev.get('attack') or ev.get('positiveMeter') or item.get('universalForm')))
@@ -6638,7 +6789,12 @@ def bop50_certify(upstream,profiles,report):
         candidates={a['state'] for a in p.get('catalog',[]) if a.get('candidate')}
         if p.get('rankedRoutes',0)!=len(actual):raise ValueError(k+': generated rank count mismatch')
         if not actual:raise ValueError(k+': no safe generated ability routes; review required before deployment')
-        if k in BOP_STREET_KEYS and BOP_STREET_CHARGE not in p.get('charge',[]):raise ValueError(k+': BOP charge route did not compile')
+        if k in BOP_STREET_KEYS:
+            if BOP_STREET_CHARGE not in p.get('charge',[]):raise ValueError(k+': BOP charge route did not compile')
+            attacks={a['state'] for a in p['catalog'] if a.get('universalEvidence',{}).get('attack')}
+            ranked=attacks & {n for kind in ('special','super','counter') for n in p.get(kind,[])}
+            if not ranked:raise ValueError(k+': no ranked offensive route with attack evidence')
+            r['rankedAttacks']=sorted(ranked)
         if k in BOP_DB_FORMS:
             recognized=set(p.get('form',[])) & BOP_DB_FORMS[k].keys()
             if not recognized:raise ValueError(k+': no source-reviewed Dragon Ball transformation route survived compilation')
@@ -6656,28 +6812,25 @@ def bop50_certify(upstream,profiles,report):
     return report
 
 
+BOP_COMBAT_FAILURES=('foreignLock','heldAnimation','stateCycle','stateLoopLimit','invalidProjectile','expansionRecovery')
+
+
 def bop50_match_result(key,events,result):
     if result not in ('completed','draw'):raise ValueError(key+': invalid native match result '+str(result))
     kinds=('special','super','form','counter','mobility','charge')
-    own={1:0,2:0};state={};hp={1:[],2:[]};pause=0
+    attacks={1:0,2:0};damage={1:0,2:0};state={}
     for event,_,side,value in events:
-        if event=='flightPause':pause=value
-        elif event=='flightState':
-            if state.get(side)!=value:own[side]=0
-            state[side]=value
-        elif event=='flightOwn':
-            own[side]=own.get(side,0)+1 if value==0 and pause<=0 else 0
-            if own[side]>=8:raise ValueError(f'{key}: prolonged foreign-state lock in native qualification; side={side}, state={state.get(side)}')
-        elif event=='flightLife' and side in hp:
-            if hp[side] and hp[side][-1]!=value:own={1:0,2:0}
-            hp[side].append(value)
-        elif event=='expansionRecovery':raise ValueError(f'{key}: emergency recovery required in native qualification; side={side}, state={value}, lastStates={state}')
+        if event in BOP_COMBAT_FAILURES:
+            raise ValueError(f'{key}: {event} in native qualification; side={side}, value={value}, lastStates={state}')
+        if side not in attacks:continue
+        if event=='flightState':state[side]=value
+        elif event=='attackTicks':attacks[side]+=value
+        elif event=='opponentDamage':damage[side]+=value
+    for side in attacks:
+        if attacks[side]<=0:raise ValueError(f'{key}: no owned attack observed for side {side}')
+        if damage[side]<=0:raise ValueError(f'{key}: no opponent damage observed for side {side}')
     observed={k:sorted({v for event,_,side,v in events if event==k and side==1}) for k in kinds}
-    attack_ticks=sum(v for event,_,side,v in events if event=='attackTicks' and side==1)
-    damage=any(len(set(values))>1 for values in hp.values())
-    if attack_ticks<=0 and not any(observed.values()):raise ValueError(key+': no attacks observed in native qualification')
-    if not damage:raise ValueError(key+': no HP change observed in native qualification')
-    return {'result':result,'attackTicks':attack_ticks,'observedAbilityStates':observed,'eligibleStates':sorted({v for e,_,side,v in events if e=='eligibleRoute' and side==1}),'persistentForms':sorted({v for e,_,side,v in events if e=='persistentForm' and side==1 and v>0}),'hpChanged':damage,'note':'One real match; not exhaustive move coverage'}
+    return {'result':result,'attackTicks':attacks[1],'attackTicksBySide':attacks,'opponentDamageBySide':damage,'observedAbilityStates':observed,'eligibleStates':sorted({v for e,_,side,v in events if e=='eligibleRoute' and side==1}),'persistentForms':sorted({v for e,_,side,v in events if e=='persistentForm' and side==1 and v>0}),'hpChanged':True,'note':'One real match; not exhaustive move coverage'}
 
 
 def bop50_selftest():
@@ -6689,7 +6842,7 @@ def bop50_selftest():
     assert bopscale_expr_pair('35*Helper(999999),Fvar(16),-36*Helper(999999),Fvar(16)',.5,'beerus') is None
     assert bopscale_expr_pair('35*Helper(999999),Fvar(16),-36',.5,'beerus')=='35*Helper(999999),Fvar(16), -18'
     assert bopscale_expr_pair('var(2)*20,-40',.5)=='(var(2)*20) * 0.50000, -20'
-    assert bop_idle_body_height('Clsn2Default: 2\nClsn2[0] = -12,-62,7,2\nClsn2[1] = -10,-21,0,-15\n')==64
+    assert bop_idle_body_height([(-62,2),(-21,-15)])==64
     # Numeric AIR aliases must resolve the standing animation, not action 010.
     air='[Begin Action 010]\n9,9,0,0,5\n[Begin Action 000]\n0,0,0,0,8\n[Begin Action 1]\n1,0,0,0,8\n'
     assert bop50_section(air,'Begin Action 0')[2]=='0,0,0,0,8\n'
@@ -6702,9 +6855,13 @@ def bop50_selftest():
     assert bop50_split(b.replace('Pos Y < 0','Random < 500'),{1200,1280}) is None
     assert bop50_split(b,{1280}) is None
     assert bop50_literals('type=VarSet\nvar(9) = 1\n')==[(9,1)]
-    events=[['flightLife','',1,1500],['flightLife','',1,1300],['attackTicks','',1,10],['special','',1,1234]]
+    events=[['attackTicks','',1,10],['attackTicks','',2,5],['special','',1,1234],
+            ['opponentDamage','',1,200],['opponentDamage','',2,20]]
     assert bop50_match_result('fixture',events,'completed')['observedAbilityStates']['special']==[1234]
-    for bad in (events+[['expansionRecovery','',1,410]], [['flightLife','',1,1500]]):
+    bad_traces=[events+[[kind,'',1,410]] for kind in BOP_COMBAT_FAILURES]
+    bad_traces.extend([events[:-1],events[1:]+[['charge','',1,889990]],
+                       events[:3]+[['flightLife','',1,4000],['flightLife','',1,3999]]])
+    for bad in bad_traces:
         try:bop50_match_result('fixture',bad,'completed')
         except ValueError:pass
         else:raise AssertionError('Unsafe qualification accepted')
@@ -7356,15 +7513,16 @@ def bopci_wait_match(page,label):
     predicate="""label=>{const t=window.__bopNavSmoke;if(!t)return false;
       const e=t.events,last=e.findLast(x=>x[0]==='heartbeat');
       const end=t.calls.find(x=>x[0]==='homeBattleEnd')||null;
-      const rejected=t.calls.find(x=>x[0]==='homeRejected')||null;
+      const rejected=t.calls.find(x=>x[0]==='homeRejected')||e.find(x=>__FAILURES__.includes(x[0]))||null;
       const now=performance.now(),token=JSON.stringify(last||null);
       const w=t.matchWatch||(t.matchWatch={token,at:now,logged:-Infinity,start:now});
       if(w.token!==token){w.token=token;w.at=now;}
-      const snapshot=()=>{const sides={};for(const kind of ['flightLife','flightState','flightPower','flightHelpers','flightOwn','flightPause'])for(const side of [0,1,2]){const row=e.findLast(x=>x[0]===kind&&x[2]===side);if(row)(sides[side]??={})[kind]=row[3];}
+      const snapshot=()=>{const sides={};for(const kind of ['flightLife','flightState','flightTime','flightAnim','flightElem','flightPower','flightHelpers','flightOwn','flightPause'])for(const side of [0,1,2]){const row=e.findLast(x=>x[0]===kind&&x[2]===side);if(row)(sides[side]??={})[kind]=row[3];}
         return {label,elapsedMs:Math.round(now-w.start),heartbeatAgeMs:Math.round(now-w.at),heartbeat:last||null,end,rejected,sides,recovery:e.findLast(x=>x[0]==='expansionRecovery')||null,recent:e.slice(-20)};};
       if(now-w.logged>=15000||end||rejected||now-w.at>45000){w.logged=now;console.log('BOPCI MATCH PROGRESS '+JSON.stringify(snapshot()));}
       if(end||rejected||now-w.at>45000)return snapshot();return false;
     }"""
+    predicate=predicate.replace('__FAILURES__',json.dumps(BOP_COMBAT_FAILURES))
     try:
         summary=page.wait_for_function(predicate,arg=label,polling=1000,timeout=600000).json_value()
         if not summary['end'] or summary['rejected'] or summary['end'][1] not in ('completed','draw'):
