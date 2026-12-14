@@ -456,8 +456,13 @@ def bop42_storage_report(web,manifest):
     return result
 
 # Explicit reviewed exceptions for large, multi-form fighters; all others remain at 100 MiB.
-# DBS Goku measured 148.8 MiB after resumable range compression in build 252.
-BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {'naruto': 115, 'goku_dbs': 160, 'ichigo': 230}  # 199.2 MiB prepared source; keep hard limit for all others
+# Crossover PR 26: Shibuya measured 238.3 MiB; Gojo's SFF alone is 128.5 MiB.
+# Tanjiro's SFF is 97.3 MiB before sounds/scripts. Allow bounded headroom for
+# these locked, cinematic packs without dropping sprites or sound effects.
+BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {
+    'naruto': 115, 'goku_dbs': 160, 'ichigo': 230,
+    'sukuna_shibuya': 260, 'gojo': 220, 'tanjiro': 175,
+}
 
 
 def fighter_download_limit_mib(fighter_id):
@@ -2059,6 +2064,9 @@ def patch_v20_graphics(src):
 def native_selftest(upstream):
     assert fighter_download_limit_mib('goku_dbs') == 160
     assert fighter_download_limit_mib('naruto') == 115
+    assert fighter_download_limit_mib('sukuna_shibuya') == 260
+    assert fighter_download_limit_mib('gojo') == 220
+    assert fighter_download_limit_mib('tanjiro') == 175
     assert fighter_download_limit_mib('unreviewed') == 100
     bop30_selftest()
     bop30_path_selftest()
