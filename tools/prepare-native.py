@@ -158,6 +158,24 @@ EXPANSION_IDS = (
 )
 
 
+def repair_ichigo_actions(target, files):
+    """Match the end helpers to the anim IDs already used in HOS Bankai and HOS Shikai."""
+    air = find_relative(target, files['anim'])
+    original = patched = air.read_bytes()
+    # Keep the first action for each attack. Only the named end helpers reuse its ID.
+    for label, old, new in (
+        ('Explosion - Helper', 27550, 27560),
+        ('Sword - Helper End', 31202, 31226),
+        ('Sword - Helper II End', 31245, 31246),
+    ):
+        prefix = f'; {label}\r\n[Begin Action '.encode('ascii')
+        patched = patched.replace(prefix + b'%d]' % old, prefix + b'%d]' % new, 1)
+    # Pin the reviewed result so a different AIR file cannot be partially repaired.
+    if hashlib.sha256(patched).hexdigest() != 'f6a66af5a95b8f8f3b83054842afa8009c4d71f4ea2dc63b783191d08e1f91db':
+        raise ValueError('ichigo: unexpected AIR content after end helper repair')
+    if patched != original:
+        air.write_bytes(patched)
+
 def stabilize_saitama(target, files):
     """Source-specific repair for the reviewed Stardust Style OPM pack."""
     cns=find_relative(target,files['cns']);cmd=find_relative(target,files['cmd'])
@@ -403,6 +421,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
                     if f.read(12)!=b'ElecbyteSnd\0': raise ValueError(f'{key}: invalid SND signature')
             if universal and key == 'saitama':stabilize_saitama(target,files)
             if universal and key == 'garou':balance_garou(target)
+            if universal and key == 'ichigo':repair_ichigo_actions(target,files)
             new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
