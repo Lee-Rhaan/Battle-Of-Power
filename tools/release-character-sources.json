@@ -90,6 +90,12 @@
       "key": "BOP-Street-Fighter-04-sagat-gouken-m-bison-1.zip",
       "size": 47794675,
       "sha256": "095984727819c50ba8cd0736100475a69035b5616342fe0c6f1f606bbc0a6423"
+    },
+    {
+      "tag": "bop-madara-v1",
+      "key": "BOP-Madara-All-Forms-v1.zip",
+      "size": 93325874,
+      "sha256": "0805e9b2b899b7ad70043ee8f7fc3ada05d5b3f6ade6ab1ae60991b77c0a7fb5"
     }
   ]
 }
