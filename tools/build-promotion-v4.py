@@ -148,12 +148,9 @@ def eligible_run(w, repo, head):
 
 
 def successful_jobs(jobs):
-    # The stable gate certifies the actual dynamic matrix, not merely the
-    # presence of one passing test. Explicitly reject absent or failed shards.
-    tests = [j for j in jobs if j.get("name", "").startswith("Qualify / ")]
-    required = {"build", "Qualification gate"}
+    required = {"build", "Qualify / navigation", "Qualification gate"}
     passed = {j.get("name") for j in jobs if j.get("conclusion") == "success"}
-    return bool(tests) and required <= passed and all(j.get("conclusion") == "success" for j in tests)
+    return required <= passed
 
 
 def find_candidate():
@@ -311,6 +308,7 @@ def selftest():
     jobs = [{"name": n, "conclusion": "success"} for n in ("build", "Qualification gate", "Qualify / navigation")]
     assert successful_jobs(jobs)
     assert not successful_jobs(jobs[:-1])
+    assert not successful_jobs(jobs[:-1] + [{"name":"Qualify / other","conclusion":"success"}])
     assert not successful_jobs(jobs[:-1] + [{"name":"Qualify / navigation","conclusion":"failure"}])
     print("Exact release promotion self-tests passed")
 

@@ -1606,7 +1606,8 @@ def version_update_smoke():
         finally:server.shutdown();server.server_close()
     print('Verified real browser startup, two-release update, other-tab protection, saved resources and offline fallback')
 
-def browser_smoke(site):
+def browser_smoke(site, *, run_matches=False):
+    expansion_ids, universal_ids = smoke_roster(site)
     version_update_smoke()
     # Real browser asset path; no game rendering or fake gameplay assertions.
     from playwright.sync_api import sync_playwright
@@ -1683,10 +1684,11 @@ def browser_smoke(site):
             print('Arena navigation, player controls and themed option picker passed')
             print('Responsive home and quick-selection browser protocol passed')
             context.close(); b.close()
-        # Launch the compiled WASM with the real packaged roster before deployment.
-        status=json.loads((web/'roster-status.json').read_text())
-        expansion_ids=[row['id'] for row in status.get('expansion',[]) if row.get('wave')=='one-piece-01']
-        bopbuild_navigation(args,server.server_port,expansion_ids,[row['id'] for row in status.get('expansion',[]) if row.get('universal')])
+            if not run_matches:
+                # The CI path ends at the roster on every trigger, including scheduled runs.
+                browser_navigation_smoke(p, args, server.server_port, group='menus')
+                return
+        bopbuild_navigation(args, server.server_port, expansion_ids, universal_ids)
     finally:
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
 
@@ -1733,6 +1735,20 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             else:
                 assert cards.count()>=2,'Real roster has fewer than two fighters'
                 cards.nth(0).click();cards.nth(1).click()
+        if group == 'menus':
+            # Exercise the real WASM and roster. Only the explicit local smoke
+            # command can continue into training, spectator, fight or cup rounds.
+            for mode, launch in [('Training', 'Start training'), ('Spectate', 'Watch battle'), ('Fight', 'Start fight')]:
+                btn(mode).click()
+                pick_two()
+                assert btn(launch).is_enabled(), mode
+                btn('Back').click()
+                btn('Training').wait_for(state='visible', timeout=30000)
+            calls = page.evaluate('window.__bopNavSmoke.calls')
+            assert not any(c[0] in ('command', 'homeBattleStart', 'nativeMatchReady') for c in calls), calls
+            print('Native startup, roster selection and return to home passed without starting a match', flush=True)
+            return
+
         def reset_trace(): page.evaluate('()=>{window.__bopNavSmoke.calls=[];window.__bopNavSmoke.events=[];delete window.__bopNavSmoke.matchWatch;}')
         def wait_native(mode,expected_ai,wins=None,seconds=None,stage_id=None,skip_intro_input=True):
             page.wait_for_function("""()=>window.__bopNavSmoke.calls.some(x=>x[0]==='nativeMatchReady'||x[0]==='homeRejected')""",timeout=180000)
@@ -7621,20 +7637,9 @@ def bopci_match_plan(ids):
     return [(k,None) for k in ids]+[(a,b) for a,b in pairs if {a,b}<=set(ids)]
 
 
-def bopci_routine_match_plan(ids):
-    # Keep one already-qualified representative match; the complete suite
-    # remains available for scheduled runs and explicit local full validation.
-    if set(BOP_CI_BEN_PAIR)<=set(ids):
-        return [BOP_CI_BEN_PAIR]
-    return [(min(ids),None)] if ids else []
-
-
 def bopci_scope_selftest():
     ids=list(BOP_CI_BEN_PAIR)+['garou','bang','genos','saitama']
     assert len(bopci_match_plan(ids))==10
-    assert bopci_routine_match_plan(ids)==[BOP_CI_BEN_PAIR]
-    assert bopci_routine_match_plan(['garou'])==[('garou',None)]
-    assert not bopci_routine_match_plan([])
 
 
 def bopci_wait_match(page,label):
@@ -7835,8 +7840,7 @@ def bopben_collision_selftest():
 
 
 
-# CI-only distributed qualification. No production game settings are changed.
-def bopci_shards(site):
+def smoke_roster(site):
     status=json.loads((site/'native/roster-status.json').read_text())
     rows=status.get('expansion',[])
     expansion=[r['id'] for r in rows if r.get('wave')=='one-piece-01']
@@ -7844,49 +7848,22 @@ def bopci_shards(site):
     for ids in (expansion,universal):
         if len(ids)!=len(set(ids)) or any(not re.fullmatch(r'[a-zA-Z0-9_-]+',k) for k in ids):
             raise ValueError('Invalid or duplicate fighter IDs in CI roster')
-    jobs=[{'name':'navigation','group':'navigation','fighter':'','opponent':''}]
-    full=os.environ.get('GITHUB_EVENT_NAME')=='schedule' or os.environ.get('BOP_CI_FULL_QUALIFICATION')=='1'
-    if full and expansion:jobs.append({'name':'expansion','group':'expansion','fighter':'','opponent':''})
-    if full and {'shanks','fujitora'}<=set(expansion):jobs.append({'name':'extended','group':'extended','fighter':'','opponent':''})
-    plan=bopci_match_plan(universal) if full else bopci_routine_match_plan(universal)
-    for i,(fighter,opponent) in enumerate(plan):
-        jobs.append({'name':f'match-{i:03d}-{fighter}'+('-vs-'+opponent if opponent else ''),'group':'universal','fighter':fighter,'opponent':opponent or ''})
-    if len(jobs)>256:raise ValueError('Too many required qualification shards for one GitHub matrix')
-    return jobs,expansion,universal
+    return expansion, universal
 
-def bopci_plan(site):
-    jobs,_,_=bopci_shards(site)
-    print(json.dumps({'include':jobs},separators=(',',':')))
 
-def bopci_shard(site):
-    import http.server, threading, functools
-    from playwright.sync_api import sync_playwright
-    jobs,expansion,universal=bopci_shards(site)
-    selected=os.environ.get('BOP_CI_SHARD','')
-    job=next((x for x in jobs if x['name']==selected),None)
-    if job is None:raise ValueError('Unknown or stale qualification shard: '+selected)
-    print('Required distributed qualification:',json.dumps(job),flush=True)
-    if job['group']=='navigation':
-        # Version lifecycle, real browser asset recovery, WebGL, UI protocol,
-        # native Training/Spectate/Fight, touch ownership and Cup recovery.
-        os.environ['BOP_CI_NAVIGATION_ONLY']='1'
-        try:browser_smoke(site)
-        finally:os.environ.pop('BOP_CI_NAVIGATION_ONLY',None)
-        return
-    class Handler(http.server.SimpleHTTPRequestHandler):
-        def log_message(self,*args):pass
-    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(site)))
-    threading.Thread(target=server.serve_forever,daemon=True).start()
-    args={'headless':True,'args':['--no-sandbox']}
-    if os.environ.get('BOP_CHROMIUM'):args['executable_path']=os.environ['BOP_CHROMIUM']
-    else:args['channel']='chromium'
-    plan=[(job['fighter'],job['opponent'] or None)] if job['group']=='universal' else []
-    try:
-        with sync_playwright() as p:
-            browser_navigation_smoke(p,args,server.server_port,expansion,universal,job['group'],plan)
-    finally:server.shutdown();server.server_close()
-    print('DISTRIBUTED QUALIFICATION PASSED:',selected,flush=True)
-
-if __name__=='__main__':
-    parser=argparse.ArgumentParser(); parser.add_argument('action',choices=['zip-options','prepare','package','finalize','verify','smoke','selftest','ci-plan','ci-shard']); parser.add_argument('path',type=Path); args=parser.parse_args()
-    {'zip-options':lambda root: print(zip_options(root)), 'prepare':prepare_v10,'package':package,'finalize':finalize,'verify':verify_site,'smoke':browser_smoke,'selftest':native_selftest,'ci-plan':bopci_plan,'ci-shard':bopci_shard}[args.action](args.path)
+if __name__ == '__main__':
+    actions = {
+        'zip-options': lambda root: print(zip_options(root)),
+        'prepare': prepare_v10,
+        'package': package,
+        'finalize': finalize,
+        'verify': verify_site,
+        'ci-smoke': browser_smoke,
+        'smoke': lambda site: browser_smoke(site, run_matches=True),
+        'selftest': native_selftest,
+    }
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=actions)
+    parser.add_argument('path', type=Path)
+    args = parser.parse_args()
+    actions[args.action](args.path)

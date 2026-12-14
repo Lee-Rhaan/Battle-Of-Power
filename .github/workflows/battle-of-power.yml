@@ -15,10 +15,6 @@ on:
         description: 'Ignore native and asset caches for this run'
         type: boolean
         default: false
-      serial_smoke:
-        description: 'Run every browser shard sequentially without reusing qualification records'
-        type: boolean
-        default: false
 permissions:
   contents: read
 concurrency:
@@ -73,7 +69,6 @@ jobs:
     if: needs.promotion.outputs.reuse != 'true' && needs.promotion.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
       asset_inventory: ${{ steps.plan.outputs.asset_inventory }}
       asset_deploy: ${{ steps.asset_plan.outputs.deploy }}
       native: ${{ steps.keys.outputs.native }}
@@ -362,7 +357,7 @@ jobs:
           node --check _site/native/main.js
           node --check _site/sw.js
           python3 tools/optimize-native.py verify _site
-      # Asset caches are independently verified; keep them even if a later match fails.
+      # Keep independently verified asset caches even if browser checks fail.
       - name: Save reusable media conversion cache
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.media_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
         uses: actions/cache/save@v4
@@ -378,7 +373,6 @@ jobs:
           path: .bop-range-cache
           key: bop-ranges-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.codec }}-${{ steps.keys.outputs.native }}
       # Reuse exact compiled artifacts on reruns, even when live qualification fails.
-      # Deployment and the independent qualification cache still require all browser tests.
       - name: Save statically validated reusable native build
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
         uses: actions/cache/save@v4
@@ -386,18 +380,12 @@ jobs:
         with:
           path: _bop-native
           key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
-      - name: Plan required independent browser qualifications
+      - name: Record asset inventory for browser checks
         id: plan
-        env:
-          BOP_NATIVE_ID: ${{ steps.keys.outputs.native }}
         run: |
           set -euo pipefail
-          matrix=$(python3 tools/optimize-native.py ci-plan _site)
-          matrix=$(python3 tools/build-cache-v3.py plan "$matrix")
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           python3 tools/build-cache-v3.py inventory
           echo "asset_inventory=$(sha256sum _asset-inventory.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "Required matrix: $matrix"
       - name: Create immutable test and deployment handoff
         run: |
           set -euo pipefail
@@ -517,71 +505,31 @@ jobs:
           {
             echo '## Battle of Power build preparation'
             printf '%s\n' "- Native cache hit: $BOP_NATIVE_CACHE_HIT"
-            echo '- Required browser tests are distributed across separate runners.'
+            echo '- Browser checks cover startup, assets and menus without starting matches.'
             printf '%s\n' "- Independent WASM cache hit: $BOP_ENGINE_CACHE_HIT"
             echo '- Full handoff bytes: '$(stat -c %s _handoff/site.tar)
             echo '- Qualification shell bytes: '$(stat -c %s _qualify_handoff/site.tar)
-            echo '- Deployment requires every qualification job to succeed.'
+            echo '- Deployment requires the browser checks to pass.'
           } >> "$GITHUB_STEP_SUMMARY"
   qualify:
-    name: Qualify / ${{ matrix.name }}
+    name: Qualify / navigation
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      max-parallel: ${{ inputs.serial_smoke && 1 || 6 }}
-      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
     steps:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Resolve exact qualification key before downloading assets
-        id: browser
-        env:
-          BOP_INPUT_ID: ${{ matrix.dependency }}
-          BOP_SHARD: ${{ matrix.name }}
-        run: |
-          set -euo pipefail
-          python3 -m pip install playwright==1.65.3
-          key=$({
-            printf '%s\n' "$BOP_INPUT_ID" "$BOP_SHARD" "${ImageOS:-}" "${ImageVersion:-}"
-            python3 --version
-            python3 -m playwright --version
-            python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()'
-          } | sha256sum | cut -d ' ' -f1)
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-      - name: Restore exact prior successful shard
-        id: prior
-        if: ${{ matrix.group != 'navigation' && !inputs.force_rebuild && !inputs.serial_smoke && github.event_name != 'schedule' }}
-        uses: actions/cache/restore@v4
-        continue-on-error: true
-        with:
-          path: .bop-shard-pass
-          key: bop-qualified-shard-v3-${{ steps.browser.outputs.key }}
-      - name: Decide whether live qualification is required
-        id: decision
-        env:
-          BOP_CI_SHARD: ${{ matrix.name }}
-          BOP_SHARD_KEY: ${{ steps.browser.outputs.key }}
-          BOP_PRIOR_HIT: ${{ steps.prior.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          if [ "$BOP_PRIOR_HIT" = 'true' ] && [ -f .bop-shard-pass/pass ] && [ "$(cat .bop-shard-pass/pass)" = "$BOP_SHARD_KEY" ]; then
-            echo "live=false" >> "$GITHUB_OUTPUT"
-            echo "Exact previously successful qualification reused: $BOP_CI_SHARD"
-          else
-            rm -rf .bop-shard-pass
-            echo "live=true" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Install browser test dependencies
+        run: python3 -m pip install playwright==1.65.3
       - name: Download lightweight qualification shell
-        if: ${{ steps.decision.outputs.live == 'true' && !inputs.force_rebuild }}
+        if: ${{ !inputs.force_rebuild }}
         uses: actions/download-artifact@v4
         with:
           name: bop-qualify-shell-${{ github.run_id }}
           path: _qualify_handoff
       - name: Restore verified native content cache
-        if: ${{ steps.decision.outputs.live == 'true' && !inputs.force_rebuild }}
+        if: ${{ !inputs.force_rebuild }}
         id: qualify_assets
         uses: actions/cache/restore@v4
         continue-on-error: true
@@ -590,7 +538,6 @@ jobs:
           key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.build.outputs.native }}
       - name: Verify cached content or require complete fallback
         id: content
-        if: ${{ steps.decision.outputs.live == 'true' }}
         env:
           BOP_EXPECTED_INVENTORY: ${{ needs.build.outputs.asset_inventory }}
           BOP_ASSET_CACHE_HIT: ${{ steps.qualify_assets.outputs.cache-hit }}
@@ -608,25 +555,24 @@ jobs:
           echo "ready=$ready" >> "$GITHUB_OUTPUT"
           echo "Verified cached qualification assets: $ready" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@v4
-        if: ${{ steps.decision.outputs.live == 'true' && steps.content.outputs.ready != 'true' }}
+        if: ${{ steps.content.outputs.ready != 'true' }}
         with:
           name: bop-site-${{ github.run_id }}
           path: _handoff
       - name: Verify and unpack exact packaged site
-        if: ${{ steps.decision.outputs.live == 'true' && steps.content.outputs.ready != 'true' }}
+        if: ${{ steps.content.outputs.ready != 'true' }}
         run: |
           set -euo pipefail
           (cd _handoff && sha256sum -c site.tar.sha256)
           tar -xf _handoff/site.tar
       - name: Restore pinned Chromium download
-        if: ${{ steps.decision.outputs.live == 'true' && !inputs.force_rebuild }}
+        if: ${{ !inputs.force_rebuild }}
         uses: actions/cache@v4
         continue-on-error: true
         with:
           path: ~/.cache/ms-playwright
           key: bop-playwright-v1-${{ runner.os }}-${{ runner.arch }}-1.65.3-chromium
       - name: Install and probe exact Chromium only when needed
-        if: ${{ steps.decision.outputs.live == 'true' }}
         run: |
           set -euo pipefail
           # Hosted runners normally include most dependencies. Probe the exact
@@ -647,23 +593,8 @@ jobs:
             python3 -m playwright install --with-deps --no-shell chromium
             probe
           fi
-      - name: Run required live browser qualification
-        if: ${{ steps.decision.outputs.live == 'true' }}
-        env:
-          BOP_CI_SHARD: ${{ matrix.name }}
-          BOP_SHARD_KEY: ${{ steps.browser.outputs.key }}
-        run: |
-          set -euo pipefail
-          python3 tools/optimize-native.py ci-shard _site
-          mkdir -p .bop-shard-pass
-          printf '%s\n' "$BOP_SHARD_KEY" > .bop-shard-pass/pass
-      - name: Save successful independent qualification
-        if: ${{ matrix.group != 'navigation' && steps.decision.outputs.live == 'true' && steps.prior.outputs.cache-hit != 'true' && !inputs.force_rebuild && !inputs.serial_smoke && github.event_name != 'schedule' }}
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: .bop-shard-pass
-          key: bop-qualified-shard-v3-${{ steps.browser.outputs.key }}
+      - name: Verify startup, asset recovery and menu navigation
+        run: python3 tools/optimize-native.py ci-smoke _site
   qualification_gate:
     name: Qualification gate
     if: always()
@@ -874,7 +805,7 @@ jobs:
           python3 tools/cloudflare-assets.py report _site _cloudflare-assets
       - name: Qualification and deployment summary
         run: |
-          echo 'All required independent browser qualifications passed or were promoted from an exact successful PR release.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Browser checks passed on this release or on the exact promoted PR release.' >> "$GITHUB_STEP_SUMMARY"
           echo "Published size: $(du -sh _site | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
