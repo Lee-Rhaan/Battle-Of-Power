@@ -1069,7 +1069,34 @@ def build_texture_plans(upstream):
 
 RECOVERY_HTML = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Battle of Power — repair startup</title><style>body{background:#111722;color:#fff;font:16px system-ui;max-width:34rem;margin:15vh auto;padding:20px}button,a{font:inherit;color:#111722;background:#f0bc70;padding:12px 18px;border:0;border-radius:8px;display:inline-block;text-decoration:none}p{line-height:1.5}</style><h1>Repair game startup</h1><p>Switch to the latest game shell without deleting your saved character downloads. Close other Battle of Power tabs and installed game windows first.</p><button id="repair">Refresh game shell</button><p id="status" role="status"></p><a href="native/">Open game</a><script>document.getElementById('repair').onclick=async()=>{const s=document.getElementById('status');try{const scope=new URL('./',location.href).href;if('serviceWorker'in navigator){for(const r of await navigator.serviceWorker.getRegistrations())if(r.scope===scope)await r.unregister();}s.textContent='Game shell registration reset. Close this tab, then reopen Battle of Power. Your saved assets have not been deleted.';}catch(e){s.textContent='Could not refresh shell: '+e.message;}};</script></html>"""
 
+def patch_bopakuma_intro(upstream):
+    # A button currently resolves the hang through Ikemen's native intro skip.
+    # Reuse that same cleanup path automatically after four seconds of actual
+    # intro simulation ticks. No forced HP, timer, combat or outcome changes.
+    path=upstream/'engine/src/system.go';s=path.read_text()
+    s,n=re.subn(r'(?m)^([ \t]*introSkipCall[ \t]+bool[ \t]*)$',r'\1\n        bopAkumaIntroTicks int',s)
+    if n!=1:raise ValueError('Akuma intro counter anchor changed')
+    anchor='func (s *System) runIntroSkip() {'
+    patch='''func (s *System) runIntroSkip() {
+        if s.gsf(GSF_intro) && s.intro > s.fightScreen.round.ctrl_time && s.fightScreen.round.roundDisplayPhase < 1 {
+                akuma := false
+                for _, p := range s.chars {
+                        if len(p) > 0 && p[0] != nil && bop30Key(p[0]) == "akuma" { akuma = true; break }
+                }
+                if akuma { s.bopAkumaIntroTicks++ } else { s.bopAkumaIntroTicks = 0 }
+        } else { s.bopAkumaIntroTicks = 0 }
+'''
+    s=once(s,anchor,patch,'Akuma bounded intro clock')
+    anchor='if s.introSkipCall {'
+    s=once(s,anchor,'if s.bopAkumaIntroTicks >= 240 { s.introSkipCall = true; s.bopAkumaIntroTicks = 0 }\n        '+anchor,'Akuma native intro skip fallback')
+    # Explicit reset at match initialization, not only the following frame.
+    s,n=re.subn(r'(?m)^([ \t]*)s\.introSkipCall = false\n[ \t]*s\.roundResetFlg = false',r'\1s.introSkipCall = false\n\1s.bopAkumaIntroTicks = 0\n\1s.roundResetFlg = false',s)
+    if n!=1:raise ValueError('Akuma intro reset anchor changed')
+    path.write_text(s)
+
+
 def patch_engine(upstream):
+    patch_bopakuma_intro(upstream)
     src=upstream/'engine/src';image=src/'image.go';s=image.read_text();start=s.index('func preloadSff(');end=s.index('func (s *Sff) loadPalettes',start)
     part=s[start:end];part=once(part,'f, err := OpenFile(filename)','f, err := bopOpenMenu(filename)','SFF preload reader');image.write_text(s[:start]+part+s[end:]);(src/'bop_menu.go').write_text(GO_MENU)
     # Full SFF only: sparse menu readers retain their exact fallback behavior.
@@ -1601,7 +1628,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                 assert cards.count()>=2,'Real roster has fewer than two fighters'
                 cards.nth(0).click();cards.nth(1).click()
         def reset_trace(): page.evaluate('()=>{window.__bopNavSmoke.calls=[];window.__bopNavSmoke.events=[];delete window.__bopNavSmoke.matchWatch;}')
-        def wait_native(mode,expected_ai,wins=None,seconds=None,stage_id=None):
+        def wait_native(mode,expected_ai,wins=None,seconds=None,stage_id=None,skip_intro_input=True):
             page.wait_for_function("""()=>window.__bopNavSmoke.calls.some(x=>x[0]==='nativeMatchReady'||x[0]==='homeRejected')""",timeout=180000)
             trace=page.evaluate('window.__bopNavSmoke')
             errors=[x for x in trace['calls'] if x[0]=='homeRejected']
@@ -1630,8 +1657,8 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             # Touch attack button during intro, then wait for a real active-round heartbeat.
             key=page.locator('#bop-touch-pad button[aria-label="A"]')
             page.locator('#bop-transition').wait_for(state='hidden',timeout=30000)
-            key.click(timeout=30000)
-            page.wait_for_function("""()=>window.__bopNavSmoke.events.some(x=>x[0]==='heartbeat'&&x[2]===2)""",timeout=180000)
+            if skip_intro_input:key.click(timeout=30000)
+            page.wait_for_function("""()=>window.__bopNavSmoke.events.some(x=>x[0]==='heartbeat'&&x[2]===2)""",timeout=180000 if skip_intro_input else 45000)
         def exit_to_home():
             page.locator('#bop-battle-exit').click(timeout=30000)
             page.locator('#bop-dialog [data-dialog-confirm]').click(timeout=30000)
@@ -1655,6 +1682,14 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                 btn('Apply options').click()
             btn(launch).click();wait_native(mode.lower(),ai,1 if custom else None,60 if custom else None,stage_id);exit_to_home()
             print('REAL WASM navigation passed:',mode,'custom' if custom else 'default',flush=True)
+        # Reproduce the actual reported stall: do not touch any attack button.
+        if group in ('all','navigation') and 'akuma' in universal_ids and 'sagat' in universal_ids:
+            rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
+            bykey={f[3]:f[0] for row in rows.splitlines() if len(f:=row.split('\t'))>=4}
+            reset_trace();btn('Spectate').click()
+            for fighter in ('akuma','sagat'):page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[fighter]+'"]').click()
+            btn('Watch battle').click();wait_native('watch',[True,True],skip_intro_input=False)
+            exit_to_home();print('AKUMA INTRO QUALIFIED: active round without input',flush=True)
         # Each expansion fighter must load in a real CPU battle before publishing.
         # Read the actual native home roster; use stable IDs rather than display-name guesses.
         for offset in range(0,len(expansion_ids) if group in ('all','base','expansion') else 0,2):
@@ -5388,16 +5423,121 @@ def bop50_section(raw,name):
     return m.end(),end,raw[m.end():end]
 
 
-def bop50_measure(d,refs):
+# Measure visible pixels, not transparent sprite storage canvases. Decode only
+# the few unique idle frames; do not decode every attack or cinematic sprite.
+def bop_idle_visible_heights(data,wanted):
+    from PIL import Image
+    result={};records=[];indices={}
+    if data[15]==1:
+        count,off=struct.unpack_from('<II',data,20)
+        for i in range(count):
+            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,off)
+            records.append((off,size,nxt,link));indices.setdefault((g,n),i)
+            off=nxt
+        def decode(i):
+            off,size,nxt,link=records[i]
+            if not size:return None
+            raw=data[off+32:nxt or off+32+size];hdr=raw[:128]
+            if len(hdr)<128 or hdr[0]!=10 or hdr[3]!=8 or hdr[65]!=1:return None
+            x1,y1,x2,y2=struct.unpack_from('<4H',hdr,4);w,h=x2-x1+1,y2-y1+1
+            stride=struct.unpack_from('<H',hdr,66)[0]
+            if not 0<w<=stride<=8192 or not 0<h<=8192 or stride*h>16*1024**2:return None
+            # Legacy SFF PCX frames frequently omit their palette. Decoding
+            # indices directly preserves transparency index 0 for shared palettes.
+            total=stride*h;pos=128;out=bytearray()
+            while len(out)<total and pos<len(raw):
+                v=raw[pos];pos+=1;count=1
+                if hdr[2]==1 and v>=192:
+                    count=v&63
+                    if not count or pos>=len(raw):return None
+                    v=raw[pos];pos+=1
+                if len(out)+count>total:return None
+                out.extend(bytes((v,))*count)
+            if len(out)!=total:return None
+            box=Image.frombytes('L',(stride,h),bytes(out)).crop((0,0,w,h)).getbbox()
+            return box[3]-box[1] if box else None
+    else:
+        so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
+        for i in range(count):
+            g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags=struct.unpack_from('<4H2hHBBIIHH',data,so+28*i)
+            records.append((w,h,link,fmt,depth,off,size,flags));indices.setdefault((g,n),i)
+        def decode(i):
+            w,h,link,fmt,depth,off,size,flags=records[i]
+            if not size or not 0<w*h<=16*1024**2:return None
+            start=(to if flags&1 else lo)+off
+            if start<0 or start+size>len(data):return None
+            raw=data[start:start+size]
+            if fmt in (10,11,12):
+                with Image.open(io.BytesIO(raw[4:])) as im:
+                    if im.size!=(w,h):return None
+                    im.load()
+                    mask=im.point([0]+[255]*255,'L') if im.mode=='P' else im.convert('RGBA').getchannel('A')
+            elif fmt in (0,2,20) and depth==8:
+                if fmt==0:pix=raw
+                elif fmt==20:pix=zlib.decompress(raw[4:])
+                else:
+                    pix=bytearray();pos=4
+                    while pos<len(raw) and len(pix)<w*h:
+                        v=raw[pos];pos+=1
+                        if v&0xc0==0x40:
+                            if pos>=len(raw):return None
+                            pix.extend(bytes((raw[pos],))*(v&0x3f));pos+=1
+                        else:pix.append(v)
+                if len(pix)!=w*h:return None
+                mask=Image.frombytes('L',(w,h),bytes(pix))
+            else:return None # RLE5/LZ5: use authored body collision evidence.
+            box=mask.getbbox()
+            return box[3]-box[1] if box else None
+    for key in wanted:
+        i=indices.get(key);seen=set()
+        while i is not None and 0<=i<len(records) and i not in seen:
+            seen.add(i)
+            record=records[i]
+            size=record[1] if data[15]==1 else record[6]
+            if size:
+                try:h=decode(i)
+                except (OSError,ValueError,IndexError,struct.error,zlib.error):h=None
+                if h and h>=4:result[key]=h
+                break
+            i=record[3] if data[15]==1 else record[2]
+    return result
+
+
+def bop_idle_body_height(body):
     import statistics
-    sizes=bop50_sprite_sizes(bop27_path(d,refs['sprite']).read_bytes())
+    # Use the largest individual hurtbox per declaration, not the union of
+    # outlying weapon or aura boxes. Idle hurtboxes are source-space evidence.
+    heights=[];boxes=[]
+    for line in body.splitlines():
+        line=line.split(';',1)[0].strip()
+        if re.match(r'(?i)^clsn2(?:default)?\s*:',line):
+            if boxes:heights.append(max(boxes))
+            boxes=[]
+        m=re.fullmatch(r'(?i)clsn2\[\d+\]\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)',line)
+        if m:
+            h=abs(int(m[4])-int(m[2]))
+            if 8<=h<=8192:boxes.append(h)
+    if boxes:heights.append(max(boxes))
+    return statistics.median(heights) if heights else None
+
+
+def bop50_measure(d,refs,visible=True):
+    import statistics
+    data=bop27_path(d,refs['sprite']).read_bytes();sizes=bop50_sprite_sizes(data)
     air=bop27_path(d,refs['anim']).read_text(encoding='latin1')
     idle=bop50_section(air,'Begin Action 0')
     if not idle:raise ValueError(f'{d.name}: no idle AIR action 0 in {refs["anim"]}')
-    frames=[]
+    frames=[];keys=[]
     for line in idle[2].splitlines():
         m=re.match(r'^\s*(\d+)\s*,\s*(\d+)\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*(-?\d+)',line)
-        if m and (dim:=sizes.get((int(m[1]),int(m[2])))) and 4<=dim[1]<=8192:frames.append(dim[1])
+        if m and (dim:=sizes.get((int(m[1]),int(m[2])))) and 4<=dim[1]<=8192:keys.append((int(m[1]),int(m[2])))
+    visible_heights=bop_idle_visible_heights(data,set(keys)) if visible else {}
+    body=bop_idle_body_height(idle[2]) if visible else None
+    for key in keys:
+        canvas=sizes[key][1];height=visible_heights.get(key)
+        if body and 0.35*canvas<=body<=1.15*canvas:
+            if height is None or height>body*1.25:height=body
+        frames.append(height or canvas)
     if not frames:raise ValueError(f'{d.name}: idle sprites unresolved in {refs["anim"]}')
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
     if not sec:raise ValueError('No CNS Size section')
@@ -5416,14 +5556,20 @@ def bop50_measure(d,refs):
 
 def bop50_scale(d,refs,target,exact=False):
     p,raw,sec,sx,sy,h,frames=bop50_measure(d,refs)
+    canvas=bop50_measure(d,refs,visible=False)[5]
     # Never squash a fighter's aspect ratio. Keep sensible existing proportions;
     # extreme outliers are flagged for review rather than arbitrarily multiplied.
     ratio=1.0 if (target*.98<=h<=target*1.02 if exact else target*.85<=h<=target*1.15) else target/h
     if not .20<=ratio<=3.:raise ValueError(f'{d.name}: idle height {h:.1f} requires unsupported {ratio:.2f}x scale')
     if ratio!=1:
         body=_bop25_set(_bop25_set(sec[2],'xscale',f'{sx*ratio:.5f}'),'yscale',f'{sy*ratio:.5f}')
+        # Engine reads head/mid/draw anchors as world coordinates; unlike AIR
+        # collision boxes it does not multiply these by CNS sprite scale.
+        for field in ('head.pos','mid.pos','draw.offset'):
+            old=_bop25_field(body,field);new=bopscale_pair(old,ratio)
+            if new is not None:body=_bop25_set(body,field,new)
         p.write_bytes((raw[:sec[0]]+body+raw[sec[1]:]).encode('latin1'))
-    return {'idleHeight320':round(h,2),'target':target,'after':round(h*ratio,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
+    return {'idleHeight320':round(h,2),'canvasHeight320':round(canvas,2),'target':round(target,2),'after':round(h*ratio,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
 
 
 def bop50_split(b,states):
@@ -6154,14 +6300,59 @@ def bopscale_pair(value,ratio):
     return ', '.join(f'{float(x)*ratio:.5f}'.rstrip('0').rstrip('.') or '0' for x in match.groups())
 
 
-def bopscale_geometry(files,ratio):
-    report={'spawnOffsets':0,'bodyAnchors':0,'expressionOffsetsUnchanged':0}
+def bopscale_expr_pair(value,ratio,key=''):
+    # Top-level tuple separators must not split MUGEN redirects such as
+    # Helper(999999),Fvar(16), which are a single expression.
+    parts=[];start=0;depth=0
+    for i,ch in enumerate(value):
+        if ch in '([':depth+=1
+        elif ch in ')]':depth-=1
+        elif ch==',' and depth==0:
+            if re.search(r'(?i)\b(?:helper|root|parent|target|enemynear|enemy|partner|playerid|p2)(?:\([^()]*\))?\s*$',value[start:i]):continue
+            parts.append(value[start:i].strip());start=i+1
+    parts.append(value[start:].strip())
+    if depth or len(parts)!=2 or any(not x or ':=' in x or '"' in x for x in parts):return None
+    def axis(x):
+        if re.search(r'(?i)\b(?:const\s*\(\s*size\.|pos\s+[xy]|screenpos|p2bodydist|p2dist|frontedgedist|backedgedist|rootdist|parentdist|targetdist|stagevar|enemynear|enemy|target|playerid|partner)\b',x):return x
+        if key=='beerus' and re.search(r'(?i)helper\s*\(\s*999999\s*\)\s*,\s*fvar\s*\(\s*16\s*\)',x):return x
+        if re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)',x):
+            return f'{float(x)*ratio:.5f}'.rstrip('0').rstrip('.') or '0'
+        # Restrict changes to pure, known arithmetic functions and local
+        # variables. Unknown engine/world expressions remain explicitly logged.
+        if not re.fullmatch(r'[\w\s.,()+*/%\-]+',x):return x
+        names=set(re.findall(r'[A-Za-z_]\w*',x.lower()))
+        if names-{'var','fvar','sysvar','sysfvar','helper','root','parent','random','floor','ceil','abs','sin','cos','tan','time','animelemno','animelemtime','facing'}:return x
+        return '('+x+') * '+f'{ratio:.5f}'
+    out=[axis(x) for x in parts]
+    return ', '.join(out) if out!=parts else None
+
+
+def bopbeerus_scale_helper(files,ratio):
+    # The uploaded Beerus archive uses helper 999999's fvar(16) as the
+    # author-defined common multiplier for projectile positions AND effect size.
+    # Change that actual multiplier once, rather than rescaling each use.
+    changed=0
+    for p in files:
+        def adjust(n,k,h,b):
+            nonlocal changed
+            if n==999999 and k=='state' and _bop25_field(b,'type').lower()=='varset' and _bop25_field(b,'fv')=='16' and _bop25_field(b,'value')=='1':
+                changed+=1;return _bop25_set(b,'value',f'{ratio:.5f}')
+            return b
+        _bop25_modify(p,adjust)
+    if changed!=1:raise ValueError('beerus: reviewed geometry multiplier missing or ambiguous')
+    return changed
+
+
+def bopscale_geometry(files,ratio,key=''):
+    report={'spawnOffsets':0,'rootBindings':0,'expressionOffsetsUnchanged':0,'nativeMultiplier':0}
     if abs(ratio-1)<.0001:return report
+    if key=='beerus':report['nativeMultiplier']=bopbeerus_scale_helper(files,ratio)
     # Follow helper-only states through literal continuations; don't adjust their
     # child offsets as if they were attached directly to the root fighter.
-    helpers=set();edges={};roots={0,20,21,40,45,50,100,105,120,130,140,150,190,191,195}
+    helpers=set();edges={};attacks=set();roots={0,20,21,40,45,50,100,105,120,130,140,150,190,191,195}
     for path in files:
         for _,_,n,k,h,b in _bop25_blocks(path.read_text(encoding='latin1')):
+            if k=='statedef' and n is not None and n>=200 and _bop25_field(b,'movetype').upper()=='A':attacks.add(n)
             if k!='state':continue
             t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
             if t=='helper' and _bop25_field(b,'stateno').isdigit():helpers.add(int(_bop25_field(b,'stateno')))
@@ -6174,12 +6365,14 @@ def bopscale_geometry(files,ratio):
             for n in edges.get(pending.pop(),()):
                 if n not in seen:seen.add(n);pending.append(n)
         return seen
-    helper_states=closure(helpers.copy());root_states=closure(roots.copy())-helper_states
+    helper_states=closure(helpers.copy());root_states=closure(roots|attacks)-helper_states
     for path in files:
         def adjust(n,k,h,b):
-            if k!='state' or n not in root_states:return b
+            if k!='state':return b
             t=_bop25_field(b,'type').lower()
-            if t not in ('helper','projectile','explod'):return b
+            # BindToRoot always addresses the fighter, even from helper states.
+            root_binding=t=='bindtoroot' and n in helper_states
+            if not root_binding and (n not in root_states or t not in ('helper','projectile','explod')):return b
             if _bop25_field(b,'postype').lower() not in ('','p1'):return b
             if _bop25_field(b,'space').lower() in ('screen','stage'):return b
             if t=='explod' and _bop25_field(b,'ontop')=='1':return b
@@ -6187,9 +6380,11 @@ def bopscale_geometry(files,ratio):
             field='offset' if t=='projectile' else 'pos'
             value=_bop25_field(b,field)
             if not value:return b
-            scaled=bopscale_pair(value,ratio)
+            scaled=bopscale_expr_pair(value,ratio,key)
             if scaled is None:report['expressionOffsetsUnchanged']+=1;return b
-            if scaled!=value:report['spawnOffsets']+=1;return _bop25_set(b,field,scaled)
+            if scaled!=value:
+                report['rootBindings' if root_binding else 'spawnOffsets']+=1
+                return _bop25_set(b,field,scaled)
             return b
         _bop25_modify(path,adjust)
     return report
@@ -6302,7 +6497,14 @@ def bop50_prepare(upstream):
                 h=bop50_measure(d,bop27_def(d))[5]
                 if 40<=h<=120:measured.append(h)
             except (OSError,ValueError,KeyError,TypeError,struct.error):continue
-    default=round(max(60,min(90,statistics.median(measured)))) if measured else 72
+    reference=next((d for d in directories if d.name=='m_bison'),None)
+    # Preserve the exact on-screen Bison size from build #278. Convert its
+    # previous canvas target to a visible-body target using the actual archive.
+    target=BOP_REFERENCE_HEIGHT
+    if reference is not None:
+        refs=bop27_def(reference);visible=bop50_measure(reference,refs)[5];canvas=bop50_measure(reference,refs,visible=False)[5]
+        target=visible*BOP_REFERENCE_HEIGHT/canvas
+        print('Bison body reference:',json.dumps({'visibleHeight':visible,'canvasHeight':canvas,'target':target}),flush=True)
     for d in new:
         refs=bop27_def(d)
         if not refs:raise ValueError(d.name+': canonical DEF required')
@@ -6310,12 +6512,11 @@ def bop50_prepare(upstream):
         if issues:raise ValueError(d.name+': '+ '; '.join(issues))
         if not files or not {'cmd','cns','sprite','anim'}<=refs.keys():raise ValueError(d.name+': incomplete source')
         if any(p.suffix.lower() not in ('.cmd','.cns','.st') for p in files):raise ValueError(d.name+': unsupported non-CNS local script; manual review required')
-        target=BOP_REFERENCE_HEIGHT
-        if not 45<=target<=115:raise ValueError(d.name+': target height out of bounds')
+        if not 30<=target<=115:raise ValueError(d.name+': target height out of bounds')
         BOP50_KEYS.add(d.name)
         if d.name=='uryu':bopuryu_dispatch(files)
         scale=bop50_scale(d,refs,target,exact=True);scale['referenceSampleCount']=len(measured)
-        geometry=bopscale_geometry(files,scale['factor'])
+        geometry=bopscale_geometry(files,scale['factor'],d.name)
         ben_balance=bopben_balance(d,files,refs) if d.name in BOP_BEN_KEYS else None
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
         report[d.name]['geometry']=geometry
@@ -6334,11 +6535,12 @@ def bop50_prepare(upstream):
         try:
             refs=bop27_def(d);issues=[];files=bop28_scripts(d,refs,issues)
             if issues:raise ValueError('; '.join(issues))
-            scale=bop50_scale(d,refs,BOP_REFERENCE_HEIGHT,exact=True)
-            reviewed_scale[d.name]={'scale':scale,'geometry':bopscale_geometry(files,scale['factor'])}
+            scale=bop50_scale(d,refs,target,exact=True)
+            reviewed_scale[d.name]={'scale':scale,'geometry':bopscale_geometry(files,scale['factor'],d.name)}
         except (OSError,ValueError,KeyError,TypeError,struct.error) as e:
             reviewed_scale[d.name]={'unresolved':str(e)};print('WARNING reviewed scale unresolved:',d.name,e,flush=True)
-    (upstream/'bop-reference-scale.json').write_text(json.dumps({'target':BOP_REFERENCE_HEIGHT,'reviewed':reviewed_scale},indent=2)+'\n')
+    (upstream/'bop-reference-scale.json').write_text(json.dumps({'target':target,'reviewed':reviewed_scale,'universal':{k:v['scale'] for k,v in report.items()}},indent=2)+'\n')
+    print('Reviewed body scale:',json.dumps(reviewed_scale),flush=True)
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
 
@@ -6484,6 +6686,10 @@ def bop50_selftest():
     assert bopscale_pair('80, -100',.5)=='40, -50'
     assert bopscale_pair('Const(size.xscale)*80,-100',.5) is None
     assert bopscale_pair('0,0',.5)=='0, 0'
+    assert bopscale_expr_pair('35*Helper(999999),Fvar(16),-36*Helper(999999),Fvar(16)',.5,'beerus') is None
+    assert bopscale_expr_pair('35*Helper(999999),Fvar(16),-36',.5,'beerus')=='35*Helper(999999),Fvar(16), -18'
+    assert bopscale_expr_pair('var(2)*20,-40',.5)=='(var(2)*20) * 0.50000, -20'
+    assert bop_idle_body_height('Clsn2Default: 2\nClsn2[0] = -12,-62,7,2\nClsn2[1] = -10,-21,0,-15\n')==64
     # Numeric AIR aliases must resolve the standing animation, not action 010.
     air='[Begin Action 010]\n9,9,0,0,5\n[Begin Action 000]\n0,0,0,0,8\n[Begin Action 1]\n1,0,0,0,8\n'
     assert bop50_section(air,'Begin Action 0')[2]=='0,0,0,0,8\n'
