@@ -31,7 +31,8 @@ def digest(path):
 
 
 def validate_row(row):
-    if not isinstance(row, dict) or set(row) != {"tag", "key", "size", "sha256"}:
+    base = {"tag", "key", "size", "sha256"}
+    if not isinstance(row, dict) or set(row) not in (base, base | {"segments"}):
         raise ValueError("Invalid release source entry")
     if not isinstance(row["tag"], str) or not TAG_PATTERN.fullmatch(row["tag"]):
         raise ValueError("Invalid release tag")
@@ -41,6 +42,26 @@ def validate_row(row):
         raise ValueError("Invalid release object size")
     if not isinstance(row["sha256"], str) or not HASH_PATTERN.fullmatch(row["sha256"]):
         raise ValueError("Invalid release source hash")
+    if "segments" in row:
+        segments = row["segments"]
+        if not isinstance(segments, list) or not 2 <= len(segments) <= 32:
+            raise ValueError("Invalid release segment count")
+        for part in segments:
+            if not isinstance(part, dict) or set(part) != {"key", "size", "sha256", "payloadSize"}:
+                raise ValueError("Invalid release segment")
+            validate_row(segment_row(row, part))
+            if type(part["payloadSize"]) is not int or not 0 < part["payloadSize"] < part["size"]:
+                raise ValueError("Invalid release segment payload size")
+        if sum(part["payloadSize"] for part in segments) != row["size"]:
+            raise ValueError("Release segment payload sizes do not match bundle")
+        keys = [row["key"]] + [part["key"] for part in segments]
+        hashes = [row["sha256"]] + [part["sha256"] for part in segments]
+        if len(set(keys)) != len(keys) or len(set(hashes)) != len(hashes):
+            raise ValueError("Duplicate release segment")
+
+
+def segment_row(row, part):
+    return {"tag": row["tag"], "key": part["key"], "size": part["size"], "sha256": part["sha256"]}
 
 
 def read_lock(path):
@@ -52,9 +73,10 @@ def read_lock(path):
         raise ValueError("Invalid release bundle list")
     for row in rows:
         validate_row(row)
-    if len({(row["tag"], row["key"]) for row in rows}) != len(rows):
+    objects = rows + [segment_row(row, part) for row in rows for part in row.get("segments", [])]
+    if len({(row["tag"], row["key"]) for row in objects}) != len(objects):
         raise ValueError("Duplicate release object key")
-    if len({row["sha256"] for row in rows}) != len(rows):
+    if len({row["sha256"] for row in objects}) != len(objects):
         raise ValueError("Duplicate release source hash")
     return rows
 
@@ -78,7 +100,39 @@ def download(row, target):
     subprocess.run(command, check=True, timeout=1000)
 
 
+def reconstruct_bundle(row, candidate, fetch):
+    # A multipart asset is a ZIP_STORED wrapper around exactly one raw slice.
+    # Never extract wrapper paths, trust a filename supplied by an archive, or
+    # cache the reconstructed bundle until its original checksum is verified.
+    with candidate.open("xb") as out:
+        for index, part in enumerate(row["segments"], 1):
+            source = segment_row(row, part)
+            wrapper = candidate.parent / ("segment-%03d.zip" % index)
+            fetch(source, wrapper)
+            if not verified(wrapper, source):
+                raise ValueError("Release segment SHA-256 or size mismatch: " + source["key"])
+            expected = row["key"] + (".%03d" % index)
+            with zipfile.ZipFile(wrapper) as archive:
+                infos = archive.infolist()
+                if len(infos) != 1:
+                    raise ValueError("Expected exactly one release segment member")
+                info = infos[0]
+                if (info.filename != expected or info.is_dir()
+                        or stat.S_ISLNK(info.external_attr >> 16)
+                        or info.flag_bits & 1 or info.compress_type != zipfile.ZIP_STORED
+                        or info.file_size != part["payloadSize"]
+                        or info.compress_size != part["payloadSize"]):
+                    raise ValueError("Invalid release segment member: " + expected)
+                before = out.tell()
+                with archive.open(info) as src:
+                    shutil.copyfileobj(src, out, length=1024 * 1024)
+                if out.tell() - before != part["payloadSize"]:
+                    raise ValueError("Truncated release segment: " + expected)
+            wrapper.unlink()
+
+
 def cached_bundle(cache, row, fetch=download):
+    validate_row(row)
     target = cache / (row["sha256"] + ".zip")
     if verified(target, row):
         print("release source cache hit:", row["key"], flush=True)
@@ -88,7 +142,10 @@ def cached_bundle(cache, row, fetch=download):
     # A failed download or wrong checksum cannot become a cache hit.
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         candidate = Path(tmp) / "bundle.zip"
-        fetch(row, candidate)
+        if "segments" in row:
+            reconstruct_bundle(row, candidate, fetch)
+        else:
+            fetch(row, candidate)
         if not verified(candidate, row):
             raise ValueError("release source SHA-256 or size mismatch: " + row["key"])
         candidate.replace(target)
@@ -178,6 +235,52 @@ def require_rejection(action):
     raise AssertionError("Unsafe release source accepted")
 
 
+def multipart_selftest(root):
+    packs = root / "multipart-packs"
+    packs.mkdir()
+    cache = root / "multipart-cache"
+    archive = root / "joined.zip"
+    row = fixture_archive(archive)
+    row["key"] = archive.name
+    raw = archive.read_bytes()
+    pieces = [raw[:len(raw)//2], raw[len(raw)//2:]]
+    row["segments"] = []
+    wrappers = {}
+    for index, payload in enumerate(pieces, 1):
+        key = "wrapper-%d.zip" % index
+        wrapper = root / key
+        with zipfile.ZipFile(wrapper, "w", compression=zipfile.ZIP_STORED) as z:
+            z.writestr(row["key"] + (".%03d" % index), payload)
+        wrappers[key] = wrapper
+        row["segments"].append({"key": key, "size": wrapper.stat().st_size,
+                                "sha256": digest(wrapper), "payloadSize": len(payload)})
+    calls = []
+    def fetch(source, target):
+        calls.append(source["key"])
+        shutil.copyfile(wrappers[source["key"]], target)
+    lock = root / "multipart-lock.json"
+    lock.write_text(json.dumps({"version": 1, "bundles": [row]}))
+    assert read_lock(lock) == [row]
+    materialize([row], packs, cache, fetch)
+    assert (packs / "goku-001.part").read_bytes() == b"fixture"
+    assert (cache / (row["sha256"] + ".zip")).read_bytes() == raw
+    materialize([row], packs, cache, fetch)
+    assert calls == ["wrapper-1.zip", "wrapper-2.zip"]
+    # Wrong order must fail despite individually valid wrapper checksums.
+    require_rejection(lambda: reconstruct_bundle(
+        {**row, "segments": list(reversed(row["segments"]))}, root / "wrong-order.zip", fetch))
+    bad = {**row, "sha256": "0" * 64}
+    require_rejection(lambda: cached_bundle(cache, bad, fetch))
+    assert not (cache / ("0" * 64 + ".zip")).exists()
+    # Wrong wrapper digest is rejected before any member can be read.
+    bad_segments = [dict(part) for part in row["segments"]]
+    bad_segments[0]["sha256"] = "1" * 64
+    require_rejection(lambda: reconstruct_bundle(
+        {**row, "segments": bad_segments}, root / "wrong-digest.zip", fetch))
+    require_rejection(lambda: validate_row({**row, "size": row["size"] + 1}))
+    print("multipart release reconstruction, checksum and cache selftests passed", flush=True)
+
+
 def selftest():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -210,6 +313,7 @@ def selftest():
         require_rejection(lambda: validate_row({**row, "key": "../test.zip"}))
         require_rejection(lambda: validate_row({**row, "tag": "../other"}))
         assert not (root / "escape.part").exists()
+        multipart_selftest(root)
     print("release source cache, corruption, collision and ZIP traversal selftests passed", flush=True)
 
 

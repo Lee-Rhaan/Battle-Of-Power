@@ -102,6 +102,56 @@
       "key": "BOP-Naruto-Hokage-01-hashirama-hiruzen.zip",
       "size": 126226551,
       "sha256": "42d0548a300b0f4313c0de2267ff5f11eeec01e994467359beb7c501271a1ab2"
+    },
+    {
+      "tag": "bop-crossover-v1",
+      "key": "BOP-Crossover-01-kratos-jinwoo.zip",
+      "size": 211132606,
+      "sha256": "54b2503b21e52fa82bdd85b6a7a98b9d1dd2eb7cdb7c8e5c819cabaf51b36438"
+    },
+    {
+      "tag": "bop-crossover-v1",
+      "key": "BOP-Crossover-02-sukuna-heian.zip",
+      "size": 109032386,
+      "sha256": "88f3df23e6c4810a110956ee0d06a42c93dcc67f10adb1b2f3da41343c7b53d1"
+    },
+    {
+      "tag": "bop-crossover-v1",
+      "key": "BOP-Crossover-03-sukuna-shibuya.zip",
+      "size": 288044230,
+      "sha256": "1b27b0c721bc3c9effb53e04a504e2d4a79d945684e8d48ecd8dadbcf4a776c5",
+      "segments": [
+        {
+          "key": "BOP-Sukuna-Shibuya-Part-1.zip",
+          "size": 100000176,
+          "sha256": "9751dc002e128795a7a2480971b4232644068d5e64a6a31363044eb7db2e8879",
+          "payloadSize": 100000000
+        },
+        {
+          "key": "BOP-Sukuna-Shibuya-Part-2.zip",
+          "size": 100000176,
+          "sha256": "85d4a478ae33693d542e3798b019531dd0e00856d9102dac83349b67427e3485",
+          "payloadSize": 100000000
+        },
+        {
+          "key": "BOP-Sukuna-Shibuya-Part-3.zip",
+          "size": 88044406,
+          "sha256": "62405509be3b6fc7536f1da1f1550ad471ae9e5397550940286d1ff627d5591d",
+          "payloadSize": 88044230
+        }
+      ]
+    },
+    {
+      "tag": "bop-crossover-v1",
+      "key": "BOP-Crossover-04-gojo.zip",
+      "size": 211229157,
+      "sha256": "a97f1846bc61fc05a9924768150bfe21666418780b5a8e7fc6ae6b205d303312"
+    },
+    {
+      "tag": "bop-crossover-v1",
+      "key": "BOP-Crossover-05-tanjiro-yoriichi.zip",
+      "size": 233469940,
+      "sha256": "db11e68c610f365630474481171015da5ef53ae4123dd6b2d221e44d777b75a8"
     }
   ]
 }
