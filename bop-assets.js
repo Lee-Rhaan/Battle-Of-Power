@@ -65,15 +65,41 @@ function slot(fn,priority=1,key=''){return new Promise((resolve,reject)=>{const 
 function promote(key){const q=queue.find(x=>x.key===key);if(q){q.priority=1;pump();}}
 function pump(){while(running<3&&queue.length){let i=queue.findIndex(x=>x.priority);if(i<0){if(background>=1||running>0)break;i=0;}const q=queue.splice(i,1)[0],bg=!q.priority;running++;if(bg)background++;Promise.resolve().then(q.fn).then(q.resolve,q.reject).finally(()=>{running--;if(bg)background--;pump();});}}
 async function body(response,size,path,source,controller,baseOffset=0,total=size){if(!response.ok)throw Error('HTTP '+response.status+' — '+(response.url||path));const result=new Uint8Array(size);let off=0,timer,lastProgress=0;const reset=()=>{if(controller){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),45000);}};try{if(!response.body){const b=new Uint8Array(await response.arrayBuffer());if(b.length!==size)throw Error('Incorrect length');result.set(b);off=b.length;}else{const reader=response.body.getReader();try{for(;;){reset();const {done:end,value}=await reader.read();if(end)break;if(off+value.length>size)throw Error('Asset too large');result.set(value,off);off+=value.length;const now=performance.now();if(off===size||now-lastProgress>=100){update(path,source==='disk'?'Reading saved asset':'Downloading',baseOffset+off,total,source);lastProgress=now;}}}catch(e){try{await reader.cancel();}catch{}throw e;}}if(off!==size)throw Error('Incomplete asset '+off+'/'+size);return result;}finally{clearTimeout(timer);counters[source]+=off;}}
-async function stored(u,size,path){const c=await cache();if(c){try{const hit=await c.match(u);if(hit){counters.hits++;update(path,'Reading saved asset',0,size,'disk');const b=await body(hit,size,path,'disk');persisted.add(u);return b;}}catch(e){persisted.delete(u);await c.delete(u).catch(()=>{});cacheWarning='Invalid cached entry removed';}}
- const blob=await idbGet(u);if(blob instanceof Blob){if(blob.size!==size){await idbDelete(u);return null;}const b=new Uint8Array(await blob.arrayBuffer());counters.disk+=b.length;counters.hits++;persisted.add(u);return b;}return null;}
+async function stored(u,size,path,expected=null){
+ if(expected&&!globalThis.crypto?.subtle)throw Error('Secure asset verification unavailable');
+ const c=await cache();
+ if(c){
+  try{
+   const hit=await c.match(u);
+   if(hit){
+    update(path,'Reading saved asset',0,size,'disk');
+    const bytes=await body(hit,size,path,'disk');
+    await checkDigest(bytes,expected);
+    counters.hits++;persisted.add(u);return bytes;
+   }
+  }catch{
+   // Leave the independent database fallback intact.
+   await c.delete(u).catch(()=>{});cacheWarning='Invalid cached entry removed';
+  }
+ }
+ const blob=await idbGet(u);
+ if(blob instanceof Blob){
+  try{
+   if(blob.size!==size)throw Error('Incorrect length');
+   const bytes=new Uint8Array(await blob.arrayBuffer());
+   await checkDigest(bytes,expected);
+   counters.disk+=bytes.length;counters.hits++;persisted.add(u);return bytes;
+  }catch{await idbDelete(u);cacheWarning='Invalid database entry removed';}
+ }
+ persisted.delete(u);discardWarm(u);return null;
+}
 async function save(u,bytes,mime){const c=await cache();if(c){try{await c.put(u,new Response(bytes,{headers:{'Content-Type':mime}}));persisted.add(u);return true;}catch(e){cacheWarning='Cache Storage write rejected; trying device database.';}}
  const ok=await idbPut(u,new Blob([bytes],{type:mime}));if(ok!==null){persisted.add(u);return true;}cacheWarning='Device could not save this asset; future visits may need it again.';return false;}
 async function checkDigest(bytes,expected){if(!expected)return; if(!globalThis.crypto?.subtle)throw Error('Secure asset verification unavailable');const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(hash!==expected)throw Error('Asset SHA-256 mismatch');}
 async function removeSaved(u){persisted.delete(u);discardWarm(u);const c=await cache();if(c)await c.delete(u).catch(()=>{});await idbDelete(u);}
 async function download(u,size,path,mime='application/octet-stream',existing=true,expected=null){
  const remote=remoteFor(u);if(remote){if(remote.bytes!==size)throw Error('Remote asset size mismatch');expected=new URL(u).pathname.split('/').pop().replace(/\.bin$/,'');}
- if(existing){const b=await stored(u,size,path);if(b){try{await checkDigest(b,expected);return b;}catch(e){await removeSaved(u);cacheWarning='Invalid saved asset removed; retrieving a verified copy.';}}}
+ if(existing){const b=await stored(u,size,path,expected);if(b)return b;}
  if(size===0)return new Uint8Array();let last;const completed=remote&&!localAssetTest&&remote.parts.length>1?{buffer:new Uint8Array(size),offset:0}:null;
  for(let attempt=0;attempt<3;attempt++){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
@@ -176,8 +202,43 @@ async function selected(name){try{
  }catch(e){console.warn('Battle selection hint deferred:',e.message);}}
 // Entire offline roster is opt-in, never performed on first startup or menu.
 let offlineRunning=false,offlineCancel=false;
-async function offlinePlan(){const m=await manifest(),unique=new Map();for(const e of m.entries)if(!e.ranges&&e.bytes>0)unique.set(e.sha,e);const en=m.engine;unique.set(en.gzipSha,{sha:en.gzipSha,bytes:en.gzipBytes,path:'Fighting engine'});const missing=[];let total=0;for(const e of unique.values())if(!await savedPresent(e)){missing.push(e);total+=e.bytes;}return {missing,total,files:unique.size};}
-async function saveOffline(plan,onProgress){if(offlineRunning)throw Error('Offline download already running');offlineRunning=true;offlineCancel=false;recentSelections.clear();let saved=0,files=0;try{for(const e of plan.missing){if(offlineCancel)break;const label='Offline installation';try{await shared(url(e),e.bytes,label,undefined,0,e.sha);if(!persisted.has(url(e)))throw Error('Device storage write failed');saved+=e.bytes;files++;onProgress(saved,plan.total,files,plan.missing.length);}finally{done(label);}}return {saved,files,cancelled:offlineCancel};}finally{offlineRunning=false;}}
+// Background warming can use savedPresent's hints. An explicit offline check
+// must re-open physical storage, including after another tab evicts an asset.
+async function verifiedSaved(e){
+ const u=url(e),label='Verifying offline storage';
+ try{return !!await stored(u,e.bytes,label,e.sha);}
+ finally{done(label);}
+}
+async function offlinePlan(onProgress){
+ const m=await manifest(),unique=new Map();
+ for(const e of m.entries)if(!e.ranges&&e.bytes>0)unique.set(e.sha,e);
+ const en=m.engine;
+ unique.set(en.gzipSha,{sha:en.gzipSha,bytes:en.gzipBytes,path:'Fighting engine'});
+ const missing=[];let total=0,checked=0;
+ // Keep verification sequential to bound peak memory on mobile.
+ for(const e of unique.values()){
+  if(!await verifiedSaved(e)){missing.push(e);total+=e.bytes;}
+  onProgress?.(++checked,unique.size);
+ }
+ return {missing,total,files:unique.size};
+}
+async function saveOffline(plan,onProgress){
+ if(offlineRunning)throw Error('Offline download already running');
+ offlineRunning=true;offlineCancel=false;recentSelections.clear();
+ let saved=0,files=0;
+ try{
+  for(const e of plan.missing){
+   if(offlineCancel)break;
+   const label='Offline installation';
+   try{
+    await shared(url(e),e.bytes,label,undefined,0,e.sha);
+    if(!await verifiedSaved(e))throw Error('Device storage write failed verification');
+    saved+=e.bytes;files++;onProgress(saved,plan.total,files,plan.missing.length);
+   }finally{done(label);}
+  }
+  return {saved,files,cancelled:offlineCancel};
+ }finally{offlineRunning=false;}
+}
 const nativeLoads=new Map();function nativePhase(name,begin){const p=String(name).replace(/\\/g,'/');if(!/(^|\/)(chars|stages)\//i.test(p))return;if(begin){const intro=document.getElementById('bop-load');if(started&&intro&&document.getElementById('bop-tools')?.hidden){intro.hidden=false;}const prev=nativeLoads.get(p);nativeLoads.set(p,{since:prev?.since||performance.now(),count:(prev?.count||0)+1});}else{const prev=nativeLoads.get(p);if(prev&&prev.count>1)prev.count--;else nativeLoads.delete(p);if(!nativeLoads.size){const intro=document.getElementById('bop-load');if(intro)intro.hidden=true;}}}
 let decodeBusy=false;const decodeQueue=[];
 function pumpDecode(){if(decodeBusy||!decodeQueue.length)return;const i=decodeQueue.findIndex(j=>!quiet.has('/ikemen/'+j.e.path));const j=decodeQueue.splice(i<0?0:i,1)[0];decodeBusy=true;decodeOne(j.e,j.raw).catch(()=>decodeLocal(j.e,j.raw)).then(j.resolve,j.reject).finally(()=>{decodeBusy=false;pumpDecode();});}
@@ -255,7 +316,7 @@ const loading=el('div'),head=el('strong'),detail=el('small'),meter=el('progress'
 // Registration and verified activation are managed by the version startup gate.
 const quality=el('select');for(const [v,n] of [['low','Performance · 480p'],['balanced','Balanced · 540p'],['high','Original · 720p']]){const o=el('option',n);o.value=v;quality.append(o);}quality.value=renderPreset||'balanced';quality.setAttribute('aria-label','Rendering quality');quality.onchange=async()=>{if(await BOPConfirm('Restart game to apply graphics setting?','Graphics settings','Restart')){const u=new URL(location.href);u.searchParams.set('render',quality.value);try{localStorage.setItem('bop-render',quality.value);}catch{}location.href=u.href;}else {quality.value=renderPreset||'balanced';quality.bopSyncOption?.();}};panel.append(quality);BOPOptionPicker(quality,'Rendering quality');
 const offlineButton=el('button','Save game for offline use');const stopOffline=el('button','Stop after current file');stopOffline.hidden=true;
-offlineButton.onclick=async()=>{offlineButton.disabled=true;msg.textContent='Checking saved game resources…';try{const plan=await offlinePlan();if(!plan.missing.length){msg.textContent='All indexed game assets are saved on this device.';return;}const est=await navigator.storage?.estimate?.();if(est&&est.quota-est.usage<plan.total){msg.textContent='Not enough available browser storage for '+mib(plan.total)+'.';return;}if(!await BOPConfirm('Optional download: '+mib(plan.total)+' of missing game resources. Continue on Wi-Fi? Normal play does not require this.')){msg.textContent='Download cancelled.';return;}stopOffline.hidden=false;const r=await saveOffline(plan,(n,t,f,all)=>{msg.textContent='Saved '+mib(n)+' / '+mib(t)+' · '+f+'/'+all+' files';});msg.textContent=r.cancelled?'Paused. Saved files will be reused next time.':'Game assets saved. Offline availability still depends on browser storage and the installed game shell.';}catch(e){msg.textContent=e.message;}finally{stopOffline.hidden=true;offlineButton.disabled=false;}};stopOffline.onclick=()=>{offlineCancel=true;msg.textContent='Stopping after the current resource…';};panel.append(offlineButton,stopOffline);
+offlineButton.onclick=async()=>{offlineButton.disabled=true;msg.textContent='Checking saved game resources…';try{const plan=await offlinePlan((n,total)=>{msg.textContent='Checking saved game resources… '+n+'/'+total;});if(!plan.missing.length){msg.textContent='All indexed game assets are saved on this device.';return;}const est=await navigator.storage?.estimate?.();if(est&&est.quota-est.usage<plan.total){msg.textContent='Not enough available browser storage for '+mib(plan.total)+'.';return;}if(!await BOPConfirm('Optional download: '+mib(plan.total)+' of missing game resources. Continue on Wi-Fi? Normal play does not require this.')){msg.textContent='Download cancelled.';return;}stopOffline.hidden=false;const r=await saveOffline(plan,(n,t,f,all)=>{msg.textContent='Saved '+mib(n)+' / '+mib(t)+' · '+f+'/'+all+' files';});msg.textContent=r.cancelled?'Paused. Saved files will be reused next time.':'Game assets saved. Offline availability still depends on browser storage and the installed game shell.';}catch(e){msg.textContent=e.message;}finally{stopOffline.hidden=true;offlineButton.disabled=false;}};stopOffline.onclick=()=>{offlineCancel=true;msg.textContent='Stopping after the current resource…';};panel.append(offlineButton,stopOffline);
 btn('Close',()=>panel.hidden=true);const link=el('a','Restart game');link.href='./';link.onclick=async e=>{e.preventDefault();if(await BOPConfirm('End this game session and restart?','Restart game','Restart'))location.href=link.href;};if(isDev)panel.append(link);const credits=el('a','Credits');credits.href='https://github.com/Nawaf-AlHussain/FightingGameEngine-Fiiight';credits.target='_blank';credits.rel='noopener';panel.append(credits);toggle.onclick=()=>panel.hidden=!panel.hidden;document.body.append(loading,toggle,panel,hud);
 // Display actual work, including cache reads, decompression and native sprite parsing.
 // No full-screen blocking overlay and no artificial loading delay.
@@ -553,7 +614,7 @@ function directorSettings(){homeShow('Cinematic director','Presentation only · 
 
 window.BOP29Event=(kind,label,side,value)=>{
  try{
- if(kind==='heartbeat'){battleHeartbeat(Number(side),Number(value));return;}if(kind.startsWith('native')){flightEvent(kind,side,value,label);return;}if(kind.startsWith('flight')){if(kind==='flightHelpers'&&extraTelemetry&&[1,2].includes(Number(side)))extraTelemetry.helperSlotPeak[Number(side)-1]=Math.max(extraTelemetry.helperSlotPeak[Number(side)-1],Number(value)||0);flightEvent(kind,side,value,label);return;}if(['form','super','special','charge','counter','mobility','phase','clash','dualSuper','ko','sequence','objectiveStart','objectiveReached','objectiveEnd','persistentForm'].includes(kind))flightEvent(kind,side,value,label);
+ if(kind==='heartbeat'){battleHeartbeat(Number(side),Number(value));return;}if(kind.startsWith('native')){flightEvent(kind,side,value,label);return;}if(kind.startsWith('flight')){if(kind==='flightHelpers'&&extraTelemetry&&[1,2].includes(Number(side)))extraTelemetry.helperSlotPeak[Number(side)-1]=Math.max(extraTelemetry.helperSlotPeak[Number(side)-1],Number(value)||0);flightEvent(kind,side,value,label);return;}if(['form','super','special','charge','counter','mobility','phase','clash','dualSuper','ko','sequence','objectiveStart','objectiveReached','objectiveEnd','persistentForm','foreignLock','heldAnimation','stateCycle','stateLoopLimit','invalidProjectile','expansionRecovery'].includes(kind))flightEvent(kind,side,value,label);
  if(extraTelemetry){const t=extraTelemetry;t.samples++;const i=side-1,v=Number(value);if(i>=0&&i<2){const field={form:'forms',super:'supers',charge:'charges',counter:'counter',mobility:'mobility',special:'special'}[kind];if(field){t[field][i]++;if(Number.isInteger(v)&&v>0&&(Object.hasOwn(t.abilities[i],v)||Object.keys(t.abilities[i]).length<128))t.abilities[i][v]=(t.abilities[i][v]||0)+1;}if(kind==='combo')t.combos[i]=Math.max(t.combos[i],v||0);if(kind==='stunPeak'&&Number.isFinite(v)&&v>=0)t.stunPeak[i]=Math.max(t.stunPeak[i],v);if(['sampleTicks','stunTicks','attackTicks','damageTaken','energyGain','energySpent','idleGain','meterSum','fullMeterTicks'].includes(kind)&&Number.isFinite(v)&&v>=0)t[kind][i]+=v;if(kind==='strategy'&&Number.isInteger(v)&&v>=0&&v<4&&t.strategies[i].length<30)t.strategies[i].push(v);if(kind==='phase'&&Number.isInteger(v)&&v>=0&&v<4&&t.phases[i].length<40)t.phases[i].push(v);if(['sustained','interrupted','damageWindow','sequence','unclassifiedAttack','followOpportunity','eligibleRoute','readyRoute','objectiveStart','objectiveReached','objectiveEnd','persistentForm'].includes(kind)&&Number.isInteger(v)&&v>=0){const bucket=t[kind][i];if(Object.hasOwn(bucket,v)||Object.keys(bucket).length<128)bucket[v]=(bucket[v]||0)+1;}if(['decisionSample','busySample','lowMeterSample','cooldownSample','neutralSample'].includes(kind)&&v===1)t[kind][i]++;}if(kind==='clash')t.clashes++;if(kind==='dualSuper')t.dualSuper++;if(kind==='ko')t.kos++;}
  if(kind==='phase'&&Number(value)!==3)return;if(!['form','super','clash','ko','phase','dualSuper'].includes(kind)||document.hidden||panel&&!panel.hidden)return;
  const now=performance.now();if(kind!=='ko'&&kind!=='clash'&&now-lastCinematicAt<400)return;lastCinematicAt=now;directorCue(kind==='dualSuper'?'super':kind);const fps=Number(globalThis.__ikemenFPS);if(!window.BOP33SafeMode&&(!Number.isFinite(fps)||fps>=24||kind==='ko'))directorVisual(kind==='dualSuper'?'super':kind,Number(side));

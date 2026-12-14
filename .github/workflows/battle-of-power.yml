@@ -87,17 +87,22 @@ jobs:
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
+      - name: Resolve pinned Fiiight revision
+        id: engine_pin
+        run: |
+          revision=$(python3 tools/build-promotion-v4.py engine_revision)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Fetch upstream Ikemen GO browser port
         uses: actions/checkout@v4
         with:
           repository: Nawaf-AlHussain/FightingGameEngine-Fiiight
-          ref: main
+          ref: ${{ steps.engine_pin.outputs.revision }}
           path: _fiiight
           submodules: recursive
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.24.13'
           cache-dependency-path: _fiiight/engine/go.sum
       - uses: actions/setup-python@v5
         with:
@@ -109,9 +114,9 @@ jobs:
           python3 -m pip install Pillow==11.3.0
           # Git tree IDs cover nested roster files, tools, images, and all other
           # native inputs without re-reading gigabytes of checked-out assets.
-          # Only known browser-only inputs may be excluded. No old native cache
+          # Exclude browser-only, documentation and standalone test inputs. No old native cache
           # may be used if a native input, upstream revision or toolchain changes.
-          native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\// && $2 != "tools/build-cache-v3.py" && $2 != "tools/build-promotion-v4.py"')
+          native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\// && $2 !~ /^(docs|tools\/tests)\// && $2 != "tools/build-cache-v3.py" && $2 != "tools/build-promotion-v4.py"')
           upstream=$(git -C _fiiight rev-parse HEAD)
           codec=$(python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("bop", "tools/optimize-native.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.range_cache_identity())')
           native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
@@ -244,6 +249,8 @@ jobs:
           python3 tools/build-cache-v3.py selftest
           python3 tools/build-promotion-v4.py selftest
           python3 tools/release-character-sources.py selftest
+          python3 tools/tests/combat.py
+          node --test tools/tests/offline.mjs
       - name: Resolve independent patched engine identity
         id: engine
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}

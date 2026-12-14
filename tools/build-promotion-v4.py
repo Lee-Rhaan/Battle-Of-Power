@@ -14,7 +14,7 @@ import tarfile
 import urllib.request
 
 WORKFLOW = ".github/workflows/battle-of-power.yml"
-UPSTREAM = "Nawaf-AlHussain/FightingGameEngine-Fiiight"
+UPSTREAM_REVISION = "5f4d104c13749376fe6f553ef8e6f682bb82bdcc"
 LIVE = "https://lee-rhaan.github.io/Battle-Of-Power/native/bop-manifest.json"
 REMOTE = "https://battle-of-power-assets.rhaanking.workers.dev/manifest.json"
 RECEIPT = Path("_promotion_receipt/receipt.json")
@@ -78,7 +78,7 @@ def record():
         "asset_deploy": deploy, "tar_sha": checksum,
         "index_sha": canonical_sha(index), "previous_build": index["previousBuild"],
     }
-    if not valid_receipt(receipt):
+    if receipt["upstream"] != UPSTREAM_REVISION or not valid_receipt(receipt):
         raise ValueError("Invalid promotion receipt")
     RECEIPT.parent.mkdir(parents=True, exist_ok=True)
     RECEIPT.write_text(json.dumps(receipt, separators=(",", ":")), encoding="utf-8")
@@ -158,7 +158,6 @@ def find_candidate():
                 or ((pr.get("head") or {}).get("repo") or {}).get("full_name", "").lower() != repo.lower()
                 or not HEX40.fullmatch(head)):
             continue
-        upstream = api(f"repos/{UPSTREAM}/commits/main")["sha"]
         runs = api(f"repos/{repo}/actions/runs?event=pull_request&head_sha={head}&status=success&per_page=20")["workflow_runs"]
         for w in runs:
             if not eligible_run(w, repo, head):
@@ -180,7 +179,7 @@ def find_candidate():
             if p.is_symlink() or p.stat().st_size > 65536:
                 continue
             r = read(p)
-            if (exact_match(r, tree, upstream, run_id, attempt)
+            if (exact_match(r, tree, UPSTREAM_REVISION, run_id, attempt)
                     and any(artifact_available(a, r["artifact"]) for a in artifacts)
                     and fresh_remote(r)):
                 return r
@@ -245,6 +244,13 @@ def deployment():
     Path("_site/deployment.json").write_text(json.dumps(output, separators=(",", ":")), encoding="utf-8")
 
 
+def engine_revision():
+    # Build, audit and promotion must agree even if upstream main advances.
+    if not HEX40.fullmatch(UPSTREAM_REVISION):
+        raise ValueError("Invalid Fiiight revision")
+    print(UPSTREAM_REVISION)
+
+
 def selftest():
     r = {"schema": 1, "tree": "a"*40, "source": "b"*40, "upstream": "c"*40,
          "run": 1, "attempt": 1, "build": "d"*24, "artifact": "bop-site-1",
@@ -264,5 +270,5 @@ def selftest():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("record", "find", "unpack", "deployment", "selftest"))
+    parser.add_argument("action", choices=("record", "find", "unpack", "deployment", "selftest", "engine_revision"))
     globals()[parser.parse_args().action]()
