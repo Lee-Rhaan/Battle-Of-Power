@@ -4687,6 +4687,7 @@ def apply_bop28(upstream):
         names=bop41_audit_catalog(key,catalog,files)
         if key in BOP_BLEACH_CHARGE:
             bopbleach_catalog(key,catalog,known)
+        bop_hokage_genos_catalog(key,catalog,known)
         profile={kind:list(known.get(kind,[])) for kind in BOP30_KINDS}
         for n,item in catalog.items():
             if item['candidate'] and n not in profile[item['kind']] and len(profile[item['kind']])<96:profile[item['kind']].append(n)
@@ -6316,6 +6317,7 @@ def bopbleach_catalog(key,catalog,known):
             if n in catalog:catalog[n]['family']=800
 
 def bopbleach_cooldown(key,n,kind,default):
+    if key=='hiruzen_edo':return max(default,BOP_HIRUZEN_COOLDOWNS.get(n,default))
     if key not in BOP_BLEACH_CHARGE:return default
     if key=='byakuya' and n in (800,810,820):return 240
     if key=='shinji' and n in (400,1100):return 210
@@ -6796,6 +6798,102 @@ ctrl = 1
     return state
 
 
+
+# Targeted fixes from the December 14 flight recorder and original Hokage scripts.
+# Applied to installed copies only, never to immutable source packs.
+BOP_HOKAGE_FAMILIES={1080:1000,1280:1200}
+BOP_HIRUZEN_COOLDOWNS={300:135,1000:200,1080:200,1100:180,1200:220,1280:220,
+    1300:180,1400:200,1500:180,1600:180,1800:220,1900:220,3000:360,3100:360,3200:360}
+
+def bop_hokage_genos_catalog(key,catalog,known):
+    if key=='hiruzen_edo':
+        for state,family in BOP_HOKAGE_FAMILIES.items():
+            if state in catalog:catalog[state]['family']=family
+    if key=='genos':
+        # Free basic entry attacks were counted as supers, repeatedly attracting
+        # the objective planner. Retain native AI and all state/command scripts.
+        for state in (200,300,600,610,620):
+            a=catalog.get(state)
+            if a and a.get('kind')=='super' and not a.get('costEvidence'):
+                a.update(kind='attack',candidate=False)
+                for routes in known.values():
+                    if state in routes:routes.remove(state)
+
+def bop_hokage_genos_controller(key,n,k,b,report):
+    if k!='state':return b
+    t=_bop25_field(b,'type').lower()
+    if key=='hashirama':
+        v=_bop25_field(b,'value')
+        if n==3035 and t=='lifeadd' and re.sub(r'\s+','',v).lower()=='-lifemax*2':
+            # Opponent custom state: original forced KO ran every tick.
+            # Preserve cinematic and release state; damage once, not a guaranteed KO.
+            b=_bop25_set(b,'value','-ceil(LifeMax * 0.25)')
+            b=_bop25_set(b,'persistent','0')
+            report['cinematicDamage']+=1
+            return b
+        if n==3005 and t=='lifeadd' and 'lifemax' in v.lower() and ':=' not in v:
+            b=_bop25_set(b,'value','ceil(('+v+') * 0.75)')
+            report['customDamage']+=1
+            return b
+        if t in ('hitdef','projectile'):
+            damage=_bop25_field(b,'damage')
+            if damage:
+                scaled=bopdb_scaled_damage(damage,.75)
+                if scaled!=damage:
+                    b=_bop25_set(b,'damage',scaled);report['hitDamage']+=1
+            fall=_bop25_field(b,'fall.damage')
+            if fall and re.fullmatch(r'\d+',fall) and int(fall)>0:
+                b=_bop25_set(b,'fall.damage',str(max(1,round(int(fall)*.75))))
+                report['fallDamage']+=1
+        # Never change forms, healing, power costs, animations or state transitions.
+    if key=='genos':
+        # Fix the two exact duplicate fields reported by Ikemen on build 294.
+        # Keep the first parsed value; leave other controller fields untouched.
+        field={451:'ctrl',1650:'sparkxy'}.get(n)
+        if field and ((field=='ctrl' and t in ('changestate','selfstate','ctrlset')) or
+                      (field=='sparkxy' and t in ('hitdef','projectile','reversaldef'))):
+            rx=re.compile(r'(?im)^[ \t]*'+field+r'[ \t]*=[^\r\n]*(?:\r?\n|$)')
+            hits=list(rx.finditer(b))
+            if len(hits)>1:
+                for m in reversed(hits[1:]):b=b[:m.start()]+b[m.end():]
+                report['duplicateParameters']+=len(hits)-1
+    return b
+
+def bop_hokage_genos_balance(d,files):
+    report={'cinematicDamage':0,'customDamage':0,'hitDamage':0,'fallDamage':0,'duplicateParameters':0}
+    for p in files:
+        _bop25_modify(p,lambda n,k,h,b:bop_hokage_genos_controller(d.name,n,k,b,report))
+    if d.name=='hashirama' and (report['cinematicDamage']!=1 or not report['hitDamage']):
+        raise ValueError('Hashirama: expected original cinematic and hit damage controllers; review source')
+    print('Hokage/Genos static balance:',d.name,json.dumps(report),flush=True)
+    return report
+
+def bop_hokage_genos_selftest():
+    r={'cinematicDamage':0,'customDamage':0,'hitDamage':0,'fallDamage':0,'duplicateParameters':0}
+    b='type = LifeAdd\ntrigger1 = 1\nvalue = -lifemax * 2\nabsolute = 1\nkill = 1\n'
+    out=bop_hokage_genos_controller('hashirama',3035,'state',b,r)
+    assert _bop25_field(out,'value')=='-ceil(LifeMax * 0.25)'
+    assert _bop25_field(out,'persistent')=='0' and _bop25_field(out,'kill')=='1'
+    b='type = HitDef\ndamage = 100, 20\nfall.damage = 40\n'
+    out=bop_hokage_genos_controller('hashirama',1400,'state',b,r)
+    assert _bop25_field(out,'damage')=='75, 15' and _bop25_field(out,'fall.damage')=='30'
+    for b in ('type = ChangeState\nvalue = 39000\n','type = LifeAdd\nvalue = 900\n','type = AttackMulSet\nvalue = 1.2\n'):
+        assert bop_hokage_genos_controller('hashirama',15000,'state',b,r)==b
+    b='type = ChangeState\nvalue = 0\nctrl = 1\nctrl = 0\n'
+    out=bop_hokage_genos_controller('genos',451,'state',b,r)
+    assert out.count('ctrl =')==1 and _bop25_field(out,'ctrl')=='1'
+    assert bop_hokage_genos_controller('naruto',451,'state',b,r)==b
+    cat={1000:{'state':1000,'kind':'super'},1080:{'state':1080,'kind':'super'}}
+    bop_hokage_genos_catalog('hiruzen_edo',cat,{})
+    assert bop41_family_gate({'catalog':list(cat.values())},1000)=='Map(bop30_cd_1080) <= 0'
+    cat={200:{'kind':'super','costEvidence':0,'candidate':True},1000:{'kind':'super','costEvidence':1000,'candidate':True}}
+    known={'super':[200,1000]}
+    bop_hokage_genos_catalog('genos',cat,known)
+    assert cat[200]['kind']=='attack' and known['super']==[1000]
+    assert bopbleach_cooldown('hiruzen_edo',1200,'special',110)==220
+    print('Hokage/Genos static balance regression passed',flush=True)
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     roster=set(json.loads(status.read_text())['roster'])
@@ -6830,6 +6928,7 @@ def bop50_prepare(upstream):
         if d.name=='akuma':report[d.name]['arenaVisibility']=bopakuma_visuals(files)
         if ben_balance is not None:report[d.name]['benBalance']=ben_balance
         if d.name=='garou':report[d.name]['garouDamage']=bopgarou_balance(d,files)
+        if d.name in ('hashirama','genos'):report[d.name]['targetedCombat']=bop_hokage_genos_balance(d,files)
         if d.name in BOP_DB_KEYS:report[d.name]['dragonBallBalance']=bopdb_balance(d,files)
         if d.name in BOP_BLEACH_CHARGE:report[d.name]['bleachBalance']=bopbleach_balance(d,files)
         if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
@@ -6991,6 +7090,7 @@ def bop50_match_result(key,events,result):
 def bop50_selftest():
     bopdb_selftest()
     bopbleach_selftest()
+    bop_hokage_genos_selftest()
     assert bopscale_pair('80, -100',.5)=='40, -50'
     assert bopscale_pair('Const(size.xscale)*80,-100',.5) is None
     assert bopscale_pair('0,0',.5)=='0, 0'
