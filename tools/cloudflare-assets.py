@@ -123,8 +123,16 @@ def verify(site,stage):
     def check(item):
         h,n=item; b=fetch(HOST+'/assets/'+valid(h)+'.bin',cors=True)
         if len(b)!=n or digest(b)!=h: raise ValueError('Remote integrity failed: '+h)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool: list(pool.map(check,index['parts'].items()))
+    # Both checks read the same immutable deployment. Run the browser while
+    # the asset checks are in flight, and require every result before Pages.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        checks = pool.map(check, index['parts'].items())
+        verify_loader(site)
+        for _ in checks:
+            pass
     print('All current and retained remote chunks verified:',len(index['parts']))
+
+def verify_loader(site):
     from playwright.sync_api import sync_playwright
     m=readjson(manifest(site)); remote=m['remoteAssets']['blobs']; bypath={e['path']:e for e in m['entries']}; chosen={}
     for g in m['groups']:

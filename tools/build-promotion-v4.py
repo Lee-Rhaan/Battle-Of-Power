@@ -78,6 +78,11 @@ def record():
         "asset_deploy": deploy, "tar_sha": checksum,
         "index_sha": canonical_sha(index), "previous_build": index["previousBuild"],
     }
+    receipt["native"] = os.environ["BOP_NATIVE_ID"]
+    receipt["site_sha"] = Path("_handoff/site.tar.sha256").read_text().split()[0]
+    if os.environ.get("BOP_CACHE_UPLOADED") == "true":
+        receipt["cache"] = {"media": os.environ["BOP_MEDIA_ID"], "codec": os.environ["BOP_CODEC_ID"],
+                            "sha": file_sha(Path("_handoff/cache.tar"))}
     if receipt["upstream"] != UPSTREAM_REVISION or not valid_receipt(receipt):
         raise ValueError("Invalid promotion receipt")
     RECEIPT.parent.mkdir(parents=True, exist_ok=True)
@@ -91,7 +96,7 @@ def valid_receipt(r):
                for k in ("tree", "source", "upstream")):
         return False
     if not all(isinstance(r.get(k), str) and HEX64.fullmatch(r[k])
-               for k in ("tar_sha", "index_sha")):
+               for k in ("tar_sha", "index_sha", "site_sha")):
         return False
     if not all(isinstance(r.get(k), str) and HEX24.fullmatch(r[k])
                for k in ("build", "previous_build")):
@@ -100,6 +105,15 @@ def valid_receipt(r):
         return False
     if r.get("asset_deploy") not in ("true", "false"):
         return False
+    if not isinstance(r.get("native"), str) or not HEX64.fullmatch(r["native"]):
+        return False
+    if "cache" in r:
+        cache = r["cache"]
+        if not isinstance(cache, dict) or set(cache) != {"media", "codec", "sha"}:
+            return False
+        if not all(isinstance(v, str) and (HEX24 if k == "codec" else HEX64).fullmatch(v)
+                   for k, v in cache.items()):
+            return False
     prefix = "bop-site-" if r["asset_deploy"] == "true" else "bop-publish-"
     return r.get("artifact") == prefix + str(r["run"])
 
@@ -198,16 +212,45 @@ def find():
             return
         f.write("reuse=true\n")
         f.write(f"run_id={r['run']}\nartifact={r['artifact']}\nasset_deploy={r['asset_deploy']}\n")
+        f.write(f"native={r['native']}\n")
+        if "cache" in r:
+            f.write(f"cache_artifact=bop-intermediates-{r['run']}-{r['attempt']}\n")
+            f.write(f"media={r['cache']['media']}\ncodec={r['cache']['codec']}\n")
         f.write("receipt=" + json.dumps(r, separators=(",", ":")) + "\n")
     print(f"Promoting exact qualified release from run {r['run']}.")
 
 
-def unpack():
+def unpack_cache():
+    """Recover only data from the same exact, qualified merge as the release."""
+    r = json.loads(os.environ["BOP_PROMOTION_RECEIPT"])
+    if not valid_receipt(r) or "cache" not in r or r["tree"] != git_tree() or r["upstream"] != UPSTREAM_REVISION:
+        raise ValueError("Invalid cache promotion")
+    archive = Path("_handoff/cache.tar")
+    if file_sha(archive) != r["cache"]["sha"]:
+        raise ValueError("Cache digest mismatch")
+    # No executable code, Git objects, symlinks, hard links or arbitrary paths.
+    allowed = re.compile(
+        r"\.bop-media-cache/(?:(?:sprite|sound|texture|menu)/[0-9a-f]{64}/[0-9a-f]{64}\.memo|zip-index\.json)"
+        r"|\.bop-range-cache/" + r["cache"]["codec"] + r"/[0-9a-f]{64}\.range")
+    with tarfile.open(archive, "r:") as tar:
+        files = [m for m in tar if not m.isdir()]
+        if not files or any(not m.isfile() or not allowed.fullmatch(m.name) for m in files):
+            raise ValueError("Invalid cache entry")
+        tar.extractall(path=Path.cwd(), members=files, filter="data")
+
+
+def unpack_native():
+    # When remote assets are unchanged the publisher only downloads a
+    # pruned shell. The cache job verifies the complete qualification tar.
+    unpack(full_site=True)
+
+
+def unpack(full_site=False):
     r = json.loads(os.environ["BOP_PROMOTION_RECEIPT"])
     if not valid_receipt(r) or r["tree"] != git_tree() or not fresh_remote(r):
         raise ValueError("Promotion eligibility changed; rerun using normal build")
     archive = Path("_handoff/site.tar")
-    if file_sha(archive) != r["tar_sha"]:
+    if file_sha(archive) != r["site_sha" if full_site else "tar_sha"]:
         raise ValueError("Qualified artifact digest mismatch")
     # The matched workflow ran on the exact merged tree. Still restrict archive
     # paths, links and executable tooling to prevent unexpected extraction.
@@ -217,8 +260,8 @@ def unpack():
                 if f.read() != Path(name).read_bytes():
                     raise ValueError("Qualified deployment tooling differs")
         for m in tar.getmembers():
-            if not (m.name in ("_site", "_cloudflare-assets") or
-                    m.name.startswith(("_site/", "_cloudflare-assets/")) or m.name in TOOLS):
+            if not (m.name in ("_site", "_cloudflare-assets", "_bop-native") or
+                    m.name.startswith(("_site/", "_cloudflare-assets/", "_bop-native/")) or m.name in TOOLS):
                 raise ValueError("Unexpected release archive member")
             if m.issym() or not (m.isfile() or m.isdir() or m.islnk()):
                 raise ValueError("Unexpected release archive entry type")
@@ -255,12 +298,16 @@ def selftest():
     r = {"schema": 1, "tree": "a"*40, "source": "b"*40, "upstream": "c"*40,
          "run": 1, "attempt": 1, "build": "d"*24, "artifact": "bop-site-1",
          "asset_deploy": "true", "tar_sha": "e"*64, "index_sha": "f"*64,
-         "previous_build": "0"*24}
+         "previous_build": "0"*24, "native": "1"*64, "site_sha": "2"*64}
     assert exact_match(r, "a"*40, "c"*40, 1, 1)
     assert not exact_match(r, "1"*40, "c"*40, 1, 1)
     assert not exact_match(r, "a"*40, "1"*40, 1, 1)
     assert not exact_match(r, "a"*40, "c"*40, 1, 2)
     assert not valid_receipt(dict(r, artifact="../other"))
+    assert not valid_receipt(dict(r, native="../escape"))
+    cache = {"media": "1"*64, "codec": "2"*24, "sha": "3"*64}
+    assert valid_receipt(dict(r, cache=cache))
+    assert not valid_receipt(dict(r, cache=dict(cache, codec="../escape")))
     jobs = [{"name": n, "conclusion": "success"} for n in ("build", "Qualification gate", "Qualify / navigation")]
     assert successful_jobs(jobs)
     assert not successful_jobs(jobs[:-1])
@@ -270,5 +317,5 @@ def selftest():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("record", "find", "unpack", "deployment", "selftest", "engine_revision"))
+    parser.add_argument("action", choices=("record", "find", "unpack", "unpack_native", "unpack_cache", "deployment", "selftest", "engine_revision"))
     globals()[parser.parse_args().action]()
