@@ -6802,8 +6802,8 @@ ctrl = 1
 # Targeted fixes from the December 14 flight recorder and original Hokage scripts.
 # Applied to installed copies only, never to immutable source packs.
 BOP_HOKAGE_FAMILIES={1080:1000,1280:1200}
-BOP_HIRUZEN_COOLDOWNS={300:135,1000:200,1080:200,1100:180,1200:220,1280:220,
-    1300:180,1400:200,1500:180,1600:180,1800:220,1900:220,3000:360,3100:360,3200:360}
+BOP_HIRUZEN_COOLDOWNS={300:135,1000:300,1080:300,1100:180,1200:300,1280:300,
+    1300:180,1400:285,1500:285,1600:180,1800:300,1900:300,3000:360,3100:360,3200:360}
 
 def bop_hokage_genos_catalog(key,catalog,known):
     if key=='hiruzen_edo':
@@ -6890,7 +6890,8 @@ def bop_hokage_genos_selftest():
     known={'super':[200,1000]}
     bop_hokage_genos_catalog('genos',cat,known)
     assert cat[200]['kind']=='attack' and known['super']==[1000]
-    assert bopbleach_cooldown('hiruzen_edo',1200,'special',110)==220
+    assert bopbleach_cooldown('hiruzen_edo',1200,'special',110)==300
+    assert bopbleach_cooldown('hiruzen_edo',1280,'super',240)==300
     print('Hokage/Genos static balance regression passed',flush=True)
 
 
