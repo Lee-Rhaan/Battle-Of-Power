@@ -96,6 +96,12 @@
       "key": "BOP-Madara-All-Forms-v1.zip",
       "size": 93325874,
       "sha256": "0805e9b2b899b7ad70043ee8f7fc3ada05d5b3f6ade6ab1ae60991b77c0a7fb5"
+    },
+    {
+      "tag": "bop-naruto-hokage-v1",
+      "key": "BOP-Naruto-Hokage-01-hashirama-hiruzen.zip",
+      "size": 126226551,
+      "sha256": "42d0548a300b0f4313c0de2267ff5f11eeec01e994467359beb7c501271a1ab2"
     }
   ]
 }
