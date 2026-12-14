@@ -5595,6 +5595,16 @@ def bop_idle_body_height(boxes):
     return max((b-a for a,b in spans if 8<=b-a<=8192),default=None)
 
 
+def bop_idle_box(line):
+    header,_,coordinates=line.partition('=')
+    if not re.fullmatch(r'(?i)clsn2\s*\[\s*\d+\s*\]',header.strip()):
+        return None
+    values=[value.strip() for value in coordinates.split(',')]
+    if len(values)!=4 or not all(re.fullmatch(r'-?\d+',v) for v in values):
+        return None
+    return tuple(sorted((int(values[1]),int(values[3]))))
+
+
 def bop_idle_frames(body):
     default=[];local=None;active=None;remaining=0
     for line in body.splitlines():
@@ -5605,9 +5615,8 @@ def bop_idle_frames(body):
             if decl[1]:default=active
             else:local=active
             continue
-        box=re.fullmatch(r'(?i)clsn2\s*\[\s*\d+\s*\]\s*=\s*-?\d+\s*,\s*(-?\d+)\s*,\s*-?\d+\s*,\s*(-?\d+)',line)
-        if box and remaining:
-            active.append(tuple(sorted((int(box[1]),int(box[2])))))
+        if remaining and (box:=bop_idle_box(line)):
+            active.append(box)
             remaining-=1
         frame=re.match(r'^(-?\d+)\s*,\s*(-?\d+)\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*-?\d+',line)
         if frame:
@@ -5615,14 +5624,7 @@ def bop_idle_frames(body):
             local=None;remaining=0
 
 
-def bop50_measure(d,refs,visible=True,details=None):
-    import statistics
-    data=bop27_path(d,refs['sprite']).read_bytes();sizes=bop50_sprite_sizes(data)
-    air=bop27_path(d,refs['anim']).read_text(encoding='latin1')
-    idle=bop50_section(air,'Begin Action 0')
-    if not idle:raise ValueError(f'{d.name}: no idle AIR action 0 in {refs["anim"]}')
-    keys=[(key,body) for key,body in bop_idle_frames(idle[2]) if sizes.get(key) and 4<=sizes[key][1]<=8192]
-    visible_heights=bop_idle_visible_heights(data,{key for key,_ in keys}) if visible else {}
+def bop_idle_measurements(keys,sizes,visible_heights,visible):
     frames=[];canvases=[];sources={'pixels':0,'body':0,'canvas':0};disagreements=0
     for key,body in keys:
         canvas=sizes[key][1];canvases.append(canvas)
@@ -5635,6 +5637,18 @@ def bop50_measure(d,refs,visible=True,details=None):
         else:
             height=canvas;sources['canvas']+=1
         frames.append(height)
+    return frames,canvases,sources,disagreements
+
+
+def bop50_measure(d,refs,visible=True,details=None):
+    import statistics
+    data=bop27_path(d,refs['sprite']).read_bytes();sizes=bop50_sprite_sizes(data)
+    air=bop27_path(d,refs['anim']).read_text(encoding='latin1')
+    idle=bop50_section(air,'Begin Action 0')
+    if not idle:raise ValueError(f'{d.name}: no idle AIR action 0 in {refs["anim"]}')
+    keys=[(key,body) for key,body in bop_idle_frames(idle[2]) if sizes.get(key) and 4<=sizes[key][1]<=8192]
+    visible_heights=bop_idle_visible_heights(data,{key for key,_ in keys}) if visible else {}
+    frames,canvases,sources,disagreements=bop_idle_measurements(keys,sizes,visible_heights,visible)
     if not frames:raise ValueError(f'{d.name}: idle sprites unresolved in {refs["anim"]}')
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
     if not sec:raise ValueError('No CNS Size section')
@@ -6453,38 +6467,48 @@ def bopbeerus_scale_helper(files,ratio):
 BOP_BEN_PROJECTILES={1251:'1405',1400:'1405',1500:'1405',38401:'38402'}
 
 
+def bop_ben_projectile(n,body,ratio,seen):
+    if n not in BOP_BEN_PROJECTILES or _bop25_field(body,'type').lower()!='projectile':
+        return body
+    pair=bopscale_pair(_bop25_field(body,'projscale'),ratio)
+    if (not pair or _bop25_field(body,'projanim')!=BOP_BEN_PROJECTILES[n]
+        or _bop25_field(body,'projclsnscale') or n in seen):
+        raise ValueError(f'ben_ultimate_alien: unexpected projectile contract in {n}')
+    seen.add(n)
+    return _bop25_set(_bop25_set(body,'projscale',pair),'projclsnscale',pair)
+
+
+def bop_beerus_collision(n,body,report):
+    kind=_bop25_field(body,'type').lower()
+    if n==1000 and kind=='helper' and _bop25_field(body,'stateno')=='1030':
+        # Hakai Ball already derives both sizes from helper 999999.
+        if not all(_bop25_field(body,'size.'+axis) for axis in ('xscale','yscale')):
+            raise ValueError('beerus: Hakai Ball size missing')
+        report['helperScales']+=1
+        return _bop25_set(body,'ownclsnscale','1')
+    if n!=1030:return body
+    if kind=='transformclsn':raise ValueError('beerus: duplicate Hakai Ball transform')
+    if kind!='angledraw':return body
+    scale=_bop25_field(body,'scale')
+    triggers=bop28_triggers(body)
+    if not scale or not triggers:raise ValueError('beerus: missing Hakai Ball scale or timing')
+    report['helperTransforms']+=1
+    # TransformClsn resets each tick. Match each AngleDraw window,
+    # leaving the authored idle gap and the visual spin alone.
+    return (body.rstrip()+'\n\n[State 1030, BOP Hakai Ball collision]\ntype = TransformClsn\n'
+            +''.join(f'{g} = {v}\n' for g,v in triggers)+'scale = '+scale+'\n\n')
+
+
 def bop_attack_scales(files,ratio,key):
     report={'projectiles':0,'helperScales':0,'helperTransforms':0}
     if key not in ('ben_ultimate_alien','beerus'):return report
     seen=set()
     def adjust(n,k,h,b):
         if k!='state':return b
-        t=_bop25_field(b,'type').lower()
-        if key=='ben_ultimate_alien':
-            if t!='projectile' or n not in BOP_BEN_PROJECTILES:return b
-            pair=bopscale_pair(_bop25_field(b,'projscale'),ratio)
-            if (not pair or _bop25_field(b,'projanim')!=BOP_BEN_PROJECTILES[n]
-                or _bop25_field(b,'projclsnscale') or n in seen):
-                raise ValueError(f'{key}: unexpected projectile contract in {n}')
-            seen.add(n);report['projectiles']+=1
-            return _bop25_set(_bop25_set(b,'projscale',pair),'projclsnscale',pair)
-        if n==1000 and t=='helper' and _bop25_field(b,'stateno')=='1030':
-            # Hakai Ball already derives both sizes from helper 999999.
-            if not all(_bop25_field(b,'size.'+axis) for axis in ('xscale','yscale')):
-                raise ValueError('beerus: Hakai Ball size missing')
-            report['helperScales']+=1
-            return _bop25_set(b,'ownclsnscale','1')
-        if n==1030 and t=='transformclsn':raise ValueError('beerus: duplicate Hakai Ball transform')
-        if n==1030 and t=='angledraw':
-            scale=_bop25_field(b,'scale')
-            if not scale or not bop28_triggers(b):raise ValueError('beerus: missing Hakai Ball scale or timing')
-            report['helperTransforms']+=1
-            # TransformClsn resets each tick. Match each AngleDraw window,
-            # leaving the authored idle gap and the visual spin alone.
-            return (b.rstrip()+'\n\n[State 1030, BOP Hakai Ball collision]\ntype = TransformClsn\n'
-                    +''.join(f'{g} = {v}\n' for g,v in bop28_triggers(b))+'scale = '+scale+'\n\n')
-        return b
+        if key=='ben_ultimate_alien':return bop_ben_projectile(n,b,ratio,seen)
+        return bop_beerus_collision(n,b,report)
     for p in files:_bop25_modify(p,adjust)
+    report['projectiles']=len(seen)
     if key=='ben_ultimate_alien' and seen!=BOP_BEN_PROJECTILES.keys():
         raise ValueError(key+': missing reviewed projectile states')
     if key=='beerus' and (report['helperScales'],report['helperTransforms'])!=(1,2):
