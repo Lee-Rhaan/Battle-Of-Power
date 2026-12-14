@@ -111,7 +111,7 @@ jobs:
         id: keys
         run: |
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-          python3 -m pip install Pillow==11.3.0
+          python3 -m pip install --only-binary :all: Pillow==11.3.0
           # Git tree IDs cover nested roster files, tools, images, and all other
           # native inputs without re-reading gigabytes of checked-out assets.
           # Exclude browser-only, documentation and standalone test inputs. No old native cache
@@ -521,7 +521,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install browser test dependencies
-        run: python3 -m pip install playwright==1.65.3
+        run: 'python3 -m pip install --only-binary :all: playwright==1.65.3'
       - name: Download lightweight qualification shell
         if: ${{ !inputs.force_rebuild }}
         uses: actions/download-artifact@v4
@@ -758,7 +758,7 @@ jobs:
           key: bop-playwright-v1-${{ runner.os }}-${{ runner.arch }}-1.65.3-chromium
       - name: Set up production-loader browser verification
         run: |
-          python3 -m pip install playwright==1.65.3
+          python3 -m pip install --only-binary :all: playwright==1.65.3
           set -euo pipefail
           # Hosted runners normally include most dependencies. Probe the exact
           # browser/channel and install missing OS packages only if required.

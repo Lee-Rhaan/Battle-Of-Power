@@ -1514,6 +1514,15 @@ def verify_site(site):
         assert b'bopHomeChoice' in entry_bytes(script_entry) and b'homeOpen' in (web/'bop-assets.js').read_bytes(), 'Responsive native home bridge missing'
     print('Validated',len(checked),'content hashes, ZIP checksums, core bundle and WASM')
 
+def smoke_browser_options():
+    options = {'headless': True, 'args': ['--no-sandbox']}
+    if os.environ.get('BOP_CHROMIUM'):
+        options['executable_path'] = os.environ['BOP_CHROMIUM']
+    else:
+        options['channel'] = 'chromium'
+    return options
+
+
 def version_update_smoke():
     # Exercise the production version bootstrap and service worker, independently of
     # the expensive native engine. A/B are small fixture shells, not actual matches.
@@ -1539,9 +1548,7 @@ def version_update_smoke():
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
             with sync_playwright() as p:
-                args={'headless':True,'args':['--no-sandbox']}
-                if os.environ.get('BOP_CHROMIUM'):args['executable_path']=os.environ['BOP_CHROMIUM']
-                else:args['channel']='chromium'
+                args = smoke_browser_options()
                 browser=p.chromium.launch(**args);context=browser.new_context()
                 from playwright.sync_api import Error as BrowserError
                 import time
@@ -1620,9 +1627,7 @@ def browser_smoke(site, *, run_matches=False):
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
         with sync_playwright() as p:
-            args={'headless':True,'args':['--no-sandbox']}
-            if os.environ.get('BOP_CHROMIUM'): args['executable_path']=os.environ['BOP_CHROMIUM']
-            else: args['channel']='chromium'
+            args = smoke_browser_options()
             b=p.chromium.launch(**args); context=b.new_context(); page=context.new_page()
             page.set_default_timeout(180000)
             url=f'http://127.0.0.1:{server.server_port}/native/bop-ci-smoke.html'
@@ -1693,6 +1698,10 @@ def browser_smoke(site, *, run_matches=False):
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
 
 
+NAVIGATION_CALLS = 'window.__bopNavSmoke.calls'
+WATCH_BATTLE = 'Watch battle'
+
+
 def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal_ids=(), group='all', match_plan=None):
     """Real WASM gate: browser clicks, actual native render/start and actual native exit.
     Never synthesize a native readiness event. Local HTTP uses the restored, verified assets.
@@ -1738,13 +1747,13 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
         if group == 'menus':
             # Exercise the real WASM and roster. Only the explicit local smoke
             # command can continue into training, spectator, fight or cup rounds.
-            for mode, launch in [('Training', 'Start training'), ('Spectate', 'Watch battle'), ('Fight', 'Start fight')]:
+            for mode, launch in [('Training', 'Start training'), ('Spectate', WATCH_BATTLE), ('Fight', 'Start fight')]:
                 btn(mode).click()
                 pick_two()
                 assert btn(launch).is_enabled(), mode
                 btn('Back').click()
                 btn('Training').wait_for(state='visible', timeout=30000)
-            calls = page.evaluate('window.__bopNavSmoke.calls')
+            calls = page.evaluate(NAVIGATION_CALLS)
             assert not any(c[0] in ('command', 'homeBattleStart', 'nativeMatchReady') for c in calls), calls
             print('Native startup, roster selection and return to home passed without starting a match', flush=True)
             return
@@ -1787,10 +1796,10 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             # A reload or UI-only reset does not pass: native end callback and home return must occur.
             page.wait_for_function("""()=>window.__bopNavSmoke.calls.some(x=>x[0]==='homeBattleEnd'&&x[1]==='interrupted')""",timeout=30000)
             btn('Training').wait_for(state='visible',timeout=30000)
-            trace=page.evaluate('window.__bopNavSmoke.calls')
+            trace=page.evaluate(NAVIGATION_CALLS)
             assert sum(x[0]=='homeBattleStart' for x in trace)==1,trace
             assert sum(x[0]=='nativeMatchReady' for x in trace)==1,trace
-        modes=[('Training','Start training',[False,None],False),('Spectate','Watch battle',[True,True],False),('Spectate','Watch battle',[True,True],True),('Fight','Start fight',[False,True],False)]
+        modes=[('Training','Start training',[False,None],False),('Spectate',WATCH_BATTLE,[True,True],False),('Spectate',WATCH_BATTLE,[True,True],True),('Fight','Start fight',[False,True],False)]
         for mode,launch,ai,custom in (modes[:1] if group in ('universal','expansion','extended') else modes):
             print('REAL WASM navigation testing:',mode,'custom' if custom else 'default',flush=True)
             reset_trace();btn(mode).click();pick_two();stage_id=None
@@ -1806,16 +1815,16 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             print('REAL WASM navigation passed:',mode,'custom' if custom else 'default',flush=True)
         # Reproduce the actual reported stall: do not touch any attack button.
         if group in ('all','navigation') and 'akuma' in universal_ids and 'sagat' in universal_ids:
-            rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
+            rows=next((x[1] for x in reversed(page.evaluate(NAVIGATION_CALLS)) if x[0]=='homeOpen'),None)
             bykey={f[3]:f[0] for row in rows.splitlines() if len(f:=row.split('\t'))>=4}
             reset_trace();btn('Spectate').click()
             for fighter in ('akuma','sagat'):page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[fighter]+'"]').click()
-            btn('Watch battle').click();wait_native('watch',[True,True],skip_intro_input=False)
+            btn(WATCH_BATTLE).click();wait_native('watch',[True,True],skip_intro_input=False)
             exit_to_home();print('AKUMA INTRO QUALIFIED: active round without input',flush=True)
         # Each expansion fighter must load in a real CPU battle before publishing.
         # Read the actual native home roster; use stable IDs rather than display-name guesses.
         for offset in range(0,len(expansion_ids) if group in ('all','base','expansion') else 0,2):
-            rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
+            rows=next((x[1] for x in reversed(page.evaluate(NAVIGATION_CALLS)) if x[0]=='homeOpen'),None)
             if not rows:raise RuntimeError('Expansion smoke: native roster callback missing')
             bykey={fields[3]:fields[0] for row in rows.splitlines() if len(fields:=row.split('\t'))>=4}
             missing=set(expansion_ids)-set(bykey)
@@ -1827,7 +1836,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             reset_trace();btn('Spectate').click()
             for key in pair:
                 page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[key]+'"]').click()
-            btn('Watch battle').click();wait_native('watch',[True,True])
+            btn(WATCH_BATTLE).click();wait_native('watch',[True,True])
             exit_to_home()
             print('REAL WASM expansion passed:',pair,flush=True)
         # Universal qualification: run each imported fighter against a known baseline
@@ -1835,7 +1844,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
         qualifications={}
         planned=bopci_match_plan(universal_ids) if match_plan is None else match_plan
         for key,requested_opponent in (planned if group in ('all','universal') else []):
-            rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
+            rows=next((x[1] for x in reversed(page.evaluate(NAVIGATION_CALLS)) if x[0]=='homeOpen'),None)
             if not rows:raise RuntimeError('Universal qualification: missing native roster')
             bykey={f[3]:f[0] for row in rows.splitlines() if len(f:=row.split('\t'))>=4}
             assert key in bykey,'Universal qualification: missing '+key
@@ -1846,7 +1855,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             btn('More options').click()
             for field,value in [('Round timer','120 seconds'),('Rounds to win','1 win')]:
                 page.locator('.bop-option-trigger[aria-label="'+field+'"]').click();page.locator('#bop-dialog').get_by_role('button',name=value,exact=True).click()
-            btn('Apply options').click();btn('Watch battle').click();wait_native('watch',[True,True],1,120)
+            btn('Apply options').click();btn(WATCH_BATTLE).click();wait_native('watch',[True,True],1,120)
             # Real native match-end callback is mandatory; no manual exit passes.
             bopci_wait_match(page,key+' vs '+opponent)
             trace=page.evaluate('window.__bopNavSmoke');events=trace['events'];result=next(x[1] for x in trace['calls'] if x[0]=='homeBattleEnd')
@@ -1866,14 +1875,14 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
         # Run the reported Shanks/Fujitora matchup for a longer interval.
         # Existing smoke still checks all 29 navigation paths; this is a targeted native combat regression.
         if group in ('all','base','extended') and {'shanks','fujitora'} <= set(expansion_ids):
-            rows=next((x[1] for x in reversed(page.evaluate('window.__bopNavSmoke.calls')) if x[0]=='homeOpen'),None)
+            rows=next((x[1] for x in reversed(page.evaluate(NAVIGATION_CALLS)) if x[0]=='homeOpen'),None)
             if not rows:raise RuntimeError('Extended smoke: native roster callback missing')
             bykey={fields[3]:fields[0] for row in rows.splitlines() if len(fields:=row.split('\t'))>=4}
             assert {'shanks','fujitora'} <= set(bykey), 'Extended smoke: missing fighters'
             reset_trace();btn('Spectate').click()
             for key in ('fujitora','shanks'):
                 page.locator('#bop-cup-ui .home-pick[data-id=\"'+bykey[key]+'\"]').click()
-            btn('Watch battle').click();wait_native('watch',[True,True])
+            btn(WATCH_BATTLE).click();wait_native('watch',[True,True])
             page.wait_for_function("()=>window.__bopNavSmoke.events.some(x=>x[0]==='heartbeat' && x[2]===2 && x[3]>=2200) || window.__bopNavSmoke.calls.some(x=>x[0]==='homeBattleEnd')",timeout=180000)
             # A foreign-bank 410 is never a valid sustained Fujitora counter.
             # Flight pairs are emitted together each 90 rendered frames.
