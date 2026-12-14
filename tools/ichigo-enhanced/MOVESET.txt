@@ -1,0 +1,25 @@
+ICHIGO ENHANCED  /  ICHIGO+ on the selection grid
+
+Neutral X, Y and Z keep the original ultimate and transformations.
+Directions are relative to your opponent. Use these techniques on the ground.
+
+Temporary stances
+Down + Y   Hollow Mask   750 power. Faster walking and free Flash Steps for 8s.
+Back + Z   Vasto Lorde   1500 power. At half life or below, once per round.
+                         Cero replaces the wave for 6s. Regain up to 5% life.
+Down + Z   Dangai        1250 power. Flash Step ends in a sword slash for 6s.
+
+One stance at a time. Allow 4s after it ends. Startup can be interrupted.
+Orange indicates Mask, red indicates Vasto Lorde, blue indicates Dangai.
+The color pulses during the final second of each stance.
+
+Techniques
+Forward + Y   Getsuga. Hold Y until the flash for a stronger wave. 750 power.
+Back + Y      Blut Vene. 400 power for a brief defense against normal and
+              special strikes and projectiles. Throws and supers still hit.
+Forward twice Flash Step after landing a standing normal. Costs 150 power.
+              Mask and Dangai also allow the step from neutral.
+Air A hit     Press B or C to chain into the current form's aerial attack.
+              C needs 250 power in base or Bankai, 400 in either Horn form.
+Down + X      Mugetsu. 3000 power. A blockable slash with long recovery.
+              Ends your stance and prevents meter gain for 6s even on a miss.

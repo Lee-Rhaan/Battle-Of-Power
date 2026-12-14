@@ -1,0 +1,469 @@
+; The windups are vulnerable. An interruption spends the entry cost without
+; granting the stance. All three commit through 39003 after twelve ticks.
+[Statedef 39000]
+type = S
+movetype = I
+physics = S
+velset = 0,0
+ctrl = 0
+anim = 39000
+poweradd = -750
+
+[State 39000, Hollow Mask]
+type = ChangeState
+trigger1 = Time >= 12
+value = 39003
+
+[Statedef 39001]
+type = S
+movetype = I
+physics = S
+velset = 0,0
+ctrl = 0
+anim = 39001
+poweradd = -1500
+
+[State 39001, Vasto Lorde]
+type = ChangeState
+trigger1 = Time >= 12
+value = 39003
+
+[Statedef 39002]
+type = S
+movetype = I
+physics = S
+velset = 0,0
+ctrl = 0
+anim = 39002
+poweradd = -1250
+
+[State 39002, Dangai]
+type = ChangeState
+trigger1 = Time >= 12
+value = 39003
+
+[Statedef 39003]
+type = S
+movetype = I
+physics = S
+velset = 0,0
+ctrl = 0
+
+[State 39003, Remember entry]
+type = VarSet
+trigger1 = Time = 0
+v = 30
+value = PrevStateNo - 38999
+
+[State 39003, Duration]
+type = VarSet
+trigger1 = Time = 0
+v = 31
+value = IfElse(Var(30) = 1, 480, 360)
+
+[State 39003, Four seconds between stances]
+type = VarSet
+trigger1 = Time = 0
+v = 32
+value = Var(31) + 240
+
+[State 39003, One Vasto activation per round]
+type = VarSet
+trigger1 = Time = 0 && Var(30) = 2
+v = 33
+value = 1
+
+[State 39003, Burst]
+type = Explod
+trigger1 = Time = 0
+anim = 31241
+pos = 0,0
+postype = p1
+scale = 0.18,0.18
+sprpriority = -1
+ownpal = 1
+removetime = 18
+removeongethit = 1
+
+[State 39003, Vasto spirit]
+type = Explod
+trigger1 = Time = 0 && Var(30) = 2
+anim = 2810
+postype = p1
+pos = -13,-9
+velocity = -0.4,-0.35
+scale = 1.35,1.35
+trans = add
+sprpriority = -1
+removetime = 17
+removeongethit = 1
+
+[State 39003, Cue]
+type = PlaySnd
+trigger1 = Time = 0
+value = S5,96
+
+[State 39003, Recover]
+type = ChangeState
+trigger1 = Time >= 7
+value = 0
+ctrl = 1
+
+; A short defensive read. Throws and hyper attacks still connect.
+[Statedef 39010]
+type = S
+movetype = I
+physics = S
+anim = 39010
+velset = 0,0
+ctrl = 0
+poweradd = -400
+
+[State 39010, Blut Vene]
+type = NotHitBy
+trigger1 = Time < 12
+value = SCA, NA, SA, NP, SP
+time = 1
+
+[State 39010, Blue pulse]
+type = PalFX
+trigger1 = Time = 0
+time = 12
+add = 8,72,130
+mul = 96,208,256
+sinadd = 15,56,72,12
+
+[State 39010, Ready]
+type = ChangeState
+trigger1 = Time >= 19
+value = 0
+ctrl = 1
+
+[Statedef 39011]
+type = S
+movetype = A
+physics = N
+ctrl = 0
+velset = 0,0
+anim = 39011
+
+[State 39011, Reserve step]
+type = VarSet
+trigger1 = Time = 0
+v = 35
+value = IfElse(Var(30) = 1, 24, 45)
+
+[State 39011, Pay]
+type = PowerAdd
+trigger1 = Time = 0 && Var(30) != 1
+value = -150
+
+[State 39011, Afterimage]
+type = AfterImage
+trigger1 = Time = 0
+time = 10
+length = 8
+timegap = 1
+framegap = 2
+trans = add
+palcolor = 110
+paladd = 0,18,38
+palmul = 0.8,0.85,0.95
+
+[State 39011, Close gap]
+type = VelSet
+trigger1 = Time < 6
+x = IfElse(P2BodyDist X > 8, IfElse(Var(30) = 3, 12, 9), 0)
+
+[State 39011, Stop]
+type = VelSet
+trigger1 = Time >= 6
+x = 0
+
+[State 39011, Dangai follow through]
+type = ChangeState
+trigger1 = Time = 6 && Var(30) = 3
+value = 39012
+
+[State 39011, Recover]
+type = ChangeState
+trigger1 = Time >= IfElse(Var(30) = 1, 7, 10)
+value = 0
+ctrl = 1
+
+[Statedef 39012]
+type = S
+movetype = A
+physics = S
+ctrl = 0
+anim = 39012
+velset = 0,0
+juggle = 3
+
+[State 39012, Dangai slash]
+type = HitDef
+trigger1 = Time = 0
+attr = S, SA
+hitflag = MAF
+guardflag = MA
+damage = 78,6
+pausetime = 5,7
+sparkno = -1
+hitsound = S5,95
+ground.type = High
+ground.slidetime = 9
+ground.hittime = 13
+ground.velocity = -5
+air.velocity = -4,-3
+getpower = 0,0
+
+[State 39012, Recover]
+type = ChangeState
+trigger1 = Time >= 17
+value = 0
+ctrl = 1
+
+; Hold Y for the larger wave. Vasto Lorde replaces the wave with a Cero.
+[Statedef 39020]
+type = S
+movetype = A
+physics = S
+ctrl = 0
+anim = 39020
+poweradd = -750
+velset = 0,0
+
+[State 39020, Charge cue]
+type = PlaySnd
+trigger1 = Time = 0
+value = S6,35
+
+[State 39020, Gather energy]
+type = Explod
+trigger1 = Time = 0
+id = 39020
+anim = 31430
+postype = p1
+pos = 14,-26
+bindtime = -1
+scale = 0.055,0.055
+sprpriority = 3
+ownpal = 1
+removetime = 42
+removeongethit = 1
+
+[State 39020, Ready signal]
+type = PalFX
+trigger1 = Time = 30
+time = 6
+add = 90,98,115
+
+[State 39020, Capture release]
+type = VarSet
+trigger1 = Time >= 10
+v = 36
+value = IfElse(Var(30) = 2, 2, IfElse(Time >= 30, 1, 0))
+
+[State 39020, Auto release prevents a held input lock]
+type = ChangeState
+triggerall = Time >= 10
+trigger1 = AILevel = 0 && Command != "hold_y"
+trigger2 = AILevel > 0 && (Time >= 30 || P2BodyDist X < 60)
+trigger3 = Time >= 42
+value = 39021
+
+[Statedef 39021]
+type = S
+movetype = A
+physics = S
+ctrl = 0
+anim = 39021
+velset = 0,0
+
+[State 39021, Clear charge]
+type = RemoveExplod
+trigger1 = Time = 0
+id = 39020
+
+[State 39021, Cero release]
+type = ChangeAnim
+trigger1 = Time = 0 && Var(36) = 2
+value = 39024
+
+[State 39021, Release]
+type = Helper
+trigger1 = Time = 3 && !NumHelper(39022)
+helpertype = normal
+name = "Enhanced wave"
+id = 39022
+stateno = 39022
+postype = p1
+pos = 22,-28
+facing = 1
+ownpal = 1
+keyctrl = 0
+
+[State 39021, Cue]
+type = PlaySnd
+trigger1 = Time = 3
+value = S5,96
+
+[State 39021, Recover]
+type = ChangeState
+trigger1 = Time >= 22
+value = 0
+ctrl = 1
+
+[Statedef 39022]
+type = A
+movetype = A
+physics = N
+ctrl = 0
+velset = 0,0
+anim = 39022
+sprpriority = 3
+
+[State 39022, Capture tier once]
+type = VarSet
+trigger1 = Time = 0
+v = 36
+value = Root, Var(36)
+
+[State 39022, Speed]
+type = VelSet
+trigger1 = Time = 0
+x = 6 + Var(36) * 2
+
+[State 39022, Wave]
+type = Explod
+trigger1 = Time = 0 && Var(36) != 2
+anim = 1048
+postype = p1
+pos = 0,30
+bindtime = -1
+scale = 0.17 + 0.04 * Var(36),0.17 + 0.04 * Var(36)
+sprpriority = 3
+removetime = -1
+id = 39022
+
+[State 39022, Cero]
+type = Explod
+trigger1 = Time = 0 && Var(36) = 2
+anim = 31430
+postype = p1
+pos = 0,0
+bindtime = -1
+scale = 0.095,0.095
+sprpriority = 3
+removetime = -1
+id = 39022
+
+[State 39022, Cero tint]
+type = PalFX
+trigger1 = Time = 0 && Var(36) = 2
+time = 75
+add = 95,0,12
+mul = 256,68,80
+
+[State 39022, Single impact]
+type = HitDef
+trigger1 = Time = 0
+attr = A, SP
+hitflag = MAF
+guardflag = MA
+damage = 95 + 55 * Var(36),8
+pausetime = 0,8
+hitsound = S5,95
+sparkno = -1
+ground.type = High
+ground.slidetime = 13
+ground.hittime = 17
+ground.velocity = -6
+air.velocity = -5,-3
+getpower = 0,0
+
+[State 39022, Clean up effect on contact, timeout or round end]
+type = RemoveExplod
+trigger1 = MoveContact || FrontEdgeDist < -35 || Time >= 72 || RoundState != 2
+id = 39022
+
+[State 39022, Clean up helper]
+type = DestroySelf
+trigger1 = MoveContact || FrontEdgeDist < -35 || Time >= 72 || RoundState != 2
+
+; Mugetsu is a single telegraphed, blockable cut. It consumes any active
+; stance and suppresses meter gain for six seconds, including on a miss.
+[Statedef 39030]
+type = S
+movetype = A
+physics = S
+ctrl = 0
+anim = 39030
+velset = 0,0
+poweradd = -3000
+juggle = 6
+
+[State 39030, End stance]
+type = VarSet
+trigger1 = Time = 0
+v = 31
+value = 0
+
+[State 39030, Exhaustion]
+type = VarSet
+trigger1 = Time = 0
+v = 34
+value = 360
+
+[State 39030, Silhouette]
+type = PalFX
+trigger1 = Time = 0
+time = 35
+mul = 55,57,86
+color = 0
+sinadd = 38,28,63,24
+
+[State 39030, Dark cut]
+type = Explod
+trigger1 = Time = 24
+anim = 31454
+postype = p1
+pos = 0,-31
+scale = 0.092,0.066
+sprpriority = 3
+ownpal = 1
+palfx.time = 12
+palfx.mul = 70,64,128
+palfx.color = 40
+removetime = 12
+
+[State 39030, Release]
+type = PlaySnd
+trigger1 = Time = 24
+value = S5,159
+
+[State 39030, Impact]
+type = HitDef
+trigger1 = Time = 24
+attr = S, HA
+hitflag = MAF
+guardflag = MA
+damage = 460,30
+pausetime = 9,13
+sparkno = -1
+hitsound = S5,95
+ground.type = High
+ground.slidetime = 17
+ground.hittime = 22
+ground.velocity = -8,-4
+air.velocity = -7,-4
+fall = 1
+getpower = 0,0
+envshake.time = 9
+envshake.ampl = -3
+
+[State 39030, Recover]
+type = ChangeState
+trigger1 = Time >= 54
+value = 0
+ctrl = 1

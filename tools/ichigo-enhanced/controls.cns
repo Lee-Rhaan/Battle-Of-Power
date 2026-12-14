@@ -1,0 +1,160 @@
+; Enhanced root controllers, installed at the start of Ichigo's existing -3.
+; The original form selector Var(2) and its native timers stay independent.
+; 30 = stance (1 mask, 2 Vasto, 3 Dangai), 31 = remaining time,
+; 32 = stance cooldown, 33 = Vasto used, 34 = exhaustion, 35 = step cooldown.
+; 36 = charged release tier. All are below IntPersistIndex (55).
+
+[State -3, Reset enhanced variables before each round]
+type = VarRangeSet
+trigger1 = !IsHelper && RoundState < 2
+first = 30
+last = 36
+value = 0
+
+[State -3, Stance clock]
+type = VarAdd
+trigger1 = !IsHelper && RoundState = 2 && Var(31) > 0
+v = 31
+value = -1
+
+[State -3, Clear stance]
+type = VarSet
+trigger1 = !IsHelper && Var(30) != 0 && (Var(31) = 0 || RoundState != 2)
+v = 30
+value = 0
+
+[State -3, Stance cooldown]
+type = VarAdd
+trigger1 = !IsHelper && RoundState = 2 && Var(32) > 0
+v = 32
+value = -1
+
+[State -3, Step cooldown]
+type = VarAdd
+trigger1 = !IsHelper && RoundState = 2 && Var(35) > 0
+v = 35
+value = -1
+
+[State -3, Mugetsu exhaustion]
+type = PowerSet
+trigger1 = !IsHelper && RoundState = 2 && Var(34) > 0
+value = 0
+
+[State -3, Exhaustion clock]
+type = VarAdd
+trigger1 = !IsHelper && RoundState = 2 && Var(34) > 0
+v = 34
+value = -1
+
+[State -3, Mask]
+type = PalFX
+triggerall = StateNo != 39010 && StateNo != 39020
+triggerall = Var(31) > 60 || Var(31) % 30 >= 10
+trigger1 = !IsHelper && Var(30) = 1 && MoveType != H
+time = 2
+add = 42,12,0
+mul = 256,210,178
+
+[State -3, Vasto Lorde]
+type = PalFX
+triggerall = StateNo != 39010 && StateNo != 39020
+triggerall = Var(31) > 60 || Var(31) % 30 >= 10
+trigger1 = !IsHelper && Var(30) = 2 && MoveType != H
+time = 2
+add = 55,4,6
+mul = 268,148,154
+color = 120
+
+[State -3, Five pulses of one percent each]
+type = LifeAdd
+triggerall = !IsHelper && Var(30) = 2 && RoundState = 2 && Alive
+trigger1 = Var(31) > 0 && Var(31) % 60 = 0
+value = Max(1, Floor(LifeMax * 0.01))
+absolute = 1
+
+[State -3, Dangai]
+type = PalFX
+triggerall = StateNo != 39010 && StateNo != 39020
+triggerall = Var(31) > 60 || Var(31) % 30 >= 10
+trigger1 = !IsHelper && Var(30) = 3 && MoveType != H
+time = 2
+add = 0,22,42
+mul = 138,215,262
+color = 130
+
+[State -3, Mugetsu]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && Ctrl && StateType != A && MoveType != H
+triggerall = Var(34) = 0 && Power >= 3000
+trigger1 = AILevel = 0 && Command = "holddown" && Command = "x"
+trigger2 = AILevel > 0 && P2BodyDist X = [12,100]
+trigger2 = P2StateType != A && P2MoveType != A && Random < 48
+value = 39030
+
+[State -3, Vasto Lorde]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && Ctrl && StateType != A && MoveType != H
+triggerall = Var(32) = 0 && Var(33) = 0 && Var(34) = 0
+triggerall = Life <= LifeMax / 2 && Power >= 1500
+trigger1 = AILevel = 0 && Command = "holdback" && Command != "holddown" && Command = "z"
+trigger2 = AILevel > 0 && P2BodyDist X > 65 && Random < 65
+value = 39001
+
+[State -3, Dangai]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && Ctrl && StateType != A && MoveType != H
+triggerall = Var(32) = 0 && Var(34) = 0 && Power >= 1250
+trigger1 = AILevel = 0 && Command = "holddown" && Command = "z"
+trigger2 = AILevel > 0 && P2BodyDist X > 80 && Random < 24
+value = 39002
+
+[State -3, Hollow Mask]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && Ctrl && StateType != A && MoveType != H
+triggerall = Var(32) = 0 && Var(34) = 0 && Power >= 750
+trigger1 = AILevel = 0 && Command = "holddown" && Command = "y"
+trigger2 = AILevel > 0 && P2BodyDist X > 60 && Power < 1250 && Random < 16
+value = 39000
+
+[State -3, Blut Vene]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && Ctrl && StateType != A && MoveType != H
+triggerall = Power >= 400 && Var(34) = 0
+trigger1 = AILevel = 0 && Command = "holdback" && Command != "holddown" && Command = "y"
+trigger2 = AILevel > 0 && P2BodyDist X = [0,45] && P2MoveType = A && Random < 25
+value = 39010
+
+[State -3, Charged Getsuga or Vasto Cero]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && Ctrl && StateType != A && MoveType != H
+triggerall = Power >= 750 && Var(34) = 0 && !NumHelper(39022)
+trigger1 = AILevel = 0 && Command = "holdfwd" && Command != "holddown" && Command = "y"
+trigger2 = AILevel > 0 && P2BodyDist X > 95 && P2StateType != A
+trigger2 = Random < IfElse(Var(30) = 2, 60, 13)
+value = 39020
+
+[State -3, Flash Step on grounded normal hit or from neutral in a speed stance]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && StateType = S && MoveType != H
+triggerall = Var(35) = 0 && Var(34) = 0 && (Power >= 150 || Var(30) = 1)
+triggerall = (Ctrl && (Var(30) = 1 || Var(30) = 3)) || (MoveHit && MoveType = A && (StateNo = [200,449] || StateNo = [2200,2449] || StateNo = [11200,11449] || StateNo = [15200,15449]))
+trigger1 = AILevel = 0 && Command = "FF"
+trigger2 = AILevel > 0 && P2BodyDist X = [18,85] && Random < 65
+value = 39011
+
+[State -3, Aerial A hit into heavy finisher]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && StateType = A && MoveType = A && MoveHit
+triggerall = StateNo = 600 || StateNo = 2600 || StateNo = 11600 || StateNo = 15600
+triggerall = Power >= IfElse(StateNo < 10000, 250, 400)
+trigger1 = AILevel = 0 && Command = "c"
+trigger2 = AILevel > 0 && Random < 100
+value = StateNo + 20
+
+[State -3, Aerial A hit into B]
+type = ChangeState
+triggerall = !IsHelper && RoundState = 2 && Alive && StateType = A && MoveType = A && MoveHit
+triggerall = StateNo = 600 || StateNo = 2600 || StateNo = 11600 || StateNo = 15600
+trigger1 = AILevel = 0 && Command = "b"
+trigger2 = AILevel > 0 && Random < 80
+value = StateNo + 10

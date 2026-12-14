@@ -457,7 +457,7 @@ def bop42_storage_report(web,manifest):
 
 # Explicit reviewed exceptions for large, multi-form fighters; all others remain at 100 MiB.
 # DBS Goku measured 148.8 MiB after resumable range compression in build 252.
-BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {'naruto': 115, 'goku_dbs': 160, 'ichigo': 230}  # 199.2 MiB prepared source; keep hard limit for all others
+BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {'naruto': 115, 'goku_dbs': 160, 'ichigo': 230, 'ichigo_enhanced': 230}  # 199.2 MiB prepared source; keep hard limit for all others
 
 
 def fighter_download_limit_mib(fighter_id):
@@ -2441,7 +2441,7 @@ value = '''+str(retreat)+'\nctrl = 0\n\n'
     return report
 
 # V2.7: installed-copy tuning. Original package files and full combat assets are not modified.
-BOP27_NAMES={'luffy':'LUFFY','zoro':'ZORO · DR','zoro_d':'ZORO · V2','sanji':'SANJI','mihawk':'MIHAWK','whitebeard':'WHITEBEARD','kaido':'KAIDO','rayleigh':'RAYLEIGH','law':'LAW','kakashi':'KAKASHI','pain':'PAIN','guy':'MIGHT GUY','obito':'OBITO','itachi':'ITACHI','minato':'MINATO','madara':'MADARA','naruto':'NARUTO','sasuke':'SASUKE','randomselect':'RANDOM'}
+BOP27_NAMES={'ichigo_enhanced':'ICHIGO+','luffy':'LUFFY','zoro':'ZORO · DR','zoro_d':'ZORO · V2','sanji':'SANJI','mihawk':'MIHAWK','whitebeard':'WHITEBEARD','kaido':'KAIDO','rayleigh':'RAYLEIGH','law':'LAW','kakashi':'KAKASHI','pain':'PAIN','guy':'MIGHT GUY','obito':'OBITO','itachi':'ITACHI','minato':'MINATO','madara':'MADARA','naruto':'NARUTO','sasuke':'SASUKE','randomselect':'RANDOM'}
 BOP27_ONEPIECE={'luffy','zoro','zoro_d','sanji','mihawk','whitebeard','kaido','rayleigh','law'}
 
 def bop27_def(directory):
@@ -2672,6 +2672,7 @@ def bop27_select_art(layout):
     chars=layout['roster'].parent.parent/'chars';w=layout['cellw'];h=layout['cellh'];loaded=[]
     for i,key in enumerate(layout['keys']):
         x=layout['x']+(i%layout['cols'])*(w+layout['gap']);y=layout['y']+(i//layout['cols'])*(h+layout['gap']);name=BOP27_NAMES.get(key,key.replace('_',' ').upper());accent=(87,185,247) if key in BOP27_ONEPIECE else (249,153,88) if key!='randomselect' else (222,193,123)
+        if key=='ichigo_enhanced':accent=(87,233,220)
         d.rounded_rectangle((x,y,x+w-1,y+h-1),radius=5,fill=(23,34,52),outline=accent,width=2)
         d.polygon([(x,y),(x+25,y),(x,y+25)],fill=accent)
         labelh=24 if h>=90 else max(12,h//4);iw=w-6;ih=h-labelh-5
@@ -3682,7 +3683,7 @@ func bop33Key(def string) string {
 // Persistent, bounded objective selection. Only native non-energy readiness probes
 // nominate objectives; no stats, command predicates or form variables are changed.
 func bopBleachTuned(c *Char) bool {
- switch bop30Key(c) {case "aizen","byakuya","ichigo","ikkaku","kenpachi","mayuri","oetsu_nimaiya","renji","shinji","shunsui","tenjiro","toshiro","uryu","yamamoto","yumichika":return true};return false
+ switch bop30Key(c) {case "aizen","byakuya","ichigo","ichigo_enhanced","ikkaku","kenpachi","mayuri","oetsu_nimaiya","renji","shinji","shunsui","tenjiro","toshiro","uryu","yamamoto","yumichika":return true};return false
 }
 func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  expansion:=bop44Expansion(c)
@@ -6129,6 +6130,10 @@ BOP_BLEACH_CHARGE={'ichigo':{500,11500},'yamamoto':{195},'oetsu_nimaiya':{195},'
     'shinji':{500},'shunsui':{500},'tenjiro':{500},'toshiro':{500},'yumichika':{500},'uryu':{115}}
 
 
+# The variant retains every original form and both native charge states.
+BOP_BLEACH_FORMS['ichigo_enhanced'] = BOP_BLEACH_FORMS['ichigo'].copy()
+BOP_BLEACH_CHARGE['ichigo_enhanced'] = BOP_BLEACH_CHARGE['ichigo'].copy()
+
 def bopbleach_hints(key,files,catalog):
     if key not in BOP_BLEACH_FORMS and key not in BOP_BLEACH_CHARGE:return
     helpers=set();writes=set();links=set();charge=set();definitions=set()
@@ -6146,7 +6151,7 @@ def bopbleach_hints(key,files,catalog):
                         for _,tr in bop28_triggers(b):
                             m=re.fullmatch(r'(?i)\(?\s*numhelper\(\s*(\d+)\s*\)\s*=\s*1\s*\)?',tr)
                             if m:writes.add((n,a,bv,int(m[1])))
-            if t=='poweradd' and (re.fullmatch(r'\+?[1-9]\d*',v) or (key,n) in (('ichigo',500),('oetsu_nimaiya',195)) or (key=='uryu' and n==115 and re.fullmatch(r'(?i)floor\(cond\(.*powermax / 280.*powermax / 270.*powermax / 260.*powermax / 250.*\)\)',v))):
+            if t=='poweradd' and (re.fullmatch(r'\+?[1-9]\d*',v) or (key,n) in (('ichigo',500),('ichigo_enhanced',500),('oetsu_nimaiya',195)) or (key=='uryu' and n==115 and re.fullmatch(r'(?i)floor\(cond\(.*powermax / 280.*powermax / 270.*powermax / 260.*powermax / 250.*\)\)',v))):
                 charge.add(n)
     accepted=[]
     for n,(activation,helper,var,value) in BOP_BLEACH_FORMS.get(key,{}).items():
@@ -6778,6 +6783,8 @@ def bop50_discover(files,catalog):
 
 
 def bop50_clone(key,kind,num,body,item):
+    # These native routes already include CPU timing, stance and hit-confirm gates.
+    if key=='ichigo_enhanced' and 39000<=num<39100:return None
     if key=='ben_master_control' and num==10000:return None # manual Omnitrix menu is not a CPU route
     if key=='ben_ultimate_alien' and num==301:return None # stale selector, native 300 is authoritative
     tr=' '.join(x for _,x in bop28_triggers(body));manual=bool(re.search(r'(?i)\bcommand\b',tr))

@@ -176,6 +176,53 @@ def repair_ichigo_actions(target, files):
     if patched != original:
         air.write_bytes(patched)
 
+def add_enhanced_ichigo(staged, new, audit):
+    """Derive a separate selectable copy from the verified, repaired Ichigo pack."""
+    key = 'ichigo_enhanced'
+    if key in new:
+        raise ValueError('Duplicate Ichigo Enhanced roster entry')
+    source = staged / new['ichigo']
+    target = staged / key
+    extra = Path(__file__).with_name('ichigo-enhanced')
+    shutil.copytree(source.parent, target)
+    definition = (target / source.name).rename(target / (key + '.def'))
+    files = read_def(definition)['files']
+    ai = find_relative(target, files['st1'])
+    air = find_relative(target, files['anim'])
+    cmd = find_relative(target, files['cmd'])
+
+    def replace_once(path, before, after):
+        data = path.read_bytes()
+        if data.count(before) != 1:
+            raise ValueError(f'Ichigo Enhanced: unexpected {path.name} layout at {before!r}')
+        path.write_bytes(data.replace(before, after))
+
+    replace_once(definition, b'\nname = "Ichigo_TYBW"', b'\nname = "Ichigo Enhanced"')
+    replace_once(definition, b'displayname = "Ichigo_TYBW"', b'displayname = "Ichigo Enhanced"')
+    # State 20 sets its velocity every frame, after the negative controllers.
+    walk = find_relative(target, files['stcommon'])
+    for direction in (b'fwd', b'back'):
+        speed = b'x = const(velocity.walk.' + direction + b'.x)'
+        replace_once(walk, speed, speed + b' * IfElse(Var(30) = 1, 1.6, 1)')
+    # Only the copy gets the new routes. Reserve modified inputs so an unaffordable
+    # technique cannot accidentally spend meter on the original neutral button.
+    for button, directions, count in (('y', ('down', 'back', 'fwd'), 2),
+                                      ('z', ('down', 'back'), 2), ('x', ('down',), 5)):
+        pattern = rb'(?im)^([ \t]*triggerall\s*=\s*command\s*=\s*"' + button.encode() + rb'"[^\r\n]*)'
+        guards = b''.join(b'\ntriggerall = command != "hold' + d.encode() + b'"' for d in directions)
+        data, changed = re.subn(pattern, rb'\1' + guards, cmd.read_bytes())
+        if changed != count:
+            raise ValueError(f'Ichigo Enhanced: unexpected {button} routes')
+        cmd.write_bytes(data)
+    replace_once(ai, b'[Statedef -3]', b'[Statedef -3]\n' + (extra / 'controls.cns').read_bytes())
+    for path, addition in ((ai, 'moves.cns'), (air, 'actions.air'), (target / 'MOVESET.txt', 'MOVESET.txt')):
+        with path.open('ab') as out:
+            out.write(b'\n\n' + (extra / addition).read_bytes())
+    new[key] = f'{key}/{definition.name}'
+    parent = next(row for row in audit if row['id'] == 'ichigo')
+    audit.append({**parent, 'id': key, 'label': 'Ichigo Enhanced', 'derivedFrom': 'ichigo',
+                  'installedBytes': sum(p.stat().st_size for p in target.rglob('*') if p.is_file())})
+
 def stabilize_saitama(target, files):
     """Source-specific repair for the reviewed Stardust Style OPM pack."""
     cns=find_relative(target,files['cns']);cmd=find_relative(target,files['cmd'])
@@ -423,6 +470,9 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             if universal and key == 'garou':balance_garou(target)
             if universal and key == 'ichigo':repair_ichigo_actions(target,files)
             new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
+        # Append after the other fighters so their selection indices stay stable.
+        if universal and 'ichigo' in new:
+            add_enhanced_ichigo(staged, new, audit)
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
         if motif.is_file() and not universal:
