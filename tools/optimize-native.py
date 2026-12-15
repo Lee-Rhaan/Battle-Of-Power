@@ -7636,6 +7636,307 @@ def bop_crossover_trim_selftest():
     print('Lossless indexed margin trim regression passed',flush=True)
 
 
+
+# V6 source rehabilitation: inspect the actual loaded CNS/CMD/AIR/SFF inputs,
+# not sampled fight states or guesses from character names. This pass is
+# restricted to the seven checksum-locked crossover packs.
+BOP6_MISSING_LOCAL={
+    'sukuna_shibuya':{200,299,1000,1050,1100,1102,1150,1400,1402,1500,3100,3200,10401,11998,11999,98100,21999,30191,98000,1170,1701,1702,17020,17021,112004,130050,21301},
+    'sung_jinwoo':{601,603,351,1515,591},
+    'tanjiro':{1313,1960,1965,13801},
+    'kratos':{8021,8022,8023,8014,8024,15110,15101,7031,7032,2430},
+    'gojo':{15000},
+    'yoriichi':{1150,1715,1716,3100412,3101,62011,705,2080},
+    'sukuna_heian':{9935,750,790,15600,33001,27000,290001},
+}
+# Exact root states with broken or excessively long lifecycles in the original
+# source. A finite recovery is appended BEFORE native controllers, but only
+# fires after the authored sequence has had ample time to finish.
+BOP6_ROOT_EXITS={
+    'sukuna_shibuya':{398:(24,0),399:(160,50),13000:(720,50),13055:(340,50)},
+    'sukuna_heian':{397:(105,398),398:(24,0),399:(160,50),41000:(540,0),40000:(600,0),3910:(240,0)},
+    'tanjiro':{1503:(180,0),41501:(240,0)},
+    'yoriichi':{1800010:(180,50),15000:(180,0),16000:(180,0)},
+    'kratos':{1600:(240,0),20500:(420,20501)},
+    'sung_jinwoo':{4100:(170,0),4101:(180,4102),4102:(230,50),7500:(240,0)},
+}
+BOP6_CAPTURE_EXITS={'gojo':{3007:180,3062:150},
+                    'sung_jinwoo':{4104:185,4103:85},
+                    'tanjiro':{41502:80,41503:195,41505:80}}
+# These helper families are referenced by the reviewed root sequences. Their
+# original cleanup remains authoritative; this is an upper bound if that
+# cleanup depends on an animation/parent which no longer exists.
+BOP6_HELPER_EXITS={
+    'sukuna_shibuya':{13003:120,13004:120,13005:70,11202:420},
+    'sukuna_heian':{41002:420,41003:420,40015:180},
+    'tanjiro':{1550:120,1555:120,23451550:190},
+    'yoriichi':{1850:100,1851:100,15500:140},
+    'kratos':{20505:90},
+    'sung_jinwoo':{4130:210,8100:180},
+    'gojo':{3005:150,3061:150},
+}
+
+def bop6_controller_text(n,label,typ,fields):
+    return '\n[State %d, BOP6 %s]\ntype = %s\n%s\n\n'%(n,label,typ,'\n'.join(k+' = '+v for k,v in fields))
+
+def bop6_prepare_source(d,refs,files):
+    report={}
+    def mark(k):report[k]=report.get(k,0)+1
+    key=d.name
+    # Gojo's original CMD has >40 ChangeState controllers with a second
+    # type=PlaySnd but NO separate sound parameters. They are not two valid
+    # controllers. Preserve the genuine ChangeState, value and every trigger.
+    if key=='gojo':
+        def fix(n,k,h,b):
+            if k!='state' or n!=-1 or _bop25_field(b,'type').lower()!='changestate':return b
+            if not _bop25_field(b,'value').isdigit():return b
+            if len(re.findall(r'(?im)^[ \t]*type[ \t]*=',b))!=2:return b
+            b,c=re.subn(r'(?im)^[ \t]*type[ \t]*=[ \t]*playsnd[ \t]*(?:;[^\r\n]*)?(?:\r?\n|$)','',b)
+            if c:mark('duplicateCommandType')
+            return b
+        _bop25_modify(bop27_path(d,refs['cmd']),fix)
+    defs={n for p in files for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')) if k=='statedef'}
+    if key=='sukuna_shibuya' and 397 not in defs:
+        # The source CMD and IA both enter 397, but the author omitted the
+        # StateDef. Actions 398 and the counter 399 exist in this exact pack.
+        # Restore the missing defensive stance using its own sprites and
+        # counter route, not an imported copy of Heian's character variables.
+        if not {398,399}<=defs:raise ValueError('Shibuya counter dependencies missing')
+        air=bop27_path(d,refs['anim']).read_bytes().decode('latin1')
+        if not bop50_section(air,'Begin Action 398'):raise ValueError('Shibuya counter animation missing')
+        p=next(p for p in files if any(n==398 and k=='statedef' for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1'))))
+        stance=r'''
+[Statedef 397]
+type = S
+movetype = I
+physics = S
+ctrl = 0
+anim = 398
+velset = 0,0
+facep2 = 1
+
+[State 397, BOP6 finite counter window]
+type = HitOverride
+triggerall = !IsHelper && RoundState = 2 && Alive
+trigger1 = Time < 36
+attr = SCA, NA, SA, HA, NP, SP, HP, NT, ST, HT
+slot = 0
+stateno = 399
+time = 1
+forceair = 0
+
+[State 397, BOP6 counter recovery]
+type = ChangeState
+trigger1 = Time >= 42
+trigger2 = RoundState != 2
+value = 398
+ctrl = 0
+
+'''
+        p.write_bytes(p.read_bytes()+stance.encode('latin1'));defs.add(397);mark('restoredCounter')
+    # The input inventory is taken from the DEF-loaded files; unresolved
+    # shared/engine references are not assumed to be local. Only the reviewed
+    # missing literal IDs are eligible for a fallback.
+    missing=BOP6_MISSING_LOCAL[key]-defs
+    def adjust(n,k,h,b):
+        if k!='state':return b
+        t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+        dest=_bop25_field(b,'stateno') if t in ('helper','hitoverride') else v
+        if t in ('helper','hitoverride','changestate','selfstate') and dest.isdigit() and int(dest) in missing:
+            mark('missingLocalRoute')
+            if t in ('helper','hitoverride') or n in (-1,-2,-3):
+                # The asset/state never existed. Do not create an undefined
+                # helper or send a CPU/player into an empty root state.
+                return _bop25_set(b,'type','Null')
+            if n is not None and n>=0:
+                # Existing positive-state transition was supposed to exit
+                # here. Use separate root and helper recovery with the same
+                # trigger conditions; never strand a helper in standing 0.
+                cleanup=_bop25_gate(_bop25_set(b,'type','DestroySelf'),'IsHelper')
+                root=_bop25_gate(_bop25_set(_bop25_set(_bop25_set(b,'type','SelfState'),'value','ifelse(StateType = A,50,0)'),'ctrl','1'),'!IsHelper')
+                return cleanup+'\n[State %d, BOP6 missing destination recovery]\n'%n+root
+        if key=='sukuna_shibuya' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='397':
+            # The copied IA route used to interrupt any state on any enemy
+            # attack, even while already executing a cinematic or being hit.
+            b=_bop25_gate(b,'!IsHelper && Alive && RoundState = 2 && Ctrl && StateType != A && MoveType = I && Power >= 500')
+            b=_bop25_gate(b,'InGuardDist && P2BodyDist X < 90 && GameTime >= Map(bop6_counter_until)')
+            mark('counterEntry')
+        return b
+    for p in files:_bop25_modify(p,adjust)
+    return report
+
+def bop6_air_repair(raw,keys):
+    # Reconcile every AIR frame against the actual SFF directory. Keep
+    # collision declarations, offsets, flips, durations, LoopStart, comments
+    # and intentional negative-group blank frames byte-for-byte.
+    from collections import defaultdict
+    groups=defaultdict(list)
+    for g,i in keys:groups[g].append(i)
+    for a in groups.values():a.sort()
+    rx=re.compile(r'(?m)^([ \t]*)(-?\d+)([ \t]*,[ \t]*)(-?\d+)([ \t]*,)')
+    header=re.compile(r'(?im)^[ \t]*\[Begin[ \t]+Action[ \t]+(-?\d+)[ \t]*\][^\r\n]*')
+    report={'missingFrames':0,'sameGroup':0,'sameAction':0,'unavailableArt':0,'affectedActions':0,'unavailableActions':[]}
+    chunks=[];pos=0
+    hits=list(header.finditer(raw))
+    for idx,m in enumerate(hits):
+        end=hits[idx+1].start() if idx+1<len(hits) else len(raw)
+        chunks.append(raw[pos:m.end()]);pos=end;body=raw[m.end():end]
+        frames=list(rx.finditer(body));pairs=[(int(x[2]),int(x[4])) for x in frames]
+        valid=[i for i,p in enumerate(pairs) if p in keys]
+        # A missing group cannot be recreated from unrelated artwork. For a
+        # partly intact action hold the nearest surviving frame (within two
+        # frame positions only); otherwise express the missing image as the
+        # engine's explicit blank and record the action for manual art review.
+        replacements=[];affected=False;unavailable=False
+        for i,(g,n) in enumerate(pairs):
+            if g<0 or (g,n) in keys:continue
+            affected=True;report['missingFrames']+=1
+            if groups.get(g):
+                n=min(groups[g],key=lambda x:(abs(x-n),x));report['sameGroup']+=1
+            elif valid:
+                j=min(valid,key=lambda j:(abs(j-i),j))
+                if abs(j-i)<=2:g,n=pairs[j];report['sameAction']+=1
+                else:g,n=-1,0;report['unavailableArt']+=1;unavailable=True
+            else:g,n=-1,0;report['unavailableArt']+=1;unavailable=True
+            f=frames[i];replacements.append((f.start(),f.end(),f[1]+str(g)+f[3]+str(n)+f[5]))
+        for a,z,value in reversed(replacements):body=body[:a]+value+body[z:]
+        if affected:report['affectedActions']+=1
+        if unavailable:report['unavailableActions'].append(int(m[1]))
+        chunks.append(body)
+    chunks.append(raw[pos:])
+    return ''.join(chunks),report
+
+def bop6_repair_air(d,refs):
+    air=bop27_path(d,refs['anim'])
+    # This helper enumerates both SFF1 and SFF2 including linked sprites.
+    keys=set(bop50_sprite_sizes(bop27_path(d,refs['sprite']).read_bytes()))
+    raw=air.read_bytes().decode('latin1');out,r=bop6_air_repair(raw,keys)
+    if out!=raw:air.write_bytes(out.encode('latin1'))
+    # A second pass must be a no-op; prevents warnings from residual missing
+    # positive sprite IDs. No SFF data or frame timings have been modified.
+    again,check=bop6_air_repair(out,keys)
+    if again!=out or check['missingFrames']:raise ValueError(d.name+': unresolved AIR frame repair')
+    return r
+
+def bop6_runtime_source(d,files):
+    key=d.name;report={}
+    def mark(k):report[k]=report.get(k,0)+1
+    def fields(*pairs):return list(pairs)
+    def fix(n,k,h,b):
+        if n is None:return b
+        if k=='statedef':
+            extra=''
+            if key=='sukuna_shibuya' and n==397:
+                extra+=bop6_controller_text(n,'counter cooldown','MapSet',fields(('triggerall','!IsHelper'),('trigger1','Time = 0'),('map','"bop6_counter_until"'),('value','GameTime + 180'),('ignorehitpause','1')))
+            if n in BOP6_ROOT_EXITS.get(key,{}):
+                limit,dest=BOP6_ROOT_EXITS[key][n]
+                extra+=bop6_controller_text(n,'bounded root recovery','ChangeState',fields(('triggerall','!IsHelper && Alive && RoundState = 2'),('trigger1','Time >= '+str(limit)),('value',str(dest)),('ctrl','1' if dest==0 else '0'),('ignorehitpause','1')))
+                mark('rootExit')
+            if n in BOP6_CAPTURE_EXITS.get(key,{}):
+                limit=BOP6_CAPTURE_EXITS[key][n]
+                extra+=bop6_controller_text(n,'return captured opponent to own states','SelfState',fields(('triggerall','!IsHelper'),('trigger1','Time >= '+str(limit)),('trigger2','RoundState != 2'),('value','ifelse(Alive,ifelse(Pos Y < 0,50,0),ifelse(Pos Y < 0,5050,5150))'),('ctrl','Alive'),('ignorehitpause','1')))
+                mark('captureExit')
+            if n in BOP6_HELPER_EXITS.get(key,{}):
+                extra+=bop6_controller_text(n,'expire orphaned helper','DestroySelf',fields(('triggerall','IsHelper'),('trigger1','Time >= '+str(BOP6_HELPER_EXITS[key][n])),('trigger2','RoundState != 2'),('ignorehitpause','1')))
+                mark('helperExit')
+            return b.rstrip()+'\n'+extra if extra else b
+        if k!='state':return b
+        t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+        tr=' '.join(x for _,x in bop28_triggers(b))
+        if t=='assertspecial':
+            b,changed=bopben_round_flags(b)
+            if changed:mark('timerFreeze')
+            # Do not leave a dead fighter or a helper preventing the end of
+            # a round. Preserve the other flags and original intro/win art.
+            if any(_bop25_field(b,k).lower()=='roundnotover' for k in ('flag','flag2','flag3')):
+                b=_bop25_gate(b,'RoundState = 2 || (Alive && Time < 180 && !IsHelper)');mark('roundEnd')
+        if t in ('pause','superpause'):
+            # Negative-state global pause is especially hazardous because its
+            # controller persists across root states. For positive states
+            # retain a short cinematic pause, never a repeated global freeze.
+            if n<0:
+                mark('negativePause');return _bop25_set(b,'type','Null')
+            old=_bop25_field(b,'time');move=_bop25_field(b,'movetime')
+            if old.isdigit():
+                cap=45 if t=='superpause' else 24
+                duration=min(int(old),cap)
+                if int(old)>duration:b=_bop25_set(b,'time',str(duration));mark('pauseDuration')
+                if move.isdigit() and int(move)>duration:b=_bop25_set(b,'movetime',str(duration))
+            # Preserve the original trigger event but fire once per state.
+            # No persistent freeze at Time=[35,50] or Time>=20.
+            b=_bop25_set(b,'persistent','0');b=_bop25_gate(b,'RoundState = 2');mark('pauseLifecycle')
+        if key=='tanjiro' and n==1503 and t=='changeanim' and v=='1500':
+            # Two controllers reset action 1500 on every tick and every
+            # tenth tick. Re-enter only if the native action differs.
+            b=_bop25_gate(b,'Anim != 1500');mark('animationRestart')
+        if key=='yoriichi' and n==15000 and t=='changeanim' and v=='15000':
+            b=_bop25_gate(b,'Anim != 15000');mark('animationRestart')
+        if key=='sung_jinwoo' and n==4102 and t=='changeanim' and v=='4102':
+            b=_bop25_gate(b,'Anim != 4102');mark('animationRestart')
+        if key=='sung_jinwoo' and n==4104 and t=='changeanim':
+            # Use the victim's actual hit animation, not guard animation 120
+            # (whose animation may be an idle loop in another character).
+            b=_bop25_set(b,'value','ifelse(SelfAnimExist(5000),5000,0)')
+            b=_bop25_gate(b,'Anim != ifelse(SelfAnimExist(5000),5000,0)');mark('captureAnimation')
+        if key=='gojo' and n in (3007,3062) and t=='changeanim' and v.lower()=='anim':
+            # The victim already retains its current animation (anim=-1).
+            # Resetting it every tick freezes the animation at frame zero.
+            mark('animationRestart');return _bop25_set(b,'type','Null')
+        if key=='kratos' and n==20500 and t=='helper':
+            # A new aura every ten ticks during a 7-second charge is wasteful.
+            if _bop25_field(b,'id')=='20505':
+                b=_bop25_gate(b,'NumHelper(20505) < 2');mark('chargeFX')
+        if key=='kratos' and n==20500 and t=='changestate' and v=='20501':
+            # Original exit required human AILevel=0 and full meter. The
+            # existing AI charge route now has its own safe release.
+            extra=bop6_controller_text(n,'CPU charge release','ChangeState',fields(('triggerall','!IsHelper && AILevel > 0'),('trigger1','Power >= PowerMax'),('trigger2','Time >= 45 && (InGuardDist || P2MoveType = A)'),('trigger3','Time >= 300'),('value','20501'),('ctrl','0')))
+            return b+extra
+        if key=='tanjiro' and n==41501 and t=='helper' and _bop25_field(b,'id') in ('7005','7009','7004','7016'):
+            # Authored OR conditions spawned four helpers every tick while
+            # a victim was captured. Preserve all four effects, one instance
+            # per ID and a cadence of 12 ticks.
+            hid=_bop25_field(b,'id');b=_bop25_gate(b,'NumHelper('+hid+') = 0 && Time % 12 = 0');mark('captureFX')
+        if key in ('sukuna_heian','sukuna_shibuya') and n==399 and t=='helper' and _bop25_field(b,'id')=='001':
+            b=_bop25_gate(b,'NumHelper(1) < 2');mark('counterFX')
+        if t=='helper' and _bop25_field(b,'persistent')!='0' and n>=0:
+            hid=_bop25_field(b,'id')
+            # Only repetitive broad/range triggers. A single time/animelem
+            # spawn, an explicit count guard, or a persistent avatar is not
+            # a target of this general protection.
+            broad=re.search(r'(?i)\b(?:time|gametime)\s*(?:>=|>|%)|\btimemod\b',tr)
+            if hid.isdigit() and broad and not re.search(r'(?i)\bnumhelper\s*\(',tr):
+                b=_bop25_gate(b,'NumHelper('+str(int(hid))+') < 3');mark('helperBudget')
+        if t=='explod' and n>=0 and _bop25_field(b,'persistent')!='0':
+            eid=_bop25_field(b,'id')
+            if eid.isdigit() and re.search(r'(?i)\b(?:time|gametime)\s*(?:>=|>|%)|\btimemod\b',tr) and not re.search(r'(?i)\bnumexplod\s*\(',tr):
+                b=_bop25_gate(b,'NumExplod('+str(int(eid))+') < 4');mark('explodBudget')
+        if t=='playsnd':
+            # Many copies use 999 or 9999 amplification. Preserve the clip,
+            # bound the native volume rather than deleting voice effects.
+            for field,limit in (('volumescale',100),('volume',100)):
+                old=_bop25_field(b,field)
+                if old.isdigit() and int(old)>limit:b=_bop25_set(b,field,str(limit));mark('audioVolume')
+        return b
+    for p in files:_bop25_modify(p,fix)
+    return report
+
+def bop6_source_selftest():
+    from tempfile import TemporaryDirectory
+    raw='[Begin Action 1]\nClsn2: 1\nClsn2[0] = -1,-2,3,4\n10,0, 0,0,5\n10,7, 1,2,3,H\n99,4, 3,4,7\n-1,0, 0,0,2\n[Begin Action 2]\n98,0,0,0,9\n'
+    patched,r=bop6_air_repair(raw,{(10,0),(10,2)})
+    assert '10,2, 1,2,3,H' in patched and '10,0, 3,4,7' in patched
+    assert '-1,0,0,0,9' in patched and 'Clsn2[0] = -1,-2,3,4' in patched
+    assert r['missingFrames']==3 and r['unavailableActions']==[2]
+    assert bop6_air_repair(patched,{(10,0),(10,2)})[0]==patched
+    with TemporaryDirectory() as tmp:
+        d=Path(tmp)/'kratos';d.mkdir();p=d/'fixture.cns'
+        p.write_text('[Statedef 1600]\ntype = S\n[State 1600, pause]\ntype = Pause\ntrigger1 = Time >= 20\ntime = 999999\nmovetime = 999999\n')
+        r=bop6_runtime_source(d,[p]);out=p.read_text()
+        assert 'time = 24' in out and 'movetime = 24' in out and 'persistent = 0' in out
+        assert 'Time >= 240' in out and r['rootExit']==1 and r['pauseDuration']==1
+    print('V6 source graph, AIR and pause static regression passed',flush=True)
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     roster=set(json.loads(status.read_text())['roster'])
@@ -7657,6 +7958,8 @@ def bop50_prepare(upstream):
         if not files or not {'cmd','cns','sprite','anim'}<=refs.keys():raise ValueError(d.name+': incomplete source')
         if any(p.suffix.lower() not in ('.cmd','.cns','.st') for p in files):raise ValueError(d.name+': unsupported non-CNS local script; manual review required')
         BOP50_KEYS.add(d.name)
+        source6=None
+        if d.name in BOP_CROSSOVER_DAMAGE:source6=bop6_prepare_source(d,refs,files)
         if d.name=='uryu':bopuryu_dispatch(files)
         scale=bop50_scale(d,refs,target,exact=True)
         if d.name=='ben_ultimate_alien':
@@ -7672,7 +7975,10 @@ def bop50_prepare(upstream):
         if d.name=='garou':report[d.name]['garouDamage']=bopgarou_balance(d,files)
         if d.name in ('hashirama','genos'):report[d.name]['targetedCombat']=bop_hokage_genos_balance(d,files)
         if d.name=='saitama':report[d.name]['saitamaDamage']=bopsaitama_balance(d,files)
-        if d.name in BOP_CROSSOVER_DAMAGE:report[d.name]['crossoverBalance']=bop_crossover_balance(d,files)
+        if d.name in BOP_CROSSOVER_DAMAGE:
+            report[d.name]['crossoverBalance']=bop_crossover_balance(d,files)
+            report[d.name]['sourceRehabilitation']={'scripts':source6,'runtime':bop6_runtime_source(d,files),'animation':bop6_repair_air(d,refs)}
+            print('V6 source rehabilitation:',d.name,json.dumps(report[d.name]['sourceRehabilitation']),flush=True)
         if d.name in BOP_DB_KEYS:report[d.name]['dragonBallBalance']=bopdb_balance(d,files)
         if d.name in BOP_BLEACH_CHARGE:report[d.name]['bleachBalance']=bopbleach_balance(d,files)
         if d.name in BOP_BEN_KEYS:
@@ -7839,6 +8145,7 @@ def bop50_selftest():
     bop_hokage_genos_selftest()
     bopsaitama_selftest()
     bop_crossover_selftest()
+    bop6_source_selftest()
     bop_crossover_trim_selftest()
     bop_aligned_portrait_selftest()
     assert bopscale_pair('80, -100',.5)=='40, -50'
