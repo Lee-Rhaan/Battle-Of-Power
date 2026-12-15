@@ -4,8 +4,8 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "6.0.0"
-GAME_TITLE = "Mobile Engine Overhaul"
+GAME_VERSION = "6.1.0"
+GAME_TITLE = "Combat Balance"
 
 
 def snd_entries(data):
@@ -4168,6 +4168,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  // Do not lock a Bleach fighter into energy reservation for a funded objective
  // whose native geometry is temporarily unavailable. The rank bonus still applies.
  if bleach && !save {c.mapArray["bop33_save"]=0}
+ counterplay:=bop297Pressure[key].counterplay
  for n,r:=range routes {
   used:=bop41Uses(c,m,n)
   recent:=m.bop42Recent[n]
@@ -4184,6 +4185,11 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
   }
   if n==m.bop40Goal && !save {score+=550}
   if key=="ben_ultimate_alien" && r.kind==1 && r.cost>0 && power>=r.cost && used==0 {score+=120}
+  if counterplay {
+   if r.kind==2 && maxPower>0 && power*3<maxPower {score+=280}
+   if r.kind==0 && used==0 {score+=220}
+   if r.kind==1 || r.kind==5 {score-=Min(recent,int32(4))*90}
+  }
   if r.kind==2 {score-=75;if save {score+=470};if maxPower>0 && power*4>=maxPower*3 && !save {score-=180}}
   if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=55}
   if tick<m.bop31FollowUntil && (r.kind==1 || r.kind==5) {score+=45}
@@ -5047,6 +5053,8 @@ def apply_bop28(upstream):
                 if key in BOP50_KEYS:
                     variants=[c for path,h,body in candidates.get(num,[]) if not re.search(r'(?i)debug|cheat|testmode',h) and (c:=bop50_clone(key,kind,num,body,catalog.get(num,{})))]
                     clone=bop41_merge_routes(variants)
+                    if key in BOP_CROSSOVER_DAMAGE and kind in ('charge','form'):
+                        clone=bop61_preparation(key,kind,num,clone)
                     if clone:r.setdefault('auditedRoutes',[]).append(num)
                 elif key in BOP41_ADAPTED:
                     variants=[];native_variants=[];manual_variants=[]
@@ -5144,7 +5152,7 @@ def apply_bop28(upstream):
             new.insert(0,'\n[State -2, BOP28 charge exit]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && StateNo = 99605 && Time >= 20\ntrigger1 = Power >= PowerMax\ntrigger2 = P2BodyDist X < 55 || InGuardDist || (enemynear, NumProj) > 0\ntrigger3 = Time >= 240\nvalue = 99606\n\n');r['chargeExit']+=1
         insertion.write_bytes((raw[:m.end()]+''.join(new)+raw[m.end():]).encode('latin1'))
         bop41_character_repairs(key,files,insertion,r)
-        if key in BOP_STREET_KEYS:bopstreet_protect_charge(files)
+        if key in BOP_STREET_KEYS or key=='kratos':bopstreet_protect_charge(files)
         report[key]=r
     print('V3.0 ability availability summary:',json.dumps({k:{'personality':v['personality'],'additionalRoutes':{kind:len(v[kind]) for kind in BOP30_KINDS},'catalogStates':len(v['catalog']),'skipped':v['skipped']} for k,v in report.items()}),flush=True)
     return report
@@ -5436,6 +5444,10 @@ def apply_bop297_balance(upstream,profiles=None):
             _bop25_modify(p,change)
         report[key]=r
         if key in BOP297_REST and not r['entries']+r['dynamic']:print('WARNING: V2.9.7 no discretionary attack entries found for '+key,flush=True)
+    for key in BOP61_REST:
+        directory=upstream/'content/chars'/key
+        if directory.is_dir() and profiles and key in profiles:
+            report[key]=bop61_pressure(key,bop28_scripts(directory,bop27_def(directory)),profiles[key])
     print('V2.9.7 balance:',json.dumps(report),flush=True)
     return report
 
@@ -5475,12 +5487,17 @@ def patch_bop297_pressure(upstream,report):
     own:=c.ss.sb.playerNo==c.playerNo
     e:=c.p2()
     if e!=nil && e.alive() && (e.ss.moveType==MT_H || e.ss.stateType==ST_L) {m.bop32EnemyStun=Min(m.bop32EnemyStun+1,int32(600))} else {m.bop32EnemyStun=0}
+    hold:=profile.counterplay && (c.hitPause() || sys.supertime>0 || c.pauseBool || c.pause())
     if own && (c.ss.moveType==MT_A || profile.states[c.ss.no]) {
      rest:=profile.rest
      if key=="guy" && m.bop32EnemyStun>=120 {rest+=18}
      m.bop297Rest=Max(m.bop297Rest,rest)
-    } else if m.bop297Rest>0 {
-     if e==nil || !e.alive() || (e.ss.moveType!=MT_H && e.ss.stateType!=ST_L) {m.bop297Rest--}
+    } else if m.bop297Rest>0 && !hold {
+     // Ordinary guard remains available. Guard stun and hit pause do not
+     // consume the opponent's opportunity to respond.
+     locked:=e!=nil && e.alive() && (e.ss.moveType==MT_H || e.ss.stateType==ST_L ||
+      (profile.counterplay && (e.hitPause() || (e.ss.no>=150 && e.ss.no<=159))))
+     if !locked {m.bop297Rest--}
     }
     c.mapArray["bop297_rest"]=float32(m.bop297Rest)
    }
@@ -5488,11 +5505,11 @@ def patch_bop297_pressure(upstream,report):
 '''+anchor,'V2.9.7 recovery tick')
     # Use definition basenames, not display names, to match the installed roster.
     rows=[]
-    for key,ticks in BOP297_REST.items():
+    for key,ticks in {**BOP297_REST,**BOP61_REST}.items():
         if key in report:
             states=','.join(str(n)+':true' for n in report[key]['states'])
-            rows.append(json.dumps(key)+':{'+str(ticks)+',map[int32]bool{'+states+'}},')
-    s+='\ntype bop297PressureProfile struct {rest int32;states map[int32]bool}\nvar bop297Pressure=map[string]bop297PressureProfile{\n'+'\n'.join(rows)+'\n}\n'
+            rows.append(json.dumps(key)+':{'+str(ticks)+',map[int32]bool{'+states+'},'+str(key in BOP61_REST).lower()+'},')
+    s+='\ntype bop297PressureProfile struct {rest int32;states map[int32]bool;counterplay bool}\nvar bop297Pressure=map[string]bop297PressureProfile{\n'+'\n'.join(rows)+'\n}\n'
     p.write_text(s)
 
 
@@ -6783,6 +6800,8 @@ def bopbleach_catalog(key,catalog,known):
 
 def bopbleach_cooldown(key,n,kind,default):
     if n in BOP_DOMAIN_ENTRIES.get(key,set()):return max(default,1080)
+    if key=='gojo' and n in (2929,2935):return 600
+    if key in BOP_CROSSOVER_DAMAGE and kind=='counter':return max(default,260)
     if key in BOP_CROSSOVER_DAMAGE and kind=='special':return max(default,160)
     if key=='hiruzen_edo':return max(default,BOP_HIRUZEN_COOLDOWNS.get(n,default))
     if key not in BOP_BLEACH_CHARGE:return default
@@ -7208,9 +7227,8 @@ def bopstreet_protect_charge(files):
         _bop25_modify(p,guard)
 
 
-def bopstreet_charge(d,files):
-    # These six packs have no registered native charging ability. Add an
-    # interruptible, CPU-only BOP meter charge rather than fake a native move.
+def bopstreet_charge(d,files,*,condition=None,animation='0'):
+    # Interruptible CPU-only meter charge for move sets without one.
     state=BOP_STREET_CHARGE
     if any(n==state for p in files for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1'))):raise ValueError(d.name+': charge state collision')
     target=next((p for p in files if any(k=='statedef' and n==-2 for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1')))),None)
@@ -7218,10 +7236,12 @@ def bopstreet_charge(d,files):
     raw=target.read_text(encoding='latin1')
     anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
     if not anchor:raise ValueError(d.name+': missing charge insertion anchor')
+    selection='triggerall = '+condition+'\n' if condition else ''
+    label='BOP energy charge' if condition else 'BOP Street energy charge'
     entry=f'''
-[State -2, BOP Street energy charge]
+[State -2, {label}]
 type = ChangeState
-triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
+{selection}triggerall = !IsHelper && AILevel > 0 && RoundState = 2 && Alive
 triggerall = Ctrl && StateType = S && MoveType = I
 triggerall = Power < PowerMax * 0.85
 triggerall = Map(bop30_cd_{state}) <= 0
@@ -7238,7 +7258,7 @@ ctrl = 0
 type = S
 movetype = I
 physics = S
-anim = 0
+anim = {animation}
 ctrl = 0
 velset = 0,0
 
@@ -7409,17 +7429,279 @@ def bopsaitama_selftest():
 
 
 # Build 301 flight recorder: Shibuya 3.5-4.0 GB WASM, 56 helpers,
-# and stalls up to 28.7 seconds. Scope patches to the seven locked crossover packs.
-# Absolute multipliers on original scripts. Jinwoo gets the largest cut
-# following the prolonged pressure in the 4.2.3 mobile trace.
+# and stalls up to 28.7 seconds. Scope patches to the six active crossover packs.
+# Absolute multipliers on original scripts, applied once after normalizing base stats.
 BOP_CROSSOVER_DAMAGE={'kratos':.58,'sung_jinwoo':.52,'sukuna_heian':.55,
-    'sukuna_shibuya':.48,'gojo':.58,'tanjiro':.52,'yoriichi':.63}
+    'sukuna_shibuya':.48,'gojo':.58,'tanjiro':.52}
 BOP_DOMAIN_ENTRIES={'gojo':{3000,3059,3075},'sukuna_heian':{29000,29001,40000,41000},
     'sukuna_shibuya':{13000,40000}}
 BOP_CROSSOVER_BASIC={'gojo':{200,214,600},'sukuna_shibuya':{610,650},
     'kratos':{310,320}}
 
+# The pack IDs are local. The two Sukunas arrive in separate incarnations
+# and Kratos selects his move set at intro. Never change their costume vars.
+BOP61_FORMS={
+    # The timed giant form uses helper 161550 rather than a persistent var.
+    'kratos':(161500,None,'Var(12) = 3 && NumHelper(161550) = 0',3000),
+    'gojo':(2800,50,'Var(50) = 0 && NumHelper(2801) = 0',1000),
+    'sung_jinwoo':(80231,3,'Var(3) = 0 && NumHelper(860) = 0',1000),
+    'tanjiro':(9000,29,'Var(39) = 0 && Var(11) = 0 && Var(22) = 0 && Var(29) = 0 && Var(30) = 0 && NumHelper(761) = 0',1000),
+}
+BOP61_REST={'gojo':18,'tanjiro':24,'sukuna_shibuya':16,'sukuna_heian':14,'kratos':14,'sung_jinwoo':16}
+
+# Only reviewed body animations with no hurtboxes at all. Coordinates are
+# in the pack's own AIR space, taken from nearby standing/attacking frames.
+# Leave blank frames, effects, custom victims and existing overrides alone.
+BOP61_BOXES={
+    'gojo':({503},(-11,-48,11,-3)),
+    'sukuna_shibuya':({120,220,310,41300,41301,4800,4501},(-11,-49,10,-2)),
+    'sukuna_heian':({3599,21999},(-12,-53,12,-3)),
+    'sung_jinwoo':({1003,1600,16002,1900,30300},(-11,-47,11,-1)),
+    'kratos':({161500,161520,161521,161522,161523,161524,161525},(-67,-260,70,9)),
+    'tanjiro':({1800,1801,1900,130004},(-12,-40,12,-2)),
+}
+
+def bop61_hurtboxes(key,path):
+    actions,box=BOP61_BOXES.get(key,(set(),()))
+    if not actions:return []
+    raw=path.read_bytes().decode('latin1')
+    fixed=[]
+    def repair(section):
+        header,newline,body=section.partition('\n')
+        match=re.match(r'(?i)[ \t]*\[begin[ \t]+action[ \t]+(-?\d+)[ \t]*\]',header)
+        if not match:return section
+        n=int(match[1])
+        if n not in actions or re.search(r'(?im)^\s*clsn2',body):return section
+        # Kratos is normal sized during entry and exit. The active giant
+        # uses the original proxy's bounds directly on his visible body.
+        bounds=(-16,-60,15,2) if key=='kratos' and n==161500 else box
+        def frame(f):
+            return 'Clsn2: 1\n  Clsn2[0] = '+', '.join(map(str,bounds))+'\n'+f[0]
+        out=re.sub(r'(?m)^[ \t]*\d+[ \t]*,[ \t]*\d+[ \t]*,',frame,body)
+        if out!=body:fixed.append(n)
+        return header+newline+out
+    sections=re.split(r'(?m)^(?=[ \t]*\[)',raw)
+    updated=''.join(repair(section) for section in sections)
+    if fixed:path.write_bytes(updated.encode('latin1'))
+    return fixed
+
+def bop61_hit(body,mark):
+    # Throws/custom victims have a separate release schedule. Ordinary hits
+    # with 900 ticks of victim-only pause or 999 ticks of stun do not.
+    if _bop25_field(body,'p2stateno') or re.search(r'(?i),\s*[NSH]T\b',_bop25_field(body,'attr')):return body
+    for field,limit in [('ground.hittime',22),('air.hittime',25),('guard.hittime',12),
+                        ('ground.slidetime',20),('guard.slidetime',12),('airguard.ctrltime',12)]:
+        value=_bop25_field(body,field)
+        if value.isdigit() and int(value)>limit:
+            body=_bop25_set(body,field,str(limit));mark('stun')
+    for field in ('pausetime','guard.pausetime'):
+        m=re.fullmatch(r'(\d+)\s*,\s*(\d+)',_bop25_field(body,field))
+        if m:
+            own,other=map(int,m.groups())
+            limit=min(12,own+5)
+            if other>limit:
+                body=_bop25_set(body,field,f'{min(own,12)}, {limit}');mark('hitPause')
+    return body
+
+def bop61_protection(key,n,t,v,b,mark):
+    def tune(field,value):
+        mark(t)
+        return _bop25_set(b,field,value)
+    if t=='nothitby' and n>=200 and not 5000<=n<6000:
+        # Recurring Time=1 immunity is refreshed on every tick. Keep a
+        # short startup, never carry a 9999-tick shield out of the attack.
+        # Helpers and captured players running a foreign state are excluded.
+        duration=_bop25_field(b,'time')
+        if duration.lstrip('-').isdigit() and (int(duration)>6 or int(duration)<0):
+            b=tune('time','ifelse(IsHelper || MoveType = H, '+duration+', 4)')
+        b=_bop25_gate(b,'IsHelper || MoveType = H || RoundState != 2 || Time < 5')
+    if n<0 and t=='hitoverride' and key in ('tanjiro','sukuna_shibuya','sung_jinwoo'):
+        # Passive automatic counters must not break hitstun, charge or an
+        # existing attack. Stamp actual successes, not failed random rolls.
+        mark('autoCounter')
+        b=_bop25_gate(b,'IsHelper || (Alive && RoundState = 2 && Ctrl && MoveType = I && InGuardDist && P2MoveType = A && GameTime >= Map(bop61_counter))')
+        if key=='sung_jinwoo':b=tune('time','1')
+    if key=='gojo':
+        # These four damage reactions rolled an escape every tick before
+        # HitOver. Neutral 503 is still a defensive option.
+        if n in (5000,5001,5010,5011) and t=='changestate' and v=='503':
+            return _bop25_gate(b,'!AILevel || Map(bop33_safe) > 0 || HitOver')
+        if n==503 and t=='changestate' and v=='2929':
+            return _bop25_gate(b,'!AILevel || Map(bop33_safe) > 0 || GameTime >= Map(bop61_move_2929)')
+        if n==-2 and t=='varset' and _bop25_field(b,'v')=='4' and v=='0':
+            b=b.rstrip()+'\ntrigger2 = Var(4) > 0 && NumHelper(2931) = 0\n\n'
+        if n==-2 and t in ('nothitby','reversaldef'):
+            b=_bop25_gate(b,'NumHelper(2931) > 0 && MoveType = I && Ctrl')
+            if t=='nothitby':b=tune('time','1')
+        if n==2931:
+            # Infinity originally re-captured the opponent every 50 ticks
+            # for 100 ticks, even if the opponent never attacked.
+            if t=='projectile':return tune('type','Null')
+            if t=='reversaldef':b=_bop25_gate(b,'Time < 18 && (Root, MoveType = I)')
+            if t in ('helper','destroyself'):
+                b=bop_crossover_timer(b,600,48)
+        if n==2934 and t=='selfstate':b=bop_crossover_timer(b,100,16)
+        if n==2934 and t=='changeanim' and v.lower()=='anim':return tune('type','Null')
+        if n==500 and t=='changestate' and v not in ('501','ifelse(pos y < 0,50,0)'):
+            # The charge itself contained a second AI dispatcher.
+            b=_bop25_gate(b,'!AILevel || IsHelper || Map(bop33_safe) > 0')
+        if n==-2 and t=='defencemulset':return tune('value','0.85')
+    if key=='sung_jinwoo':
+        if n in (7500,75011,4200) and t=='lifeadd' and v in ('100','1000'):
+            if n==75011:return tune('type','Null')
+            b=tune('value','360' if n==7500 else '160')
+            return tune('persistent','0')
+        if n==500 and t=='poweradd' and v=='70':return tune('value','20')
+        if n==-3 and t=='varset' and _bop25_field(b,'v')=='3' and v=='0':
+            b=b.rstrip()+'\ntrigger2 = AILevel > 0 && Var(3) = 1 && NumHelper(860) = 0\n\n'
+    if key=='kratos':
+        # The invisible proxy checked helper 10080 but spawned 161580 on
+        # every tick. Damage now lands directly on the body's Clsn2 boxes.
+        if n==-3 and t=='helper' and _bop25_field(b,'stateno')=='161580':return tune('type','Null')
+        if n==-3 and t=='lifeadd' and v.lower()=='-var(16)':return tune('type','Null')
+        if n in (161500,161549) and t=='changestate':b=bop_crossover_timer(b,400,68)
+        if n==161550 and t=='destroyself':
+            b=bop_crossover_timer(b,1000,300).rstrip()+'\ntrigger2 = Root, StateNo != [161501,161507]\n\n'
+        if n==161501 and t=='changestate' and v=='161505':
+            b=_bop25_gate(b,'!AILevel || (NumHelper(161550) && Time >= 16 && P2MoveType != H && P2StateType != L)')
+        if n==20335 and t=='changestate' and v=='20350':b=bop_crossover_timer(b,395,65)
+        if n in (2420,2422) and t=='changeanim':b=_bop25_gate(b,'Time = 0')
+    if key=='sukuna_shibuya' and t=='hitdef' and n in (2505,14005,4700,4809):
+        if _bop25_field(b,'p2stateno') in ('2507','340','4701','4812'):
+            b=tune('pausetime','4, 8')
+    if key in ('sukuna_heian','sukuna_shibuya'):
+        if n==-2 and t=='nothitby' and v.upper().startswith('SCA'):
+            b=_bop25_gate(b,'!Ctrl && MoveType != H && Time < 6')
+        if n==397 and t=='hitoverride':b=_bop25_gate(b,'Time < 16')
+        if n==397 and t=='changestate' and v=='398':
+            b=bop_crossover_timer(b,100,32)
+        if key=='sukuna_heian' and n==490 and t=='lifeadd':return tune('value','4')
+    if key=='tanjiro':
+        # 1810 repeatedly sent the opponent into two-tick victim state
+        # 54755 every other tick. Leave a real gap between pulses.
+        if n==1810 and t=='hitdef' and _bop25_field(b,'p2stateno')=='54755':
+            b=tune('trigger1','TimeMod = 10, 1')
+        if n==1810 and t=='destroyself':b=bop_crossover_timer(b,200,120)
+        # The water combo kept the opponent in 54756 for ten repeats,
+        # then subtracted another 35% of max HP across four victim states.
+        if 30200<=n<=30420 and t=='changestate' and v=='3001':
+            b=tune('trigger1','Var(26) >= 4')
+        if n==54756 and t=='selfstate':b=bop_crossover_timer(b,60,22)
+        if n in (7583005,7583006,7583007,7583008,4031,583009) and t=='lifeadd':
+            if v.lower()=='-lifemax/5':b=tune('value','-LifeMax / 12')
+            if v.lower()=='-lifemax/20':b=tune('value','-LifeMax / 50')
+        # The visual helpers last 1200 ticks. A persistent ReversalDef on
+        # them caught attacks for that entire duration, even during stun.
+        if n in (13805,13951) and t=='reversaldef':return tune('type','Null')
+        if n==-2 and t=='selfstate' and v=='900':
+            b=_bop25_gate(b,'Ctrl && MoveType = I && InGuardDist && GameTime >= Map(bop61_counter)')
+        if n==-3 and t=='attackmulset':return tune('value','1.10')
+        if n==-3 and t=='defencemulset':return tune('value','0.9')
+        if n==-3 and t=='nothitby':b=_bop25_gate(b,'StateNo = 3000 || StateNo = 43000')
+        if n==-2 and t=='powerset' and v.lower()=='powermax':
+            b=tune('type','PowerAdd')
+            return tune('value','1')
+        if n==9300 and t=='lifeset':return tune('value','LifeMax / 10')
+        if n in (1720,45633):
+            if t=='lifeset' and v=='0':return tune('value','Life - ceil(LifeMax * 0.06)')
+            if t in ('changestate','selfstate') and v=='5150':
+                b=tune('type','SelfState')
+                if n==45633:b=b.rstrip()+'\ntrigger2 = Time >= 2\n'
+                return tune('value','ifelse(Alive,5050,5150)')
+    return b
+
+
+def bop61_preparation(key,kind,num,original):
+    if kind=='form' and key in BOP61_FORMS and num==BOP61_FORMS[key][0]:
+        _,_,conditions,cost=BOP61_FORMS[key]
+        gates=[conditions,'Power >= '+str(cost),'StateType = S','!InGuardDist','P2BodyDist X > 65']
+    elif kind=='charge' and num==(20500 if key=='kratos' else 500):
+        gates=['StateType = S','Power < PowerMax','P2BodyDist X >= 75']
+        if key=='kratos':gates+=['Var(12) = 2']
+        if key=='gojo':gates+=['Var(2) = 0']
+        if key=='tanjiro':gates+=['Var(22) = 0','NumHelper(560) = 0']
+    else:return original
+    body='type = ChangeState\n'+''.join('triggerall = '+g+'\n' for g in gates)+'trigger1 = Ctrl\nvalue = '+str(num)+'\n'
+    return bop28_clone(key,kind,num,body,audited=False,universal=True)
+
+
+# Shared cooldowns include the conditional ground/air dispatchers which the
+# literal-only catalog cannot see. Use actual state starts, never AI attempts.
+BOP61_FAMILIES={
+    'gojo':[(840,(2929,2935)),(360,(503,)),(180,(250,254,255)),(100,(200,209,214)),(100,(600,601,602)),(210,(2900,29000))],
+    'sukuna_shibuya':[(225,(220,10200)),(120,(10060,10500)),(300,(4900,)),(240,(11200,))],
+    'sukuna_heian':[(210,(600,615)),(110,(300,320))],
+    'kratos':[(330,(1050,1460)),(105,(20200,20300,20400)),(120,(20600,)),(480,(201100,20330,20430))],
+    'tanjiro':[(100,(200,30200,40200)),(100,(300,30300,40300)),(120,(600,610,630))],
+    'sung_jinwoo':[(110,(200,100200)),(110,(400,100400)),(240,(1600,16002)),(180,(1400,14002))],
+}
+BOP61_COUNTERS={'sukuna_heian':(397,),'sukuna_shibuya':(397,60,10060,65,10065),
+                'tanjiro':(1503,113350,900,41500,41504),'sung_jinwoo':(600010,)}
+
+def bop61_pressure(key,files,profile):
+    families={n:('bop61_move_'+str(group[0]),delay) for delay,group in BOP61_FAMILIES[key] for n in group}
+    counters=BOP61_COUNTERS.get(key,())
+    charges=set(profile['charge'])
+    forms=set(profile['form'])
+    attacks={n for kind in ('super','special','counter') for n in profile[kind]}
+    entries=0
+    def adjust(n,k,h,b):
+        nonlocal entries
+        if k=='statedef':
+            stamps=[]
+            if n in families:stamps.append(families[n])
+            if n in counters:stamps.append(('bop61_counter',210))
+            for name,delay in stamps:
+                b=b.rstrip()+'\n'+bop6_controller_text(n,'entry cooldown','MapSet',[
+                    ('triggerall','!IsHelper && RoundState = 2'),('trigger1','Time = 0'),
+                    ('map','"'+name+'"'),('value','GameTime + '+str(delay)),('ignorehitpause','1'),('persistent','0')])
+            return b
+        if n not in (-1,-2,-3) or _bop25_field(b,'type').lower() not in ('changestate','selfstate'):return b
+        tr=' '.join(x for _,x in bop28_triggers(b))
+        if not re.search(r'(?i)\bctrl\b',tr) and not (key=='sukuna_shibuya' and _bop25_field(b,'value')=='11200'):return b
+        value=_bop25_field(b,'value')
+        generated='BOP28 ' in h
+        # Leave guarding, jumps, dashes, landing, knockdown recovery and
+        # foreign state exits alone. No re-evaluation of random expressions.
+        if value.isdigit():
+            dest=int(value)
+            if dest in charges or dest in forms:
+                if generated:return b
+                # Use the ranked route for CPU preparation. Native keyboard
+                # and compatibility routes remain available.
+                return _bop25_gate(b,'IsHelper || !AILevel || Map(bop33_safe) > 0')
+            if dest<200 or dest in (501,20501,20060,20065,20070,2060,2070,232360,232370) or 5000<=dest<6000:return b
+            if not generated and not re.search(r'(?i)\b(?:ailevel|command)\b',tr):return b
+            attacks.add(dest)
+            targets={dest}
+        else:
+            if ':=' in value:return b
+            targets={int(x) for x in re.findall(r'\b\d+\b',value) if int(x)>=200}
+            targets-={2060,2070,20060,20065,20070,232360,232370,5200,5210}
+            if not targets:return b
+        gates=['MoveType != H','Map(bop297_rest) <= 0','P2StateType != L']
+        if key=='tanjiro' and re.search(r'(?i)numhelper\(700\)',tr):gates+=['Ctrl || (MoveType = A && MoveContact)']
+        if key=='sukuna_shibuya' and value=='11200':gates+=['Ctrl','Power >= 1000','NumHelper(11204) = 0']
+        if targets.intersection(counters):gates.append('GameTime >= Map(bop61_counter)')
+        gates.extend('GameTime >= Map('+name+')' for name in sorted({families[x][0] for x in targets if x in families}))
+        if not generated:
+            # Some imported AI rolls exceed 999 at max skill. Give ranking
+            # the first opportunity and sample native fallbacks independently.
+            gates+=['Random < 175','(Map(bop33_save) <= 0 || Power >= PowerMax * 0.75 || P2BodyDist X < 55 || InGuardDist)']
+        bypass='IsHelper || !AILevel || RoundState != 2 || Map(bop33_safe) > 0'
+        if re.search(r'(?i)\bmove(?:hit|contact|guarded)\b',tr):
+            bypass+=' || (MoveType = A && MoveContact)'
+        entries+=1
+        return _bop25_gate(b,bypass+' || ('+' && '.join(gates)+')')
+    for p in files:_bop25_modify(p,adjust)
+    if entries==0:raise ValueError(key+': no CPU entry guards')
+    return {'states':sorted(attacks-forms-charges),'entries':entries,'restTicks':BOP61_REST[key]}
+
+
 def bop_crossover_catalog(key,catalog,known):
+    if key in BOP61_FORMS:
+        n,var,_,cost=BOP61_FORMS[key]
+        catalog[n].update(kind='form',candidate=True,source='profile',costEvidence=cost,universalForm=[var,1] if var is not None else None)
     for n in BOP_CROSSOVER_BASIC.get(key,set()):
         item=catalog.get(n)
         if item and item.get('kind')=='super' and not item.get('costEvidence'):
@@ -7429,7 +7711,7 @@ def bop_crossover_catalog(key,catalog,known):
 
 def bop_crossover_timer(body,old,new):
     # Replace only literal Time predicates, not damage, animation IDs or power.
-    return re.sub(r'(?im)^([ \t]*trigger(?:all|\d+)[ \t]*=[ \t]*time\s*(?:>=|<=|=|>|<)\s*)'+str(old)+r'(?=[ \t]*(?:;|$))',lambda m:m[1]+str(new),body)
+    return re.sub(r'(?im)^([ \t]*trigger(?:all|\d+)[ \t]*=[ \t]*time\s*(?:>=|<=|=|>|<)\s*)'+str(old)+r'(?=[ \t]*(?:;|\r?$))',lambda m:m[1]+str(new),body)
 
 def bop_crossover_controller(key,n,k,h,b,report):
     if n is None:return b
@@ -7437,6 +7719,9 @@ def bop_crossover_controller(key,n,k,h,b,report):
     def mark(label):report[label]=report.get(label,0)+1
     if k=='statedef':
         extra=''
+        if key=='kratos' and n==161549:
+            # The transformation already paid three bars on entry.
+            b=_bop25_set(b,'poweradd','0')
         if n in domain:
             extra+='\n[State %d, BOP domain recovery stamp]\ntype = MapSet\ntriggerall = !IsHelper && RoundState = 2\ntrigger1 = Time = 0\nmap = "bop_domain_until"\nvalue = GameTime + 1080\nignorehitpause = 1\npersistent = 0\n\n'%n
         # Preserve authored transition/cleanup paths, with a bounded fallback
@@ -7459,6 +7744,8 @@ def bop_crossover_controller(key,n,k,h,b,report):
     if k!='state':return b
     t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
     tr=' '.join(x for _,x in bop28_triggers(b))
+    b=bop61_protection(key,n,t,v,b,mark)
+    v=_bop25_field(b,'value')
     factor=BOP_CROSSOVER_DAMAGE[key]
     if n in (-1,-2,-3) and t in ('changestate','selfstate') and v.isdigit() and int(v) in domain:
         b=_bop25_gate(b,'IsHelper || GameTime >= Map(bop_domain_until)');mark('domainEntry')
@@ -7473,13 +7760,7 @@ def bop_crossover_controller(key,n,k,h,b,report):
             if key=='sukuna_shibuya' and n==13055 and parts and parts[0].isdigit() and int(parts[0])>5:
                 scaled='5, 1'
             if scaled!=damage:b=_bop25_set(b,'damage',scaled);mark('hitDamage')
-        # Keep authored grabs and cinematic victim states intact.
-        if key=='sung_jinwoo' and not _bop25_field(b,'p2stateno'):
-            for field in ('ground.hittime','air.hittime'):
-                duration=_bop25_field(b,field)
-                if duration.isdigit() and int(duration)>32:
-                    b=_bop25_set(b,field,str(max(28,round(int(duration)*.75))))
-                    mark('hitstun')
+        b=bop61_hit(b,mark)
         if key=='gojo' and n in (3004,3060) and t=='projectile':
             b=_bop25_gate(b,'Time % 6 = 0')
             b=_bop25_set(b,'projremovetime','2');mark('domainCaptureThrottle')
@@ -7539,9 +7820,15 @@ def bop_crossover_controller(key,n,k,h,b,report):
     return b
 
 def bop_crossover_balance(d,files):
-    report={}
+    refs=bop27_def(d)
+    stats=bop27_data(bop27_path(d,refs['cns']),{'attack':lambda x:min(x,100),'defence':lambda x:min(x,100)})
+    report={'stats':stats,'hurtboxes':bop61_hurtboxes(d.name,bop27_path(d,refs['anim']))}
     for p in files:
         _bop25_modify(p,lambda n,k,h,b:bop_crossover_controller(d.name,n,k,h,b,report))
+    if d.name=='kratos':
+        # Only the JUS move set authors state 20500. Keep every other
+        # intro selection in its own idle animation while building power.
+        report['alternateCharge']=bopstreet_charge(d,files,condition='Var(12) != 2',animation='Var(11)')
     if d.name in ('gojo','sung_jinwoo'):
         # Leave native Name intact: Gojo's domain clash compares it.
         p=d/(d.name+'.def');raw=p.read_text(encoding='latin1')
@@ -7639,14 +7926,13 @@ def bop_crossover_trim_selftest():
 
 # V6 source rehabilitation: inspect the actual loaded CNS/CMD/AIR/SFF inputs,
 # not sampled fight states or guesses from character names. This pass is
-# restricted to the seven checksum-locked crossover packs.
+# restricted to the six active checksum-locked crossover packs.
 BOP6_MISSING_LOCAL={
     'sukuna_shibuya':{200,299,1000,1050,1100,1102,1150,1400,1402,1500,3100,3200,10401,11998,11999,98100,21999,30191,98000,1170,1701,1702,17020,17021,112004,130050,21301},
     'sung_jinwoo':{601,603,351,1515,591},
     'tanjiro':{1313,1960,1965,13801},
     'kratos':{8021,8022,8023,8014,8024,15110,15101,7031,7032,2430},
     'gojo':{15000},
-    'yoriichi':{1150,1715,1716,3100412,3101,62011,705,2080},
     'sukuna_heian':{9935,750,790,15600,33001,27000,290001},
 }
 # Exact root states with broken or excessively long lifecycles in the original
@@ -7656,11 +7942,12 @@ BOP6_ROOT_EXITS={
     'sukuna_shibuya':{398:(24,0),399:(160,50),13000:(720,50),13055:(340,50),40000:(540,0)},
     'sukuna_heian':{397:(105,398),398:(24,0),399:(160,50),41000:(540,0),40000:(600,0),3910:(240,0)},
     'tanjiro':{1503:(180,0),41501:(240,0)},
-    'yoriichi':{1800010:(180,50),15000:(180,0),16000:(180,0)},
     'kratos':{1600:(240,0),20500:(420,20501)},
     'sung_jinwoo':{4100:(170,0),4101:(180,4102),4102:(230,50),7500:(240,0)},
 }
 BOP6_CAPTURE_EXITS={'gojo':{3007:360,3062:250},
+                    'kratos':{2420:42,2422:24},
+                    'sukuna_shibuya':{2507:75,340:60,4701:35,4702:85,4812:90},
                     'sung_jinwoo':{4104:185,4103:85},
                     'tanjiro':{41502:80,41503:195,41505:80}}
 # These helper families are referenced by the reviewed root sequences. Their
@@ -7670,7 +7957,6 @@ BOP6_HELPER_EXITS={
     'sukuna_shibuya':{13003:120,13004:120,13005:70,11202:420},
     'sukuna_heian':{41002:420,41003:420,40015:180},
     'tanjiro':{1550:120,1555:120,23451550:190},
-    'yoriichi':{1850:100,1851:100,15500:140},
     'kratos':{20505:90},
     'sung_jinwoo':{4130:210,8100:180},
     'gojo':{3005:150,3061:150},
@@ -7763,15 +8049,10 @@ ctrl = 0
             mark('counterEntry')
         return b
     for p in files:_bop25_modify(p,adjust)
-    # These two source packs contain real mode transitions, but V6 reports
-    # no form routes for them. Use the authored state and prerequisites, not
-    # a synthesized transformation or a write to the fighter's form vars.
-    mode_entries={
-        'gojo':(2800,'Var(50) = 0 && NumHelper(2801) = 0',1000),
-        'tanjiro':(9000,'Var(39) = 0 && Var(11) = 0 && Var(22) = 0 && Var(30) = 0 && NumHelper(761) = 0',1000),
-    }
-    if key in mode_entries:
-        dest,conditions,cost=mode_entries[key]
+    # Use only the authored activation states. Their native helpers/variables
+    # own the mode, and the planner observes the same flag to avoid toggling off.
+    if key in BOP61_FORMS:
+        dest,_,conditions,cost=BOP61_FORMS[key]
         if dest not in defs:raise ValueError(key+': reviewed mode destination absent')
         insertion=next((p for p in files if any(n==-2 and k=='statedef' for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')))),None)
         if insertion:
@@ -7780,7 +8061,7 @@ ctrl = 0
                 return b.rstrip()+'\n'+bop6_controller_text(n,'native mode entry','ChangeState',[
                     ('triggerall','!IsHelper && AILevel > 0 && Alive && RoundState = 2 && Ctrl && MoveType = I && StateType = S'),
                     ('triggerall',conditions),('triggerall','Power >= '+str(cost)),
-                    ('trigger1','!InGuardDist && P2MoveType != A && P2BodyDist X > 85 && Random < 22'),
+                    ('trigger1','!InGuardDist && P2MoveType != A && P2BodyDist X > 65 && Random < 28'),
                     ('value',str(dest)),('ctrl','0')])
             _bop25_modify(insertion,mode);mark('nativeModeEntry')
     return report
@@ -7903,8 +8184,6 @@ def bop6_runtime_source(d,files):
             # Two controllers reset action 1500 on every tick and every
             # tenth tick. Re-enter only if the native action differs.
             b=_bop25_gate(b,'Anim != 1500');mark('animationRestart')
-        if key=='yoriichi' and n==15000 and t=='changeanim' and v=='15000':
-            b=_bop25_gate(b,'Anim != 15000');mark('animationRestart')
         if key=='sung_jinwoo' and n==4102 and t=='changeanim' and v=='4102':
             b=_bop25_gate(b,'Anim != 4102');mark('animationRestart')
         if key=='sung_jinwoo' and n==4104 and t=='changeanim':
@@ -8129,6 +8408,11 @@ def bop50_certify(upstream,profiles,report):
         candidates={a['state'] for a in p.get('catalog',[]) if a.get('candidate')}
         if p.get('rankedRoutes',0)!=len(actual):raise ValueError(k+': generated rank count mismatch')
         if not actual:raise ValueError(k+': no safe generated ability routes; review required before deployment')
+        if k in BOP61_REST:
+            expected={20500,BOP_STREET_CHARGE} if k=='kratos' else {500}
+            if not expected.issubset(p.get('charge',[])):raise ValueError(k+': required charge routes missing')
+            if k in BOP61_FORMS and BOP61_FORMS[k][0] not in p.get('form',[]):
+                raise ValueError(k+': required mode route missing')
         if k in BOP_STREET_KEYS:
             if BOP_STREET_CHARGE not in p.get('charge',[]):raise ValueError(k+': BOP charge route did not compile')
             attacks={a['state'] for a in p['catalog'] if a.get('universalEvidence',{}).get('attack')}

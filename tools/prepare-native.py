@@ -495,7 +495,7 @@ def install_universal(upstream,packs):
                 continue
             rows.append({'id':z.stem,'label':z.stem.replace('_',' ').title(),'universe':z.parent.name.replace('-',' ').replace('_',' ').title(),'wave':'universal','archive':z.relative_to(packs).as_posix(),'sha256':sha256_file(z)})
     # Retire specific fighters without rewriting shared, checksum-locked release bundles.
-    rows=[row for row in rows if row['id'] not in {'goku_tta','black_frieza','oni'}]
+    rows=[row for row in rows if row['id'] not in {'goku_tta','black_frieza','oni','yoriichi'}]
     if rows:install_expansion(upstream,packs,'universal-generated.json',True,{'version':1,'fighters':rows})
 
 def pack_command():

@@ -19,7 +19,7 @@ class CombatTests(unittest.TestCase):
         def tune(key,body):
             return bop['bop_crossover_controller'](key,1000,'state','',body,{})
         for key,damage in dict(kratos=58,sung_jinwoo=52,sukuna_heian=55,
-                               sukuna_shibuya=48,gojo=58,tanjiro=52,yoriichi=63).items():
+                               sukuna_shibuya=48,gojo=58,tanjiro=52).items():
             for kind in ('HitDef','Projectile'):
                 out=tune(key,f'type = {kind}\ndamage = 100, 0\n')
                 self.assertEqual(bop['_bop25_field'](out,'damage'),f'{damage}, 0')
@@ -27,9 +27,140 @@ class CombatTests(unittest.TestCase):
             self.assertEqual(tune(key,heal),heal)
             self.assertIn('-180',tune(key,'type = TargetLifeAdd\nvalue = -900\n'))
         lock='type = HitDef\nground.hittime = 60\nair.hittime = var(12)\n'
-        self.assertIn('45',tune('sung_jinwoo',lock))
+        self.assertIn('22',tune('sung_jinwoo',lock))
         grab=lock+'p2stateno = 3000\n'
         self.assertEqual(tune('sung_jinwoo',grab),grab)
+
+    def test_crossover_retirement_keeps_shared_pack(self):
+        import json
+        from unittest.mock import Mock
+        importer = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'prepare-native.py'))
+        install = importer['install_universal']
+        spy = Mock()
+        install.__globals__['install_expansion'] = spy
+        rows = [{'id':'tanjiro'}, {'id':'yoriichi'}]
+        (self.root/'universal-shared.json').write_text(json.dumps({'version':1,'fighters':rows}))
+        install(self.root, self.root)
+        self.assertEqual(spy.call_args.args[-1]['fighters'], rows[:1])
+        self.assertEqual(set(bop['BOP61_REST']), set(bop['BOP_CROSSOVER_DAMAGE']))
+        self.assertEqual(len(bop['BOP61_REST']), 6)
+
+    def test_root_protection_and_recovery(self):
+        def tune(key,n,body):
+            return bop['bop_crossover_controller'](key,n,'state','',body,{})
+        for key in bop['BOP61_REST']:
+            hit=tune(key,200,'type = HitDef\npausetime = 0,900\nair.hittime = 999\nguard.hittime = 200\n')
+            self.assertIn('pausetime = 0, 5',hit)
+            self.assertIn('air.hittime = 25',hit)
+            self.assertIn('guard.hittime = 12',hit)
+        shield=tune('sukuna_shibuya',41300,'type = NotHitBy\ntrigger1 = 1\ntime = 9999\n')
+        self.assertIn('Time < 5',shield)
+        self.assertIn('IsHelper || MoveType = H',shield)
+        auto=tune('tanjiro',-3,'type = HitOverride\ntrigger1 = Random < 150\nstateno = 1503\n')
+        self.assertIn('Ctrl && MoveType = I && InGuardDist',auto)
+        self.assertIn('Map(bop61_counter)',auto)
+        recovery=tune('sung_jinwoo',4200,'type = LifeAdd\ntrigger1 = 1\nvalue = 1000\n')
+        self.assertIn('value = 160',recovery)
+        self.assertIn('persistent = 0',recovery)
+        for controller in ('Helper','DestroySelf'):
+            expiry=tune('gojo',2931,f'type = {controller}\r\ntrigger1 = time >= 600\r\ntrigger2 = power <= 0\r\n')
+            self.assertIn('time >= 48',expiry)
+            self.assertIn('power <= 0',expiry)
+
+    def test_crossover_captures_and_escapes(self):
+        def tune(key,n,body):
+            return bop['bop_crossover_controller'](key,n,'state','',body,{})
+        field=bop['_bop25_field']
+        escape='type = ChangeState\ntrigger1 = AILevel > 0\nvalue = 503\n'
+        for state in (5000,5001,5010,5011):
+            self.assertIn('HitOver',tune('gojo',state,escape))
+        pulse=tune('tanjiro',1810,'type = HitDef\ntrigger1 = timemod = 2,1\np2stateno = 54755\n')
+        self.assertEqual(field(pulse,'trigger1'),'TimeMod = 10, 1')
+        combo=tune('tanjiro',30200,'type = ChangeState\ntrigger1 = Var(26) >= 10\nvalue = 3001\n')
+        self.assertEqual(field(combo,'trigger1'),'Var(26) >= 4')
+        victim=tune('tanjiro',7583008,'type = LifeAdd\ntrigger1 = time = 0\nvalue = -lifemax/5\n')
+        self.assertEqual(field(victim,'value'),'ceil((-LifeMax / 12) * 0.52)')
+        grab=tune('sukuna_shibuya',4809,'type = HitDef\npausetime = 0,900\np2stateno = 4812\n')
+        self.assertEqual(field(grab,'pausetime'),'4, 8')
+        self.assertEqual(field(grab,'p2stateno'),'4812')
+        self.assertEqual(bop['BOP6_CAPTURE_EXITS']['sukuna_shibuya'][4812],90)
+
+    def test_kratos_charge_respects_intro_selection(self):
+        self.script.write_text('[Statedef -2]\n')
+        state=bop['bopstreet_charge'](self.root,[self.script],condition='Var(12) != 2',animation='Var(11)')
+        alternate=self.script.read_text()
+        self.assertIn('triggerall = Var(12) != 2',alternate)
+        self.assertIn('anim = Var(11)',alternate)
+        self.assertIn('P2MoveType = A',alternate)
+        self.assertIn('Time >= 150',alternate)
+        self.assertNotEqual(state,20500)
+        native=bop['bop61_preparation']('kratos','charge',20500,None)
+        self.assertIn('Var(12) = 2',native)
+
+    def test_kratos_giant_uses_body_and_pays_once(self):
+        def tune(n,body,kind='state'):
+            return bop['bop_crossover_controller']('kratos',n,kind,'',body,{})
+        field=bop['_bop25_field']
+        entry='type = S\npoweradd = -3000\n'
+        self.assertEqual(field(tune(161500,entry,'statedef'),'poweradd'),'-3000')
+        self.assertEqual(field(tune(161549,entry,'statedef'),'poweradd'),'0')
+        proxy='type = Helper\ntrigger1 = numhelper(10080) = 0\nstateno = 161580\n'
+        self.assertEqual(field(tune(-3,proxy),'type'),'Null')
+        self.assertEqual(field(tune(-3,'type = LifeAdd\nvalue = -var(16)\n'),'type'),'Null')
+        self.script.write_text('[Begin Action 161500]\n220,26,0,0,20\n[Begin Action 161523]\n220,146,0,0,4\n')
+        self.assertEqual(bop['bop61_hurtboxes']('kratos',self.script),[161500,161523])
+        out=self.script.read_text()
+        self.assertIn('-16, -60, 15, 2',out)
+        self.assertIn('-67, -260, 70, 9',out)
+
+    def test_crossover_hurtbox_scope(self):
+        raw=('[Begin Action 120]\nLoopStart\n10,0,0,0,3\n-1,0,0,0,7\n'
+             '[Begin Action 220]\nClsn1: 1\nClsn1[0] = 0,0,24,10\n10,1,0,0,2\n'
+             '[Begin Action 310]\nClsn2: 0\n12,0,0,0,1\n'
+             '[Begin Action 7000]\n10,2,0,0,1\n')
+        self.script.write_text(raw)
+        repair=bop['bop61_hurtboxes']
+        self.assertEqual(repair('sukuna_shibuya',self.script),[120,220])
+        out=self.script.read_text()
+        self.assertEqual(out.count('Clsn2: 1'),2)
+        self.assertIn('Clsn1[0] = 0,0,24,10',out)
+        self.assertIn('10,0,0,0,3\n-1,0,0,0,7',out)
+        self.assertEqual(repair('sukuna_shibuya',self.script),[])
+
+    def test_empty_action_and_final_frame_keep_section_boundaries(self):
+        prefix=b'; AIR\r\n[Begin Action 120]\r\n  [Begin Action 7000]\r\n10,1,0,0,2\r\n'
+        last=b'\t[Begin Action 220] ; final\r\n'
+        frame=b'10,2,0,0,1'
+        self.script.write_bytes(prefix+last+frame)
+        self.assertEqual(bop['bop61_hurtboxes']('sukuna_shibuya',self.script),[220])
+        out=self.script.read_bytes()
+        self.assertTrue(out.startswith(prefix+last+b'Clsn2: 1'))
+        self.assertTrue(out.endswith(frame))
+
+    def test_crossover_native_and_ranked_entries_share_recovery(self):
+        native='[Statedef -3]\n[State -3, IA]\ntype = ChangeState\ntriggerall = AILevel\ntrigger1 = Ctrl\nvalue = ifelse(pos y < 0,2935,2929)\n'
+        follow='[Statedef 201]\n[State 201, continue]\ntype = ChangeState\ntrigger1 = MoveHit\nvalue = 202\n'
+        clone=bop['bop28_clone']('gojo','special',2929,'type = ChangeState\ntrigger1 = Ctrl\nvalue = 2929\n')
+        self.script.write_text(native+'[Statedef -2]\n'+bop['bop30_tune_clone'](clone,'special',2929)+follow)
+        r={k:[] for k in bop['BOP30_KINDS']}
+        r['special']=[2929]
+        stats=bop['bop61_pressure']('gojo',[self.script],r)
+        out,count=bop['bop40_rank_block'](self.script.read_text(),r)
+        self.assertEqual((stats['entries'],count),(2,1))
+        self.assertEqual(out.count('Map(bop297_rest)'),2)
+        self.assertEqual(out.count('Map(bop61_move_2929)'),2)
+        self.assertIn('IsHelper || !AILevel',out)
+        self.assertIn('Map(bop33_safe) > 0',out)
+        self.assertIn(follow,out)
+        for key,(num,var,condition,cost) in bop['BOP61_FORMS'].items():
+            route=bop['bop61_preparation'](key,'form',num,None)
+            self.assertIn(condition,route)
+            self.assertIn(f'Power >= {cost}',route)
+            self.assertIn('P2MoveType != A',route)
+        for key in bop['BOP61_REST']:
+            route=bop['bop61_preparation'](key,'charge',20500 if key=='kratos' else 500,None)
+            self.assertIn('Power < PowerMax',route)
+            self.assertIn('!InGuardDist',route)
 
     def test_split_body_and_frame_overrides(self):
         action = """Clsn2Default: 3
