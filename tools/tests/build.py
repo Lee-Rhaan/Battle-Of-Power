@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 import zipfile
 
@@ -163,6 +164,10 @@ class IncrementalBuild(unittest.TestCase):
         prepare(name)
         promotion.unpack_cache()
         self.assertEqual(Path(name).read_bytes(), b'abc')
+        trim = '.bop-media-cache/transparent-trim/' + '4'*64 + '/' + '5'*64 + '.memo'
+        prepare(trim)
+        promotion.unpack_cache()
+        self.assertEqual(Path(trim).read_bytes(), b'abc')
         archive.write_bytes(b'invalid')
         with self.assertRaisesRegex(ValueError, 'digest'):
             promotion.unpack_cache()
@@ -170,6 +175,20 @@ class IncrementalBuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'entry'):
             promotion.unpack_cache()
         self.assertFalse(Path('tools/file.py').exists())
+
+    def test_asset_propagation_retries_with_fresh_url(self):
+        url=cloud.HOST+'/assets/'+'a'*64+'.bin'
+        class Response(io.BytesIO):
+            headers={'Access-Control-Allow-Origin':'*'}
+        missing=urllib.error.HTTPError(url,404,'Not Found',None,None)
+        with patch.object(cloud.urllib.request,'urlopen',side_effect=[missing,Response(b'abc')]) as fetch, patch.object(cloud.time,'sleep'):
+            self.assertEqual(cloud.fetch(url,cors=True),b'abc')
+            self.assertEqual(fetch.call_args_list[0].args[0].full_url,url)
+            self.assertTrue(fetch.call_args_list[1].args[0].full_url.startswith(url+'?bop_verify='))
+        with patch.object(cloud.urllib.request,'urlopen',side_effect=missing) as fetch, patch.object(cloud.time,'sleep'):
+            with self.assertRaisesRegex(ValueError,'Remote HTTP 404'):
+                cloud.fetch(url,cors=True)
+            self.assertEqual(fetch.call_count,8)
 
     def test_publication_waits_for_all_remote_checks(self):
         data = [b'one', b'two']
