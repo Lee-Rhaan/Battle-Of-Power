@@ -228,12 +228,15 @@ def unpack_cache():
         raise ValueError("Cache digest mismatch")
     # No executable code, Git objects, symlinks, hard links or arbitrary paths.
     allowed = re.compile(
-        r"\.bop-media-cache/(?:(?:sprite|sound|texture|menu)/[0-9a-f]{64}/[0-9a-f]{64}\.memo|zip-index\.json)"
+        r"\.bop-media-cache/(?:(?:sprite|sound|texture|menu|transparent-trim)/[0-9a-f]{64}/[0-9a-f]{64}\.memo|zip-index\.json)"
         r"|\.bop-range-cache/" + r["cache"]["codec"] + r"/[0-9a-f]{64}\.range")
     with tarfile.open(archive, "r:") as tar:
         files = [m for m in tar if not m.isdir()]
-        if not files or any(not m.isfile() or not allowed.fullmatch(m.name) for m in files):
-            raise ValueError("Invalid cache entry")
+        if not files:
+            raise ValueError("Invalid cache entry: empty archive")
+        for m in files:
+            if not m.isfile() or not allowed.fullmatch(m.name):
+                raise ValueError("Invalid cache entry: " + repr(m.name))
         tar.extractall(path=Path.cwd(), members=files, filter="data")
 
 
