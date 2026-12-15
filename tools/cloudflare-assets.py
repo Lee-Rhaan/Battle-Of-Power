@@ -2,7 +2,7 @@
 """Stage, retain, verify and remove only content-addressed remote assets.
 No billing resources or Worker code. Existing native archive format is unchanged.
 """
-import argparse, concurrent.futures, hashlib, json, os, re, shutil, time, urllib.request
+import argparse, concurrent.futures, hashlib, json, os, re, shutil, time, urllib.error, urllib.request
 from pathlib import Path
 
 HOST='https://battle-of-power-assets.rhaanking.workers.dev'
@@ -18,14 +18,32 @@ def valid(h):
     return h
 
 def fetch(url, cors=False):
-    for i in range(4):
+    # The manifest can become visible before every immutable chunk has
+    # propagated. Retry a missing asset with a unique query to avoid a
+    # negatively cached 404, but still require its exact bytes and CORS.
+    is_asset=url.startswith(HOST+'/assets/')
+    attempts=8 if is_asset else 4
+    for i in range(attempts):
+        request_url=url
+        if i and is_asset:
+            separator='&' if '?' in url else '?'
+            request_url=url+separator+'bop_verify='+str(time.time_ns())
         try:
-            with urllib.request.urlopen(urllib.request.Request(url,headers={'Cache-Control':'no-cache','Origin':ORIGIN,'User-Agent':'Battle-of-Power-asset-ci'}),timeout=90) as r:
-                if cors and r.headers.get('Access-Control-Allow-Origin') not in ('*',ORIGIN): raise ValueError('Missing asset CORS: '+url)
+            req=urllib.request.Request(request_url,headers={'Cache-Control':'no-cache','Origin':ORIGIN,'User-Agent':'Battle-of-Power-asset-ci'})
+            with urllib.request.urlopen(req,timeout=90) as r:
+                if cors and r.headers.get('Access-Control-Allow-Origin') not in ('*',ORIGIN):
+                    raise ValueError('Missing asset CORS: '+url)
                 return r.read()
-        except Exception:
-            if i==3: raise
-            time.sleep(2**i)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404,408,425,429,500,502,503,504) or i==attempts-1:
+                raise ValueError(f'Remote HTTP {exc.code}: {url}') from exc
+            if i==0:
+                print(f'Retrying remote HTTP {exc.code}: {url}',flush=True)
+        except (OSError,ValueError) as exc:
+            if i==attempts-1:
+                raise ValueError('Remote fetch failed: '+url) from exc
+        time.sleep(min(2**i,12))
+    raise ValueError('Remote fetch exhausted: '+url)
 
 def writejson(p,x): p.write_text(json.dumps(x,separators=(',',':')),encoding='utf-8')
 def readjson(p): return json.loads(p.read_text())
@@ -86,7 +104,10 @@ def prepare(site,stage,previous=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool: list(pool.map(retain,prior.items()))
     index={'schema':1,'run':os.getenv('GITHUB_RUN_ID','local')+'-'+os.getenv('GITHUB_RUN_ATTEMPT','1'),'parts':combined,'previousBuild':old['buildId']}
     reuse=False
-    if prior and os.getenv('BOP_FORCE_ASSET_DEPLOY','').lower()!='true':
+    # A failed publisher may already have uploaded a matching remote index.
+    # Never treat that index as proof that newly added assets are live. Reuse
+    # only when the current assets are covered by the actual published Pages build.
+    if prior and set(current).issubset(prior) and os.getenv('BOP_FORCE_ASSET_DEPLOY','').lower()!='true':
         try:
             deployed=json.loads(fetch(HOST+'/manifest.json?reuse='+str(time.time_ns()),cors=True))
             if deployed.get('schema')==1 and isinstance(deployed.get('run'),str) and deployed.get('parts')==combined:
@@ -121,8 +142,14 @@ def verify(site,stage):
         time.sleep(4)
     else: raise ValueError('New Cloudflare deployment not visible')
     def check(item):
-        h,n=item; b=fetch(HOST+'/assets/'+valid(h)+'.bin',cors=True)
-        if len(b)!=n or digest(b)!=h: raise ValueError('Remote integrity failed: '+h)
+        h,n=item
+        url=HOST+'/assets/'+valid(h)+'.bin'
+        try:
+            b=fetch(url,cors=True)
+        except (OSError,ValueError) as exc:
+            raise ValueError('Remote chunk unavailable: '+h+' ('+str(n)+' bytes): '+str(exc)) from exc
+        if len(b)!=n or digest(b)!=h:
+            raise ValueError('Remote integrity failed: '+h)
     # Both checks read the same immutable deployment. Run the browser while
     # the asset checks are in flight, and require every result before Pages.
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
