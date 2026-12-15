@@ -47,6 +47,9 @@ func TestPagePCX(t *testing.T) {
 	if err := bopDecodePCX(buf, []byte{1, 2, 3, 0, 0xc2, 4, 5}, 3, 4); err != nil || !bytes.Equal(buf, []byte{1, 2, 3, 4, 4, 5}) {
 		t.Fatal("PCX padding", err, buf)
 	}
+	if err := bopDecodePCX(buf, []byte{7, 0}, 3, 4); err != nil || !bytes.Equal(buf, []byte{7, 0, 0, 0, 0, 0}) {
+		t.Fatal("PCX transparent tail", err, buf)
+	}
 	for _, bad := range [][]byte{{0xc0, 1}, {0xc1}, {1, 2}} {
 		if bopDecodePCX(buf, bad, 3, 4) == nil {
 			t.Fatal("bad PCX accepted")

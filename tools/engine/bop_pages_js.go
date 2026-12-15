@@ -88,10 +88,18 @@ func bopDecodePCX(dst, src []byte, width, stride int) error {
 	if width <= 0 || stride < width || len(dst)%width != 0 {
 		return fmt.Errorf("invalid PCX dimensions")
 	}
+	// Some legacy frames omit the end of a transparent scanline.
+	// The original decoder repeats the last byte on exhaustion. For zero,
+	// bulk fill the remaining pixels without ever rereading the stream.
+	zeroTail := len(src) > 0 && src[len(src)-1] == 0
 	for len(dst) > 0 {
 		x := 0
 		for x < stride {
 			if len(src) == 0 {
+				if zeroTail {
+					clear(dst[min(x, width):])
+					return nil
+				}
 				return fmt.Errorf("short PCX row")
 			}
 			n, value := 1, src[0]
