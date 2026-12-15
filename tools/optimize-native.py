@@ -1392,7 +1392,11 @@ def optimize_sprites(upstream, preoptimized):
         if p in preoptimized:
             return dict(preoptimized[p], file=name, preoptimized=True)
         original = p.read_bytes()
-        converted, result = bopbuild_sprite(original)
+        working=original;trim={}
+        if p.parent.name in ('sukuna_shibuya','gojo','tanjiro'):
+            working,trim=bopbuild_cached('transparent-trim',original,lambda:bop_crossover_trim(original))
+        converted, result = bopbuild_sprite(working)
+        if trim:result['transparentTrim']=trim
         if converted != original:
             p.write_bytes(converted)
         return dict(result, file=name)
@@ -2729,14 +2733,14 @@ def bop27_roster(roster):
         ref=line.split(',',1)[0].strip().replace('\\','/').removeprefix('chars/');key=ref.split('/')[0].lower();result.append(key)
     return result
 
-def bop27_portrait(data):
+def bop27_portrait(data,wanted=None):
     from PIL import Image,ImageFile
     if data[:12]!=b'ElecbyteSpr\0':raise ValueError('bad portrait archive')
     if data[15]==1:
         count,off=struct.unpack_from('<II',data,20)
         for i in range(count):
             nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,off)
-            if g==9000 and n==1 and size:
+            if ((g,n) in wanted if wanted is not None else g==9000 and n==1) and size:
                 oldflag=ImageFile.LOAD_TRUNCATED_IMAGES
                 try:
                     ImageFile.LOAD_TRUNCATED_IMAGES=True
@@ -2751,7 +2755,7 @@ def bop27_portrait(data):
         so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
         for i in range(count):
             g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,so+28*i)
-            if g!=9000 or n not in (1,1010) or not size:continue
+            if not ((g,n) in wanted if wanted is not None else g==9000 and n in (1,1010)) or not size:continue
             start=(to if flags&1 else lo)+off;raw=data[start:start+size]
             if fmt in (10,11,12):
                 with Image.open(io.BytesIO(raw[4:])) as im:
@@ -2817,6 +2821,7 @@ def bop27_select_art(layout):
         try:
             if key=='randomselect':raise ValueError('Random slot')
             directory=chars/key;refs=bop27_def(directory);art=bop27_portrait(bop27_path(directory,refs['sprite']).read_bytes())
+            if key in ('sung_jinwoo','oetsu_nimaiya','tenjiro'):art=bop_crossover_portrait(directory,refs,art)
             if key=='kaido':
                 menu=Path(__file__).resolve().parents[1]/'menu-background.png'
                 if not menu.is_file():menu=Path(__file__).with_name('menu-background.png')
@@ -3192,7 +3197,7 @@ BOP30_PERSONALITIES={
  'luffy':('Improvisation',22,15,0,5,10,20), 'zoro':('Precision',0,27,8,24,0,8),
  'zoro_d':('Precision',0,27,8,24,0,8), 'sanji':('Speed and aerial pressure',8,12,-8,7,28,20),
  'mihawk':('Patient counterplay',6,20,8,32,5,0), 'rayleigh':('Measured efficiency',15,15,17,22,12,8),
- 'whitebeard':('Heavy finishers',4,30,10,12,-4,15), 'kaido':('Power escalation',28,22,3,0,-4,4),
+ 'whitebeard':('Heavy finishers',4,30,10,12,-4,15), 'kaido':('Power escalation',40,34,28,0,4,12),
  'law':('Tactical movement',4,14,10,23,27,15), 'guy':('Close-range risk',12,20,0,12,20,9),
  'itachi':('Defensive deception',12,20,14,30,15,0), 'kakashi':('Adaptable counters',12,19,12,25,16,10),
  'madara':('Battlefield control',20,23,6,15,4,9), 'minato':('Evasive precision',12,14,7,24,35,10),
@@ -4696,6 +4701,7 @@ def apply_bop28(upstream):
         if key in BOP_BLEACH_CHARGE:
             bopbleach_catalog(key,catalog,known)
         bop_hokage_genos_catalog(key,catalog,known)
+        bop_crossover_catalog(key,catalog,known)
         profile={kind:list(known.get(kind,[])) for kind in BOP30_KINDS}
         for n,item in catalog.items():
             if item['candidate'] and n not in profile[item['kind']] and len(profile[item['kind']])<96:profile[item['kind']].append(n)
@@ -4727,6 +4733,8 @@ def apply_bop28(upstream):
                 r['weights'].update(form=40 if key in BOP_BLEACH_FORMS else 8,super=34,charge=18,special=16,counter=14)
             if key=='majin_buu':r['weights'].update(super=32,charge=28,special=12)
             if key in BOP_STREET_KEYS:r['weights'].update(charge=34,super=27,special=14)
+            if key in BOP_CROSSOVER_DAMAGE:r['weights'].update(charge=38,form=40,super=28,special=12)
+            if key in BOP_BEN_KEYS:r['weights'].update(charge=30,form=44,super=24,special=13)
         if key=='byakuya':r['bleachPressureRoutes']=[800,810,820]
         if key in BOP43_G6:r['freeMeterRoutes']=[400,401,450,451,452,480,490,620]
         if key=='katakuri':r['freeMeterRoutes']=[250,270,450,630,640,650]
@@ -4985,7 +4993,7 @@ def apply_bop292_kaido(upstream):
             return _bop25_gate(b,'IsHelper || !AILevel || Map(bop33_safe) > 0 || Map(bop292_rest) <= 0')
         _bop25_modify(p,change)
     if not count:raise ValueError('Kaido installed but no offensive entry controllers found')
-    result={'entries':count,'dynamic':dynamic,'states':sorted(entries),'restTicks':30}
+    result={'entries':count,'dynamic':dynamic,'states':sorted(entries),'restTicks':18}
     print('V2.9.2 Kaido pressure:',json.dumps(result),flush=True);return result
 
 def patch_bop292_kaido(upstream,report):
@@ -4999,10 +5007,10 @@ def patch_bop292_kaido(upstream,report):
    // During an attack, keep the recovery budget full. Once neutral, allow the
    // opponent 30 eligible game ticks to respond. Guard/movement remain usable.
    if c.ss.moveType==MT_A || bop292KaidoAttacks[c.ss.no] {
-    m.kaidoRest=30
+    m.kaidoRest=18
    } else if m.kaidoRest>0 {
     e:=c.p2()
-    if e==nil || (e.ss.moveType!=MT_H && e.ss.stateType!=ST_L) {m.kaidoRest--}
+    if e==nil || e.ss.moveType!=MT_H {m.kaidoRest--}
    }
    c.mapArray["bop292_rest"]=float32(m.kaidoRest)
   }
@@ -5207,6 +5215,38 @@ def arena_title_cards(png,ui):
         d.line((405,y+18,416,y+26,405,y+34),fill=(230,197,144,235),width=3)
     im.alpha_composite(cards);b=io.BytesIO();im.convert('RGB').save(b,format='PNG',optimize=True);return b.getvalue()
 
+
+def bop_crossover_portrait(folder,refs,art):
+    # Both Royal Guard entries and Jinwoo use their own SFF, never a generic
+    # image. Prefer a real transparent portrait, trim empty borders, and
+    # fall back to a real standing frame when the supplied portrait is a
+    # flat landscape/menu card. No changes to combat sprites.
+    from PIL import Image,ImageDraw
+    data=bop27_path(folder,refs['sprite']).read_bytes()
+    def normalize(im):
+        im=im.convert('RGBA')
+        alpha=im.getchannel('A');box=alpha.getbbox()
+        if box and alpha.getextrema()[0]==0:im=im.crop(box)
+        return im
+    candidates=[normalize(art)]
+    for pair in ({(9000,1)},{(9000,1010)}):
+        try:candidates.append(normalize(bop27_portrait(data,pair)))
+        except (ValueError,OSError,struct.error,zlib.error):pass
+    air=bop27_path(folder,refs['anim']).read_text(encoding='latin1')
+    section=bop50_section(air,'Begin Action 0')
+    if section:
+        m=re.search(r'(?m)^\s*(\d+)\s*,\s*(\d+)\s*,',section[2])
+        if m:
+            try:candidates.append(normalize(bop27_portrait(data,{(int(m[1]),int(m[2]))})))
+            except (ValueError,OSError,struct.error,zlib.error):pass
+    def quality(im):
+        w,h=im.size;transparent=im.getchannel('A').getextrema()[0]==0
+        return (int(transparent and .30<=w/max(1,h)<=1.3),min(w,h)>=80,int(transparent),min(w,h))
+    selected=max(candidates,key=quality)
+    # Crop and center with no opaque background, consistent with the roster CSS.
+    return selected
+
+
 def build_arena_ui(upstream):
     from PIL import Image, ImageOps, ImageDraw
     root=upstream/'bop-ui'; root.mkdir(exist_ok=True)
@@ -5219,6 +5259,7 @@ def build_arena_ui(upstream):
             refs=bop27_def(folder)
             if not refs or 'sprite' not in refs: raise ValueError('Missing sprite definition')
             art=bop27_portrait(bop27_path(folder,refs['sprite']).read_bytes())
+            if key in ('sung_jinwoo','oetsu_nimaiya','tenjiro'):art=bop_crossover_portrait(folder,refs,art)
             # Keep transparency and full artwork; CSS handles cinematic crops.
             art.thumbnail((512,512),Image.Resampling.LANCZOS)
             art.save(root/(key+'.webp'),'WEBP',quality=87,method=5)
@@ -6325,6 +6366,8 @@ def bopbleach_catalog(key,catalog,known):
             if n in catalog:catalog[n]['family']=800
 
 def bopbleach_cooldown(key,n,kind,default):
+    if n in BOP_DOMAIN_ENTRIES.get(key,set()):return max(default,1080)
+    if key in BOP_CROSSOVER_DAMAGE and kind=='special':return max(default,160)
     if key=='hiruzen_edo':return max(default,BOP_HIRUZEN_COOLDOWNS.get(n,default))
     if key not in BOP_BLEACH_CHARGE:return default
     if key=='byakuya' and n in (800,810,820):return 240
@@ -6948,6 +6991,226 @@ def bopsaitama_selftest():
     print('Saitama damage buff static regression passed',flush=True)
 
 
+
+# Build 301 flight recorder: Shibuya 3.5-4.0 GB WASM, 56 helpers,
+# and stalls up to 28.7 seconds. Scope patches to the seven locked crossover packs.
+BOP_CROSSOVER_DAMAGE={'kratos':.72,'sung_jinwoo':.72,'sukuna_heian':.68,
+    'sukuna_shibuya':.60,'gojo':.72,'tanjiro':.65,'yoriichi':.78}
+BOP_DOMAIN_ENTRIES={'gojo':{3000,3059,3075},'sukuna_heian':{29000,29001,40000,41000},
+    'sukuna_shibuya':{13000,40000}}
+BOP_CROSSOVER_BASIC={'gojo':{200,214,600},'sukuna_shibuya':{610,650},
+    'kratos':{310,320}}
+
+def bop_crossover_catalog(key,catalog,known):
+    for n in BOP_CROSSOVER_BASIC.get(key,set()):
+        item=catalog.get(n)
+        if item and item.get('kind')=='super' and not item.get('costEvidence'):
+            item.update(kind='attack',candidate=False)
+            for seq in known.values():
+                if n in seq:seq.remove(n)
+
+def bop_crossover_timer(body,old,new):
+    # Replace only literal Time predicates, not damage, animation IDs or power.
+    return re.sub(r'(?im)^([ \t]*trigger(?:all|\d+)[ \t]*=[ \t]*time\s*(?:>=|<=|=|>|<)\s*)'+str(old)+r'(?=[ \t]*(?:;|$))',lambda m:m[1]+str(new),body)
+
+def bop_crossover_controller(key,n,k,h,b,report):
+    if n is None:return b
+    domain=BOP_DOMAIN_ENTRIES.get(key,set())
+    def mark(label):report[label]=report.get(label,0)+1
+    if k=='statedef':
+        extra=''
+        if n in domain:
+            extra+='\n[State %d, BOP domain recovery stamp]\ntype = MapSet\ntriggerall = !IsHelper && RoundState = 2\ntrigger1 = Time = 0\nmap = "bop_domain_until"\nvalue = GameTime + 1080\nignorehitpause = 1\npersistent = 0\n\n'%n
+        # Preserve authored transition/cleanup paths, with a bounded fallback
+        # even if an HP-dependent condition or animation never completes.
+        exits={'sukuna_heian':{40010:40015,20011:20012,20015:20012},
+               'sukuna_shibuya':{40010:40015,50010:50015}}
+        dest=exits.get(key,{}).get(n)
+        if dest is not None:
+            extra+='\n[State %d, BOP bounded domain cleanup]\ntype = ChangeState\ntriggerall = IsHelper\ntrigger1 = Time >= 360\ntrigger2 = RoundState != 2\nvalue = %d\nignorehitpause = 1\n\n'%(n,dest);mark('domainCleanup')
+        drain={'sukuna_heian':{40012,30000},'sukuna_shibuya':{40012,30005}}
+        if n in drain.get(key,set()):
+            extra+='\n[State %d, BOP bounded domain child]\ntype = DestroySelf\ntriggerall = IsHelper\ntrigger1 = Time >= 420\ntrigger2 = RoundState != 2\nignorehitpause = 1\n\n'%n;mark('domainChild')
+        if key=='gojo' and n in (3007,3062):
+            # These are source-defined opponent custom states. Infinite Void
+            # originally captured the opponent with zero-damage projectiles.
+            # Small periodic nonlethal damage while the matching domain exists.
+            helper=3004 if n==3007 else 3060
+            extra+='\n[State %d, BOP bounded domain damage]\ntype = LifeAdd\ntriggerall = !IsHelper && RoundState = 2 && Life > 1\ntriggerall = enemy, NumHelper(%d) > 0\ntrigger1 = Time > 0 && Time %% 15 = 0\nvalue = -15\nkill = 0\nabsolute = 1\nignorehitpause = 0\n\n'%(n,helper);mark('domainPulse')
+        return b.rstrip()+'\n'+extra if extra else b
+    if k!='state':return b
+    t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+    tr=' '.join(x for _,x in bop28_triggers(b))
+    factor=BOP_CROSSOVER_DAMAGE[key]
+    if n in (-1,-2,-3) and t in ('changestate','selfstate') and v.isdigit() and int(v) in domain:
+        b=_bop25_gate(b,'IsHelper || GameTime >= Map(bop_domain_until)');mark('domainEntry')
+    # Keep all normal techniques, cinematic animations, and original form gates.
+    if t in ('hitdef','projectile'):
+        damage=_bop25_field(b,'damage')
+        if damage:
+            scaled=bopdb_scaled_damage(damage,factor)
+            parts=bopgarou_damage_parts(scaled)
+            if parts and re.fullmatch(r'\d+',parts[0]) and int(parts[0])>180:
+                parts[0]='180';scaled=', '.join(parts)
+            if key=='sukuna_shibuya' and n==13055 and parts and parts[0].isdigit() and int(parts[0])>7:
+                scaled='7, 1'
+            if scaled!=damage:b=_bop25_set(b,'damage',scaled);mark('hitDamage')
+        if key=='gojo' and n in (3004,3060) and t=='projectile':
+            b=_bop25_gate(b,'Time % 6 = 0')
+            b=_bop25_set(b,'projremovetime','2');mark('domainCaptureThrottle')
+    # Reviewed instant-KO expressions; avoid touching positive healing or
+    # arbitrary LifeSet used to restore a saved victim HP value.
+    if t in ('targetlifeadd','lifeadd') and v:
+        expr=re.sub(r'\s+','',v).lower()
+        if t=='targetlifeadd' and expr in ('-lifemax','-target,lifemax','-enemy,life'):
+            b=_bop25_gate(b,'NumTarget > 0')
+            b=_bop25_set(b,'value','-ceil((target,LifeMax) * 0.12)')
+            b=_bop25_set(b,'persistent','0');mark('instantKO');return b
+        if t=='lifeadd' and expr=='-lifemax':
+            b=_bop25_set(b,'value','-ceil(LifeMax * 0.12)')
+            b=_bop25_set(b,'persistent','0');mark('instantKO');return b
+        if re.fullmatch(r'-\d+',v) and int(v)<-15:
+            b=_bop25_set(b,'value',str(-max(1,min(240,round(-int(v)*factor)))));mark('directDamage')
+        elif v.startswith('-') and ':=' not in v and ('lifemax' in expr or 'random' in expr):
+            b=_bop25_set(b,'value','ceil(('+v+') * '+str(factor)+')');mark('dynamicDamage')
+        elif key=='kratos' and t=='targetlifeadd' and re.fullmatch(r'(?i)floor\(-\d+\*fvar\(10\)\)',expr):
+            b=_bop25_set(b,'value','ceil(('+v+') * '+str(factor)+')');mark('dynamicDamage')
+    if key=='tanjiro' and t=='lifeset' and re.fullmatch(r'(?i)life\s*-\s*\(\s*lifemax\s*/\s*\d+(?:\.\d+)?\s*\)',v):
+        b=_bop25_set(b,'value','Life - ceil((Life - ('+v+')) * '+str(factor)+')');mark('victimDamage')
+    if key=='gojo' and n in (3004,30004):
+        b=bop_crossover_timer(b,2000,360)
+    if key=='gojo' and n in (3004,3060) and t=='assertspecial':
+        b,count=re.subn(r'(?im)^[ \t]*flag(?:\d+)?\s*=\s*timerfreeze[ \t]*(?:;[^\r\n]*)?(?:\r?\n|$)','',b)
+        if count:mark('domainTimerFreeze')
+    if key.startswith('sukuna_') and n in domain and t in ('pause','superpause'):
+        old=_bop25_field(b,'time')
+        if old.isdigit() and int(old)>120:
+            b=_bop25_set(b,'time','120')
+            move=_bop25_field(b,'movetime')
+            if move.isdigit() and int(move)>120:b=_bop25_set(b,'movetime','120')
+            b=_bop25_set(b,'persistent','0');mark('domainPause')
+    if key=='sukuna_shibuya' and n==13000:
+        # Compress the source's 1500-tick sequence without skipping its
+        # shrine onset, repeated slash phase, final slash or authored exit.
+        for old,new in ((1485,645),(1490,650),(1495,655),(1499,659),(1500,660)):
+            b=bop_crossover_timer(b,old,new)
+        b=re.sub(r'(?im)(time\s*=\s*\[)\s*500\s*,\s*1485\s*\]',r'\g<1>310,645]',b)
+        if t=='helper' and _bop25_field(b,'id') in ('13003','13004'):
+            b=re.sub(r'(?im)(timemod\s*=\s*)[38]\s*,\s*0',r'\g<1>10,0',b);mark('slashThrottle')
+    if key=='sukuna_shibuya' and n==13003 and t=='helper' and _bop25_field(b,'stateno')=='998':
+        b=_bop25_gate(b,'NumHelper(1) < 2')
+        b=re.sub(r'(?i)time\s*%\s*4\s*=\s*0','Time % 10 = 0',b);mark('slashFX')
+    # Bound repetitive spawn controllers only; never cap one-shot transforms,
+    # summons or finite cinematic entry helpers.
+    if t=='helper' and _bop25_field(b,'persistent')!='0':
+        hid=_bop25_field(b,'id')
+        if hid.isdigit() and re.search(r'(?i)\b(?:gametime|time)\s*%|\btimemod\b',tr):
+            cap=3 if key in BOP_DOMAIN_ENTRIES else 5
+            b=_bop25_gate(b,'NumHelper('+str(int(hid))+') < '+str(cap));mark('repeatHelper')
+    # A neutral CPU can bank meter rather than immediately spending it on
+    # another free basic attack; humans, defence, hit cancels and helpers stay intact.
+    if n in (-1,-2,-3) and t in ('changestate','selfstate') and v.isdigit() and 200<=int(v)<500 and int(v) not in domain:
+        b=_bop25_gate(b,'!AILevel || IsHelper || !Ctrl || MoveType != I || InGuardDist || P2MoveType = A || Map(bop33_safe) > 0 || Power >= PowerMax * 0.55 || GameTime % 4 = 0');mark('meterOpening')
+    return b
+
+def bop_crossover_balance(d,files):
+    report={}
+    for p in files:
+        _bop25_modify(p,lambda n,k,h,b:bop_crossover_controller(d.name,n,k,h,b,report))
+    if d.name in ('gojo','sung_jinwoo'):
+        # Leave native Name intact: Gojo's domain clash compares it.
+        p=d/(d.name+'.def');raw=p.read_text(encoding='latin1')
+        label={'gojo':'Satoru Gojo','sung_jinwoo':'Sung Jinwoo'}[d.name]
+        raw,count=re.subn(r'(?im)^([ \t]*displayname[ \t]*=)[^\r\n]*',lambda m:m[1]+' "'+label+'"',raw,count=1)
+        if count:p.write_bytes(raw.encode('latin1'))
+    print('Crossover source audit:',d.name,json.dumps(report),flush=True)
+    return report
+
+def bop_crossover_selftest():
+    r={}
+    hit='type = HitDef\ndamage = 100, 20\n'
+    assert _bop25_field(bop_crossover_controller('kratos',1000,'state','',hit,r),'damage')=='72, 14'
+    instant='type = TargetLifeAdd\ntrigger1 = MoveHit\nvalue = -enemy,life\n'
+    out=bop_crossover_controller('sung_jinwoo',4102,'state','',instant,r)
+    assert _bop25_field(out,'persistent')=='0' and '0.12' in out and 'NumTarget > 0' in out
+    out=bop_crossover_controller('gojo',3004,'state','','type = ChangeState\ntrigger1 = time >= 2000\nvalue = 3005\n',r)
+    assert 'time >= 360' in out and 'value = 3005' in out
+    out=bop_crossover_controller('gojo',3007,'statedef','','type = S\n',r)
+    assert 'NumHelper(3004)' in out and 'kill = 0' in out
+    out=bop_crossover_controller('sukuna_shibuya',13000,'state','','type = Helper\ntrigger1 = time =[500,1485]\ntrigger1 = timemod = 3,0\nid = 13004\nstateno = 13004\n',r)
+    assert '[310,645]' in out and 'NumHelper(13004) < 3' in out
+    assert bop_crossover_controller('kratos',200,'state','','type = LifeAdd\nvalue = 100\n',r)=='type = LifeAdd\nvalue = 100\n'
+    print('Crossover static damage, domain and spawn regression passed',flush=True)
+
+# The original Shibuya SFF has ~2.4 GiB of decoded sprite pixels. Crop only
+# fully transparent indexed margins of large, unlinked, non-overlapping PNG
+# records. BOP2 stores identical remaining palette indices, with the origin
+# moved by the exact crop offset. No visible pixels/animation frames removed.
+def bop_crossover_trim(raw):
+    from PIL import Image
+    report={'trimmed':0,'savedDecodedBytes':0}
+    if len(raw)<512 or raw[:12]!=b'ElecbyteSpr\0' or raw[15]!=2:return raw,report
+    so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',raw,36)
+    if not 0<count<=100000 or pc>100000 or so+28*count>len(raw) or po+16*pc>len(raw):return raw,report
+    rows=[struct.unpack_from('<4H2hHBBIIHH',raw,so+28*i) for i in range(count)]
+    linked={r[6] for r in rows if not r[10]}
+    spans=[(0,512,-1),(so,so+28*count,-1),(po,po+16*pc,-1)]
+    for i in range(pc):
+        off,size=struct.unpack_from('<II',raw,po+16*i+8)
+        if size:spans.append((lo+off,lo+off+size,-1))
+    for i,r in enumerate(rows):
+        off,size,flags=r[9],r[10],r[12]
+        start=(to if flags&1 else lo)+off
+        if size:spans.append((start,start+size,i))
+    if any(a<0 or b>len(raw) or a>b for a,b,_ in spans):return raw,report
+    bad=set();end=-1;prev=-1
+    for a,b,i in sorted(spans):
+        if a<end:bad.update((i,prev))
+        if b>end:end,prev=b,i
+    out=None
+    for i,(g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags) in enumerate(rows):
+        if i in linked or i in bad or g==9000 or fmt!=10 or depth!=8 or not 100000<=w*h<=16*1024**2 or size<37:continue
+        start=(to if flags&1 else lo)+off;png=raw[start+4:start+size]
+        if png[:8]!=b'\x89PNG\r\n\x1a\n' or png[24:26]!=b'\x08\x03':continue
+        try:
+            with Image.open(io.BytesIO(png)) as im:
+                if im.mode!='P' or im.size!=(w,h):continue
+                im.load()
+                box=im.point([0]+[255]*255,'L').getbbox()
+                if not box:continue
+                a,b,c,d=box;nw,nh=c-a,d-b
+                if nw*nh>w*h*.75 or not(-32768<=x-a<=32767 and -32768<=y-b<=32767):continue
+                cropped=im.crop(box).tobytes()
+                encoded=b'BOP2'+zlib.compress(cropped,6)
+                if len(encoded)>size:continue
+                # Exact reconstruction of the original indexed image.
+                restored=Image.new('P',(w,h),0);restored.paste(Image.frombytes('P',(nw,nh),cropped),(a,b))
+                if restored.tobytes()!=im.tobytes():continue
+        except (OSError,ValueError,zlib.error):continue
+        if out is None:out=bytearray(raw)
+        pos=so+28*i
+        struct.pack_into('<2H2h',out,pos+4,nw,nh,x-a,y-b)
+        out[pos+14]=20;struct.pack_into('<I',out,pos+20,len(encoded))
+        out[start:start+size]=encoded+b'\0'*(size-len(encoded))
+        report['trimmed']+=1;report['savedDecodedBytes']+=w*h-nw*nh
+    return (bytes(out) if out is not None else raw),report
+
+def bop_crossover_trim_selftest():
+    from PIL import Image
+    im=Image.new('P',(512,256),0);im.putpalette([0,0,0,255,0,0]+[0]*762)
+    im.paste(1,(200,100,300,200));buf=io.BytesIO();im.save(buf,format='PNG')
+    payload=b'\0'*4+buf.getvalue()
+    raw=bytearray(540+len(payload));raw[:12]=b'ElecbyteSpr\0';raw[15]=2
+    struct.pack_into('<8I',raw,36,512,1,540,0,540,len(payload),540+len(payload),0)
+    struct.pack_into('<4H2hHBBIIHH',raw,512,123,0,512,256,256,200,0,10,8,0,len(payload),0,0)
+    raw[540:]=payload
+    out,r=bop_crossover_trim(bytes(raw))
+    assert r['trimmed']==1 and r['savedDecodedBytes']==512*256-10000
+    assert struct.unpack_from('<2H2h',out,516)==(100,100,56,100)
+    assert zlib.decompress(out[544:540+struct.unpack_from('<I',out,532)[0]])==bytes([1])*10000
+    print('Lossless indexed margin trim regression passed',flush=True)
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     roster=set(json.loads(status.read_text())['roster'])
@@ -6984,9 +7247,12 @@ def bop50_prepare(upstream):
         if d.name=='garou':report[d.name]['garouDamage']=bopgarou_balance(d,files)
         if d.name in ('hashirama','genos'):report[d.name]['targetedCombat']=bop_hokage_genos_balance(d,files)
         if d.name=='saitama':report[d.name]['saitamaDamage']=bopsaitama_balance(d,files)
+        if d.name in BOP_CROSSOVER_DAMAGE:report[d.name]['crossoverBalance']=bop_crossover_balance(d,files)
         if d.name in BOP_DB_KEYS:report[d.name]['dragonBallBalance']=bopdb_balance(d,files)
         if d.name in BOP_BLEACH_CHARGE:report[d.name]['bleachBalance']=bopbleach_balance(d,files)
-        if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
+        if d.name in BOP_BEN_KEYS:
+            report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
+            report[d.name]['benFormAppearance']=bopben_form_appearance(d,refs,files)
     # Legacy reviewed fighters keep their curated AI profiles. Standardize their
     # idle height separately without enabling the universal compiler for them.
     reviewed_scale={}
@@ -7147,6 +7413,8 @@ def bop50_selftest():
     bopbleach_selftest()
     bop_hokage_genos_selftest()
     bopsaitama_selftest()
+    bop_crossover_selftest()
+    bop_crossover_trim_selftest()
     assert bopscale_pair('80, -100',.5)=='40, -50'
     assert bopscale_pair('Const(size.xscale)*80,-100',.5) is None
     assert bopscale_pair('0,0',.5)=='0, 0'
@@ -7232,7 +7500,7 @@ def bopben_round_flags(body):
 # Omnitrix browsing must be interruptible and must never depend on cosmetic helpers.
 BOPBEN_WATCH_STATES={'ben_master_control':{10000,10001},'ben_ultimate_alien':{300,301}}
 BOPBEN_MASTER_TRANSFORM=set(range(9001,9010))|set(range(9991,9998))|{99999,10000000}
-BOPBEN_WATCH_COOLDOWN=240
+BOPBEN_WATCH_COOLDOWN=180
 
 def bopben_watch_fix(d,files):
     key=d.name; master=key=='ben_master_control'; watch=BOPBEN_WATCH_STATES[key]
@@ -7250,6 +7518,8 @@ def bopben_watch_fix(d,files):
         if n is None:return b
         if k=='statedef' and n in watch:
             mark('watchStates');return b.rstrip()+'\n'+stamp(n)
+        if k=='statedef' and master and n in BOPBEN_MASTER_TRANSFORM:
+            return b.rstrip()+'\n'+f'[State {n}, BOP remember successful alien]\ntype = MapSet\ntriggerall = !IsHelper && Var(1) > 0\ntrigger1 = Time = 0\nmap = "bop_ben_last_alien"\nvalue = Var(1)\nignorehitpause = 1\n\n'
         if k!='state':return b
         t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
         # All literal entry routes, including positive-state common movement routes,
@@ -7257,7 +7527,9 @@ def bopben_watch_fix(d,files):
         if t in ('changestate','selfstate') and v.isdigit() and int(v) in watch and n not in watch:
             b=_bop25_gate(b,'!AILevel || (!IsHelper && GameTime >= Map(bop_ben_watch_until) && !InGuardDist && P2MoveType != A)');mark('entryCooldown')
             if master and v=='10000':b=_bop25_gate(b,'AILevel = 0')
-            if not master and v=='300':b=_bop25_gate(b,'!AILevel || (Var(2) = 0 && Var(53) >= 950)')
+            if not master and v=='300':
+                b=re.sub(r'(?im)^([ \t]*trigger(?:all|\d+)[ \t]*=[ \t]*)var\(53\)\s*>=\s*950(?=\s*(?:;|$))',r'\g<1>Var(53) >= 800',b)
+                b=_bop25_gate(b,'!AILevel || (Var(2) = 0 && Var(53) >= 800)')
         if n in (-1,-2,-3) and t=='nothitby':
             b=_bop25_gate(b,'IsHelper || ('+' && '.join('StateNo != '+str(x) for x in sorted(watch))+')');mark('passiveImmunityExcludedFromWatch')
         if n in watch and t=='nothitby':
@@ -7271,13 +7543,16 @@ def bopben_watch_fix(d,files):
                 # At tick 45 the native RNG has finished. Recover only an invalid
                 # selection, keeping the original unlocked-form conditions otherwise.
                 fallback='type = VarSet\ntriggerall = Time >= 45\ntrigger1 = Var(1) < 1 || Var(1) > 17 && Var(1) != 22\nv = 1\nvalue = 1 + Random % 16\n\n'
-                return fallback+h+b
+                diversity='[State 10001, BOP diversify available alien]\ntype = VarSet\ntriggerall = AILevel > 0 && Time >= 45\ntrigger1 = Var(1) = [1,16] && Var(1) = Map(bop_ben_last_alien)\nv = 1\nvalue = 1 + ((Map(bop_ben_last_alien) + Random % 15) % 16)\npersistent = 0\n\n'
+                return fallback+diversity+h+b
         if master and n in (10000,10001) and t=='changestate' and v=='0' and re.search(r'(?i)numhelper\(9050\)\s*=\s*0',txt):
             mark('boundedWatchExit')
             if n==10001:return replace_triggers(b,'Time >= 65')
             return next_trigger(b,'Time >= ifelse(AILevel > 0,65,300)')
         if not master and n==300 and t=='varset' and _bop25_field(b,'v')=='2' and v=='1+random%28':
             b=replace_triggers(b,'Time >= 25 && Var(2) = 0');mark('robustFormCommit')
+            b=_bop25_set(b,'value','ifelse(Map(bop_ben_last_alien) >= 1, 1 + ((Map(bop_ben_last_alien) + Random % 27) % 28), 1 + Random % 28)')
+            b+='\n[State 300, BOP record selected alien]\ntype = MapSet\ntrigger1 = Var(2) > 0\nmap = "bop_ben_last_alien"\nvalue = Var(2)\nignorehitpause = 1\n\n'
         if not master and n==300 and t=='changestate' and v=='0':
             b=next_trigger(b,'Time >= 50');mark('boundedWatchExit')
         if master and n in BOPBEN_MASTER_TRANSFORM:
@@ -7584,6 +7859,8 @@ def bopben_balance(d,files,refs):
             if not master and dest==50700:
                 # This is a cinematic hyper, not a persistent form; its statedef costs 3000.
                 b=_bop25_gate(b,'Power >= 3000');mark('wayBigCost')
+        if n in (-1,-2,-3) and t=='varadd' and _bop25_field(b,'v')=='53' and re.fullmatch(r'-\d+',v) and int(v)<-1:
+            b=_bop25_set(b,'value',str(-max(1,round(-int(v)*.60))));mark('omnitrixDrain')
         if t=='poweradd':
             if master and n==321000 and v=='3000':
                 b=_bop25_set(b,'value','180');b=_bop25_set(b,'persistent','0');mark('meterFlood')
@@ -7689,6 +7966,7 @@ def bopbuild_recipe(kind):
     import inspect
     groups={
         'sprite':(bopbuild_sprite,fast_indexed_archive),
+        'transparent-trim':(bop_crossover_trim,),
         'sound':(bopbuild_sound,modern_snd,encode_clip,ogg_duration,optimize_wave,snd_entries,make_ogg_table),
         'texture':(bopbuild_texture,texture_candidates),
         'menu':(bopbuild_menu,menu_pack),
@@ -7977,6 +8255,59 @@ def bopben_trim_air(raw,extents,reviewed):
     if action in reviewed:finish_decl()
     report['foundActions']=len(seen);report['actionsCorrected']=sorted(changed)
     return ''.join(output),report
+
+
+def bopben_form_appearance(d,refs,files):
+    # Discover native standing-form sprites from actual idle-state controllers.
+    # When a stock human hit animation is selected, preserve its frame count,
+    # durations, collisions and state; substitute the verified alien pose only.
+    # Never force a transformation or override native alien-specific reactions.
+    air=bop27_path(d,refs['anim']);raw=air.read_bytes().decode('latin1')
+    actions={int(m[1]) for m in re.finditer(r'(?im)^\s*\[Begin Action (\d+)\]',raw)}
+    poses={}
+    frame=r'(?m)^([ \t]*)(\d+)([ \t]*,[ \t]*)(\d+)([ \t]*,)'
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')):
+            if k!='state' or _bop25_field(b,'type').lower()!='changeanim':continue
+            if n!=0 and not (n in (-1,-2,-3) and re.search(r'(?i)\bstateno\s*=\s*0\b',b)):continue
+            v=_bop25_field(b,'value')
+            if not v.isdigit() or not int(v) or int(v) not in actions or not re.search(r'(?i)\bvar\s*\(',b):continue
+            section=bop50_section(raw,'Begin Action '+v)
+            if not section:continue
+            m=re.search(frame,section[2])
+            if m and int(m[2]) not in (0,5000,5001,5002,5010,5020,5030,5040,5050,5060,5070,5080,5100,5110,5120,5150,5200,5210):
+                poses[int(v)]=(m[2],m[4])
+    if not poses:return {'idleForms':0,'reactionAliases':0,'note':'No verified literal form idle action; original reactions retained'}
+    # Master Control exposes Var(56) as its active-form flag; Ultimate Alien
+    # exposes Var(2). Restrict replacements to a still-active transformation.
+    active='Var(56) > 0' if d.name=='ben_master_control' else 'Var(2) > 0'
+    hit=[n for n in (5000,5001,5002,5010,5011,5012,5020,5021,5022,5030,5035,5040,5050,5060,5070,5080,5100,5101,5110,5120,5150,5200,5210) if n in actions]
+    target=None
+    for p in files:
+        if any(n==-2 and k=='statedef' for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1'))):
+            target=p;break
+    if not target or not hit:return {'idleForms':len(poses),'reactionAliases':0}
+    additions=[];controllers=[];alias=max(8000000,max(actions)+1)
+    controllers.append('[State -2, BOP clear alien pose]\ntype = MapSet\ntriggerall = !IsHelper\ntrigger1 = !('+active+') || RoundState != 2\nmap = "bop_ben_idle"\nvalue = 0\nignorehitpause = 1\n')
+    for idle,(g,i) in sorted(poses.items()):
+        controllers.append(f'[State -2, BOP track alien {idle}]\ntype = MapSet\ntriggerall = !IsHelper && RoundState = 2 && {active}\ntrigger1 = StateNo = 0 && Anim = {idle}\nmap = "bop_ben_idle"\nvalue = {idle}\nignorehitpause = 1\n')
+        for n in hit:
+            section=bop50_section(raw,'Begin Action '+str(n))
+            if not section:continue
+            body=section[2]
+            # Negative/sentinel sprite entries and every non-sprite line remain intact.
+            body,count=re.subn(frame,lambda m:m[1]+g+m[3]+i+m[5],body)
+            if not count:continue
+            additions.append(f'\n[Begin Action {alias}]\n'+body)
+            controllers.append(f'[State -2, BOP alien reaction {idle} {n}]\ntype = ChangeAnim\ntriggerall = !IsHelper && RoundState = 2 && {active}\ntriggerall = MoveType = H && StateNo = [5000,5210]\ntriggerall = Map(bop_ben_idle) = {idle}\ntrigger1 = Anim = {n}\nvalue = {alias}\nelem = max(1,AnimElemNo(0))\nignorehitpause = 1\n')
+            alias+=1
+    if not additions:return {'idleForms':len(poses),'reactionAliases':0}
+    script=target.read_bytes().decode('latin1')
+    for start,end,n,k,h,b in _bop25_blocks(script):
+        if n==-2 and k=='statedef':
+            script=script[:end]+'\n'+'\n'.join(controllers)+'\n'+script[end:];break
+    target.write_bytes(script.encode('latin1'));air.write_bytes((raw+'\n'+''.join(additions)).encode('latin1'))
+    return {'idleForms':len(poses),'reactionAliases':len(additions)}
 
 
 def bopben_melee_collision(d,refs,files):

@@ -356,6 +356,9 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
         raise ValueError('Invalid or duplicate expansion fighter ID')
     if universal:
         for row in fighters:validate_universal_row(row)
+    # Retire Enel from all roster builds without modifying the locked release archives.
+    fighters = [row for row in fighters if row['id'] != 'enel']
+    ids = [row['id'] for row in fighters]
     if not ids: return
     status_path = upstream/'roster-status.json'
     status = json.loads(status_path.read_text())
