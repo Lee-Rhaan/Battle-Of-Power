@@ -8339,66 +8339,118 @@ BOP_LEGENDS_CHARGE={k:{500} for k in ('gogeta','vegito','kabuto','jiraiya','oroc
     'rock_lee','raikage_ay','nagato','android_17','hit','edward_elric')}
 BOP_LEGENDS_CHARGE['vegito']={500,12500,34500}
 
+def bop_legends_cpu_entry(body):
+    # A mention of AILevel is not necessarily a CPU route (e.g. !AILevel).
+    # Never clone a branch requiring manual command input.
+    predicates=[v.casefold() for _,v in bop28_triggers(body)]
+    if any('command' in v or ':=' in v for v in predicates):return False
+    positive=False
+    for predicate in predicates:
+        parts=bop298_input_parts(predicate) or [predicate]
+        for part in parts:
+            compact=''.join(part.split())
+            if compact in ('!ailevel','ailevel=0','ailevel<=0','ailevel<1'):return False
+            if compact in ('ailevel>0','ailevel>=1','ailevel!=0','ailevel'):
+                positive=True
+    return positive
+
+def bop_legends_helper_write(predicate):
+    # Recognize only a literal NumHelper(ID) = 1 predicate, allowing
+    # conjunctions. Do not infer writes from an OR or negated expression.
+    parts=bop298_input_parts(predicate.casefold())
+    if parts is None:return None
+    for part in parts:
+        compact=''.join(part.split())
+        if compact.startswith('numhelper(') and compact.endswith(')=1'):
+            helper=compact[len('numhelper('):-3]
+            if helper.isascii() and helper.isdecimal():return int(helper)
+    return None
+
+def bop_legends_meter_gain(key,n,value):
+    if value.isascii() and value.lstrip('+').isdecimal():return int(value)>0
+    # Source-reviewed Android 17 charge ramps from 6 with positive Cond
+    # bonuses. Whitespace is immaterial; don't accept unrelated expressions.
+    return key=='android_17' and n==500 and ''.join(value.casefold().split()).startswith('6+(cond(')
+
 def bop_legends_hints(key,files,catalog,known):
     if key not in BOP_LEGENDS_CHARGE:return
     definitions=set();spawns=set();links=set();writes=set();charge=set();entries=set()
     for p in files:
         for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')):
-            if k=='statedef':definitions.add(n);continue
+            if n is None:continue
+            if k=='statedef':
+                definitions.add(n)
+                continue
             if k!='state':continue
             t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
-            tr=bop28_triggers(b)
-            if t in ('changestate','selfstate') and v.isdigit():
-                if n in (-1,-2,-3) and any(re.search(r'(?i)\bailevel\b',x) for _,x in tr):
-                    entries.add(int(v))
-                elif n is not None and n>=0:links.add((n,int(v)))
-            if t=='helper' and _bop25_field(b,'id').isdigit():
-                spawns.add((n,int(_bop25_field(b,'id'))))
+            if t in ('changestate','selfstate') and v.isascii() and v.isdecimal():
+                if n in (-1,-2,-3) and bop_legends_cpu_entry(b):entries.add(int(v))
+                elif n>=0:links.add((n,int(v)))
+            if t=='helper':
+                helper=_bop25_field(b,'id')
+                if helper.isascii() and helper.isdecimal():spawns.add((n,int(helper)))
             if t=='varset' and n in (-1,-2,-3):
                 var=_bop25_field(b,'v')
-                if var.isdigit() and v.isdigit():
-                    for _,x in tr:
-                        m=re.search(r'(?i)\bnumhelper\(\s*(\d+)\s*\)\s*=\s*1\b',x)
-                        if m:writes.add((int(var),int(v),int(m[1])))
-            if t=='poweradd' and (re.fullmatch(r'\+?[1-9]\d*',v) or
-                    (key=='android_17' and n==500 and re.match(r'(?i)^6\s*\+\s*\(?cond\(',v))):
-                charge.add(n)
-    def classify(n,kind):
-        if n not in definitions or n not in catalog or n not in entries:
-            raise ValueError(f'{key}: reviewed Legends {kind} entry missing: {n}')
+                if var.isascii() and var.isdecimal() and v.isascii() and v.isdecimal():
+                    for _,predicate in bop28_triggers(b):
+                        helper=bop_legends_helper_write(predicate)
+                        if helper is not None:writes.add((int(var),int(v),helper))
+            if t=='poweradd' and bop_legends_meter_gain(key,n,v):charge.add(n)
+    def classify(state,kind):
+        if state not in definitions or state not in catalog or state not in entries:
+            raise ValueError(f'{key}: reviewed Legends {kind} entry missing: {state}')
         for seq in known.values():
-            if n in seq:seq.remove(n)
-        a=catalog[n];a.update(kind=kind,candidate=True,source='profile',reviewedLegendsRoute=True)
-        return a
-    for n,(activation,helper,var,value) in BOP_LEGENDS_FORMS.get(key,{}).items():
-        if (activation,helper) not in spawns or helper not in definitions or (var,value,helper) not in writes or (n!=activation and (n,activation) not in links):
-            raise ValueError(f'{key}: reviewed Legends form evidence changed: {n}')
-        a=classify(n,'form')
-        a.update(universalForm=(var,value),reviewedDbForm=True)
-        a.setdefault('universalEvidence',{})['formWrites']=[(var,value)]
-    for n in BOP_LEGENDS_CHARGE[key]:
-        if n not in charge:raise ValueError(f'{key}: reviewed Legends charge gain missing: {n}')
-        a=classify(n,'charge')
-        a.setdefault('universalEvidence',{})['positiveMeter']=True
+            if state in seq:seq.remove(state)
+        item=catalog[state]
+        item.update(kind=kind,candidate=True,source='profile',reviewedLegendsRoute=True)
+        return item
+    for state,(activation,helper,var,value) in BOP_LEGENDS_FORMS.get(key,{}).items():
+        if (activation,helper) not in spawns or helper not in definitions or (var,value,helper) not in writes or (state!=activation and (state,activation) not in links):
+            raise ValueError(f'{key}: reviewed Legends form evidence changed: {state}')
+        item=classify(state,'form')
+        item.update(universalForm=(var,value),reviewedDbForm=True)
+        item.setdefault('universalEvidence',{})['formWrites']=[(var,value)]
+    for state in BOP_LEGENDS_CHARGE[key]:
+        if state not in charge:raise ValueError(f'{key}: reviewed Legends charge gain missing: {state}')
+        item=classify(state,'charge')
+        item.setdefault('universalEvidence',{})['positiveMeter']=True
     print('Legends native routes:',key,'forms',sorted(BOP_LEGENDS_FORMS.get(key,{})),'charge',sorted(BOP_LEGENDS_CHARGE[key]),flush=True)
+
+def bop_legends_random_range(value):
+    compact=''.join(value.casefold().split())
+    if not compact.startswith('random=[') or not compact.endswith(']'):return False
+    limits=compact[len('random=['):-1].split(',')
+    return len(limits)==2 and all(x.isascii() and x.isdecimal() for x in limits)
 
 def bop_legends_clone(key,kind,num,body,item):
     if not item.get('reviewedLegendsRoute') or kind not in ('form','charge'):return None
-    tr=' '.join(v for _,v in bop28_triggers(body))
-    # Use the actual CPU route only. Do not use a human branch with a
-    # different power cost or remove any form / helper / HP prerequisites.
-    if re.search(r'(?i)\bcommand\b|:=',tr) or not re.search(r'(?i)\bailevel\b',tr):return None
-    body=bop41_strip_rng(body)
-    # The G6 awakenings use a stand-alone random range (not a form gate).
-    body=re.sub(r'(?im)^([ \t]*trigger(?:all|\d+)[ \t]*=[ \t]*)random\s*=\s*\[\s*\d+\s*,\s*\d+\s*\]\s*(?=;|\r?$)',r'\g<1>1',body)
-    return bop28_clone(key,kind,num,body,manual=False,audited=False,universal=True)
+    if not bop_legends_cpu_entry(body):return None
+    # Transform only the parsed, standalone random range predicate. Preserve
+    # line boundaries, native prerequisites and all other controller fields.
+    lines=[]
+    for line in bop41_strip_rng(body).splitlines(keepends=True):
+        content=line.split(';',1)[0]
+        field,sep,value=content.partition('=')
+        name=field.strip().casefold()
+        if sep and (name=='triggerall' or (name.startswith('trigger') and name[7:].isdecimal())) and bop_legends_random_range(value):
+            lines.append(field+'= 1\n')
+        else:lines.append(line)
+    return bop28_clone(key,kind,num,''.join(lines),manual=False,audited=False,universal=True)
 
 def bop_legends_selftest():
-    a={'reviewedLegendsRoute':True}
+    item={'reviewedLegendsRoute':True}
     body='type = ChangeState\ntriggerall = AILevel > 0\ntriggerall = Var(2) = 0\ntriggerall = Power >= 1500\ntrigger1 = Random = [800,1000]\nvalue = 800\n'
-    result=bop_legends_clone('gogeta','form',800,body,a)
+    result=bop_legends_clone('gogeta','form',800,body,item)
     assert result and 'Var(2) = 0' in result and 'Power >= 1500' in result and '[800,1000]' not in result
-    assert bop_legends_clone('gogeta','form',800,body.replace('AILevel > 0','command = "a"'),a) is None
+    assert bop_legends_clone('gogeta','form',800,body.replace('AILevel > 0','command = "a"'),item) is None
+    assert not bop_legends_cpu_entry(body.replace('AILevel > 0','!AILevel'))
+    assert bop_legends_helper_write('NumHelper(860) = 1')==860
+    assert bop_legends_helper_write('NumHelper(860) = 10') is None
+    assert bop_legends_helper_write('NumHelper(860) = 1 || Var(2) = 1') is None
+    assert bop_legends_random_range('Random = [0, 50]')
+    assert not bop_legends_random_range('Random = [0,50] && Var(2) = 1')
+    assert bop_legends_meter_gain('android_17',500,'6+(Cond(Time > 280,9,0))')
+    assert not bop_legends_meter_gain('android_17',500,'-6')
     assert len(BOP_LEGENDS_CHARGE)==11 and sum(map(len,BOP_LEGENDS_FORMS.values()))==15
     print('Legends native route static regression passed',flush=True)
 
