@@ -174,3 +174,21 @@ test('a confirmed fighter prepares only its own program and animation file',asyn
  assert.equal(fresh.requests.length,2);
  fresh.api.releaseBattleTransient();
 });
+
+test('Cup replay follows stable keys when a fighter retires',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {runInNewContext}=await import('node:vm');
+ const source=await readFile(new URL('../../bop-assets.js',import.meta.url),'utf8');
+ const functions=source.slice(source.indexOf('function validCheckpoint('),source.indexOf('// WASM linear memory'));
+ const ids=new Map([[3,'ace'],[4,'tanjiro'],[5,'kratos']]);
+ const remap=runInNewContext(functions+'\nremapCup',{roster:ids,portraitKeys:ids});
+ const old={version:'6.0.0',keys:{3:'ace',5:'tanjiro',6:'kratos'},seeds:[3,5,6],
+  wins:1,seconds:240,results:[[1,5,6,6,1,2]],current:{round:2,a:3,b:6,attempt:1}};
+ const updated=remap(old);
+ assert.deepEqual([...updated.seeds],[3,4,5]);
+ assert.deepEqual([...updated.results[0]],[1,4,5,5,1,2]);
+ assert.equal(updated.current.b,5);
+ assert.equal(remap(updated),updated);
+ const retired={...old,keys:{...old.keys,5:'yoriichi'}};
+ assert.equal(remap(retired),retired);
+});
