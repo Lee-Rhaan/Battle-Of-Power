@@ -2820,8 +2820,11 @@ def bop27_select_art(layout):
         labelh=24 if h>=90 else max(12,h//4);iw=w-6;ih=h-labelh-5
         try:
             if key=='randomselect':raise ValueError('Random slot')
-            directory=chars/key;refs=bop27_def(directory);art=bop27_portrait(bop27_path(directory,refs['sprite']).read_bytes())
-            if key in ('sung_jinwoo','oetsu_nimaiya','tenjiro'):art=bop_crossover_portrait(directory,refs,art)
+            directory=chars/key;refs=bop27_def(directory)
+            if key in BOP_ALIGNED_PORTRAITS:art=bop_aligned_portrait(directory,refs)
+            else:
+                art=bop27_portrait(bop27_path(directory,refs['sprite']).read_bytes())
+                if key=='tenjiro':art=bop_crossover_portrait(directory,refs,art)
             if key=='kaido':
                 menu=Path(__file__).resolve().parents[1]/'menu-background.png'
                 if not menu.is_file():menu=Path(__file__).with_name('menu-background.png')
@@ -5247,6 +5250,124 @@ def bop_crossover_portrait(folder,refs,art):
     return selected
 
 
+
+# Only the four explicitly reported cards use these menu-only overrides.
+# No external image requests, combat SFF writes, or roster-wide crop changes.
+BOP_ALIGNED_PORTRAITS={'shanks','oetsu_nimaiya','sung_jinwoo','jiren_full_power'}
+
+def bop_portrait_trim(art):
+    art=art.convert('RGBA')
+    box=art.getchannel('A').getbbox()
+    if not box:raise ValueError('Empty portrait')
+    return art.crop(box)
+
+def bop_portrait_closeup(art,center=.5,top=0.,height=.65):
+    from PIL import Image,ImageOps
+    art=bop_portrait_trim(art)
+    w,h=art.size
+    # Square face/upper-body composition, filled to the existing image area.
+    # Clamp inside source coordinates rather than introducing blank padding.
+    side=max(1,min(w,h,round(h*height)))
+    x=max(0,min(w-side,round(w*center-side/2)))
+    y=max(0,min(h-side,round(h*top)))
+    return art.crop((x,y,x+side,y+side)).resize((384,384),Image.Resampling.LANCZOS)
+
+def bop_portrait_visible_color(art):
+    # Reject nearly monochrome white silhouette/effect assets.
+    from PIL import Image
+    probe=art.convert('RGBA')
+    probe.thumbnail((96,96),Image.Resampling.LANCZOS)
+    visible=[(r,g,b) for r,g,b,a in probe.getdata() if a>=128]
+    return bool(visible) and sum(max(p)-min(p)>22 for p in visible)/len(visible)>.08
+
+def bop_portrait_split_sheet(art):
+    # A 2x2 source sheet is not one character portrait. In Oetsu's supplied
+    # sheet the lower-left pose faces forward; isolate it before cropping.
+    w,h=art.size
+    return bop_portrait_trim(art.crop((0,h//2,w//2,h)))
+
+def bop_portrait_shanks(art):
+    from PIL import Image
+    art=bop_portrait_trim(art)
+    w,h=art.size
+    probe=art.copy();probe.thumbnail((256,256),Image.Resampling.LANCZOS)
+    pw,ph=probe.size
+    # His red hair sits to the left of the cape in the supplied portrait.
+    # Locate the upper red region to center the crop on his face, not the cape.
+    red=[(i%pw,i//pw) for i,(r,g,b,a) in enumerate(probe.getdata())
+         if i//pw<ph*.58 and a>180 and r>80 and r>g*1.40 and r>b*1.35]
+    if len(red)>5:
+        cx=sum(x for x,y in red)/len(red)/pw
+        cy=sum(y for x,y in red)/len(red)/ph
+        return bop_portrait_closeup(art,cx,max(0.,cy-.09),.40)
+    return bop_portrait_closeup(art,.32,.10,.50)
+
+def bop_aligned_portrait(folder,refs,art=None):
+    from PIL import Image
+    key=folder.name
+    data=bop27_path(folder,refs['sprite']).read_bytes()
+    def read(pair):
+        try:return bop_portrait_trim(bop27_portrait(data,{pair}))
+        except (ValueError,OSError,struct.error,zlib.error,TypeError):return None
+    if key=='sung_jinwoo':
+        # Verified in the original Crossover pack: 17000,0 is actual
+        # 720x576 anime artwork with a 238x325 visible head/torso.
+        # 9000,1 is only a 23x60 gameplay sprite; 9000,2 is another character.
+        selected=read((17000,0))
+        if selected is None:raise ValueError('Jinwoo reviewed portrait 17000,0 missing')
+        print('Aligned portrait:',key,'SFF 17000,0',flush=True)
+        return bop_portrait_closeup(selected,.50,0.,.70)
+    if key=='shanks':
+        selected=art if art is not None else read((9000,1))
+        if selected is None:selected=read((9000,1010))
+        if selected is None:raise ValueError('Shanks portrait missing')
+        print('Aligned portrait:',key,'face crop',flush=True)
+        return bop_portrait_shanks(selected)
+    if key=='oetsu_nimaiya':
+        # Look for a distinct, authored large portrait. Do not accept the
+        # default sheet, tiny thumbnails or another generic gameplay frame.
+        default=art if art is not None else read((9000,1))
+        for pair in ((9000,1010),(9000,2),(9000,3)):
+            candidate=read(pair)
+            if candidate is None or min(candidate.size)<120 or not bop_portrait_visible_color(candidate):continue
+            if default is not None and candidate.size==bop_portrait_trim(default).size and candidate.tobytes()==bop_portrait_trim(default).tobytes():continue
+            print('Aligned portrait:',key,'alternate',pair,flush=True)
+            return bop_portrait_closeup(candidate,.50,0.,.65)
+        if default is None:raise ValueError('Oetsu portrait missing')
+        print('Aligned portrait:',key,'isolated lower-left pose (sheet fallback)',flush=True)
+        return bop_portrait_closeup(bop_portrait_split_sheet(default),.50,0.,.66)
+    if key=='jiren_full_power':
+        # Prefer an authored visible Full Power portrait; the existing
+        # white silhouette must never be used as the card art.
+        for pair in ((9000,1010),(9000,2),(9000,3)):
+            candidate=read(pair)
+            if candidate is not None and min(candidate.size)>=100 and bop_portrait_visible_color(candidate):
+                print('Aligned portrait:',key,'alternate',pair,flush=True)
+                return bop_portrait_closeup(candidate,.50,0.,.70)
+        # Same character, known good existing roster portrait. This is a
+        # display-only fallback, not a substitution of the fighter or form.
+        normal=folder.parent/'jiren';normal_refs=bop27_def(normal)
+        candidate=bop27_portrait(bop27_path(normal,normal_refs['sprite']).read_bytes())
+        print('Aligned portrait:',key,'base Jiren artwork fallback',flush=True)
+        return bop_portrait_closeup(candidate,.50,0.,1.)
+    return art
+
+def bop_aligned_portrait_selftest():
+    from PIL import Image,ImageDraw
+    # A synthetic fixture checks geometry and silhouette rejection only;
+    # it is not a gameplay test and adds no fight to CI.
+    sheet=Image.new('RGBA',(400,400),(0,0,0,0));d=ImageDraw.Draw(sheet)
+    for x,y,c in ((0,0,'red'),(200,0,'green'),(0,200,'blue'),(200,200,'yellow')):
+        d.rectangle((x+20,y+20,x+180,y+180),fill=c)
+    isolated=bop_portrait_split_sheet(sheet)
+    assert isolated.size==(161,161) and isolated.getpixel((80,80))==(0,0,255,255)
+    assert bop_portrait_closeup(isolated).size==(384,384)
+    assert not bop_portrait_visible_color(Image.new('RGBA',(200,200),'white'))
+    assert bop_portrait_visible_color(isolated)
+    assert bop_portrait_shanks(sheet.crop((0,0,200,200))).size==(384,384)
+    print('Targeted portrait crop and silhouette static regression passed',flush=True)
+
+
 def build_arena_ui(upstream):
     from PIL import Image, ImageOps, ImageDraw
     root=upstream/'bop-ui'; root.mkdir(exist_ok=True)
@@ -5258,8 +5379,10 @@ def build_arena_ui(upstream):
         try:
             refs=bop27_def(folder)
             if not refs or 'sprite' not in refs: raise ValueError('Missing sprite definition')
-            art=bop27_portrait(bop27_path(folder,refs['sprite']).read_bytes())
-            if key in ('sung_jinwoo','oetsu_nimaiya','tenjiro'):art=bop_crossover_portrait(folder,refs,art)
+            if key in BOP_ALIGNED_PORTRAITS:art=bop_aligned_portrait(folder,refs)
+            else:
+                art=bop27_portrait(bop27_path(folder,refs['sprite']).read_bytes())
+                if key=='tenjiro':art=bop_crossover_portrait(folder,refs,art)
             # Keep transparency and full artwork; CSS handles cinematic crops.
             art.thumbnail((512,512),Image.Resampling.LANCZOS)
             art.save(root/(key+'.webp'),'WEBP',quality=87,method=5)
@@ -7415,6 +7538,7 @@ def bop50_selftest():
     bopsaitama_selftest()
     bop_crossover_selftest()
     bop_crossover_trim_selftest()
+    bop_aligned_portrait_selftest()
     assert bopscale_pair('80, -100',.5)=='40, -50'
     assert bopscale_pair('Const(size.xscale)*80,-100',.5) is None
     assert bopscale_pair('0,0',.5)=='0, 0'
