@@ -7653,14 +7653,14 @@ BOP6_MISSING_LOCAL={
 # source. A finite recovery is appended BEFORE native controllers, but only
 # fires after the authored sequence has had ample time to finish.
 BOP6_ROOT_EXITS={
-    'sukuna_shibuya':{398:(24,0),399:(160,50),13000:(720,50),13055:(340,50)},
+    'sukuna_shibuya':{398:(24,0),399:(160,50),13000:(720,50),13055:(340,50),40000:(540,0)},
     'sukuna_heian':{397:(105,398),398:(24,0),399:(160,50),41000:(540,0),40000:(600,0),3910:(240,0)},
     'tanjiro':{1503:(180,0),41501:(240,0)},
     'yoriichi':{1800010:(180,50),15000:(180,0),16000:(180,0)},
     'kratos':{1600:(240,0),20500:(420,20501)},
     'sung_jinwoo':{4100:(170,0),4101:(180,4102),4102:(230,50),7500:(240,0)},
 }
-BOP6_CAPTURE_EXITS={'gojo':{3007:180,3062:150},
+BOP6_CAPTURE_EXITS={'gojo':{3007:360,3062:250},
                     'sung_jinwoo':{4104:185,4103:85},
                     'tanjiro':{41502:80,41503:195,41505:80}}
 # These helper families are referenced by the reviewed root sequences. Their
@@ -7763,6 +7763,26 @@ ctrl = 0
             mark('counterEntry')
         return b
     for p in files:_bop25_modify(p,adjust)
+    # These two source packs contain real mode transitions, but V6 reports
+    # no form routes for them. Use the authored state and prerequisites, not
+    # a synthesized transformation or a write to the fighter's form vars.
+    mode_entries={
+        'gojo':(2800,'Var(50) = 0 && NumHelper(2801) = 0',1000),
+        'tanjiro':(9000,'Var(39) = 0 && Var(11) = 0 && Var(22) = 0 && Var(30) = 0 && NumHelper(761) = 0',1000),
+    }
+    if key in mode_entries:
+        dest,conditions,cost=mode_entries[key]
+        if dest not in defs:raise ValueError(key+': reviewed mode destination absent')
+        insertion=next((p for p in files if any(n==-2 and k=='statedef' for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')))),None)
+        if insertion:
+            def mode(n,k,h,b):
+                if n!=-2 or k!='statedef':return b
+                return b.rstrip()+'\n'+bop6_controller_text(n,'native mode entry','ChangeState',[
+                    ('triggerall','!IsHelper && AILevel > 0 && Alive && RoundState = 2 && Ctrl && MoveType = I && StateType = S'),
+                    ('triggerall',conditions),('triggerall','Power >= '+str(cost)),
+                    ('trigger1','!InGuardDist && P2MoveType != A && P2BodyDist X > 85 && Random < 22'),
+                    ('value',str(dest)),('ctrl','0')])
+            _bop25_modify(insertion,mode);mark('nativeModeEntry')
     return report
 
 def bop6_air_repair(raw,keys):
@@ -7826,6 +7846,18 @@ def bop6_runtime_source(d,files):
         if n is None:return b
         if k=='statedef':
             extra=''
+            # Native charge exits in the old packs generally required the
+            # human command, full power AND proximity, or exact power=3000.
+            # Allow a CPU to exit at full meter, under pressure, or when its
+            # safe charging window expires, through the real exit animation.
+            if n==500 and key!='kratos':
+                extra+=bop6_controller_text(n,'CPU charge release','ChangeState',fields(
+                    ('triggerall','!IsHelper && AILevel > 0 && Alive && RoundState = 2'),
+                    ('trigger1','Time >= 12 && Power >= PowerMax'),
+                    ('trigger2','Time >= 35 && (InGuardDist || P2MoveType = A)'),
+                    ('trigger3','Time >= 300'),
+                    ('value','ifelse(Pos Y < 0,50,501)' if key=='gojo' else '501'),('ctrl','0')))
+                mark('chargeExit')
             if key=='sukuna_shibuya' and n==397:
                 extra+=bop6_controller_text(n,'counter cooldown','MapSet',fields(('triggerall','!IsHelper'),('trigger1','Time = 0'),('map','"bop6_counter_until"'),('value','GameTime + 180'),('ignorehitpause','1')))
             if n in BOP6_ROOT_EXITS.get(key,{}):
@@ -7865,6 +7897,8 @@ def bop6_runtime_source(d,files):
             # Preserve the original trigger event but fire once per state.
             # No persistent freeze at Time=[35,50] or Time>=20.
             b=_bop25_set(b,'persistent','0');b=_bop25_gate(b,'RoundState = 2');mark('pauseLifecycle')
+        if key=='gojo' and n==500 and t=='changeanim' and v in ('500','504'):
+            b=_bop25_gate(b,'Anim != '+v);mark('animationRestart')
         if key=='tanjiro' and n==1503 and t=='changeanim' and v=='1500':
             # Two controllers reset action 1500 on every tick and every
             # tenth tick. Re-enter only if the native action differs.
