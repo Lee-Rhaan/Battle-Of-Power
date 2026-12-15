@@ -62,6 +62,44 @@ class IncrementalBuild(unittest.TestCase):
             self.assertEqual(native.core_member(dict(path='chars/id/a.'+ext,bytes=120)),
                              ext in ('def','act'))
 
+    def test_five_hundred_fighter_catalogue(self):
+        keys=[f'hero{i}' for i in range(500)]
+        with zipfile.ZipFile('roster.zip','w') as z:
+            z.writestr('data/select.def','[Characters]\n'+'\n'.join(keys))
+            for key in keys:
+                root=f'chars/{key}/'
+                z.writestr(root+key+'.def','[Files]\nsprite=a.sff\nanim=run.air\nsound=a.snd')
+                for name in ('a.sff','run.air','a.snd'):
+                    z.writestr(root+name,b'')
+        with zipfile.ZipFile('roster.zip') as z:
+            entries=[dict(path=name,raw=100,bytes=50) for name in z.namelist()]
+            groups,_=native.catalogue(z,entries,[])
+        self.assertEqual([g['id'] for g in groups if g['kind']=='fighter'],keys)
+        self.assertEqual(groups[-5]['animations'],['chars/hero499/run.air'])
+        bypath={e['path']:e for e in entries}
+        bypath['chars/hero499/a.sff'].update(raw=32<<20,rangeBytes=1234,ranges=[{'raw':2<<20}]*16)
+        report=native.mobile_asset_report(groups,bypath,{'hero499':{'bytes':45}})
+        self.assertEqual(report[0]['id'],'hero499')
+        self.assertEqual(report[0]['largestReadBytes'],2<<20)
+        self.assertEqual(report[0]['primaryTransferBytes'],1379)
+
+    def test_bounded_portrait_bundles(self):
+        ui=Path('native/bop-ui')
+        ui.mkdir(parents=True)
+        paths=[]
+        for i in range(12):
+            path=ui/f'{i}.webp'
+            path.write_bytes(bytes([i])*102400)
+            paths.append(str(path))
+        packs=native.portrait_transfers(Path('.'),paths)
+        self.assertEqual(len(packs),3)
+        for pack in packs:
+            blob=Path(pack['path']).read_bytes()
+            self.assertLessEqual(len(blob),512*1024)
+            self.assertEqual(hashlib.sha256(blob).hexdigest(),pack['sha'])
+            for path,offset,size in pack['members']:
+                self.assertEqual(blob[offset:offset+size],Path(path).read_bytes())
+
     def package(self):
         native.previous_zip_entries.cache_clear()
         options = native.zip_options(Path('.'))

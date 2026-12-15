@@ -11,20 +11,25 @@ type bopPage struct {
 	compressed []byte
 	stride     int
 	slot       *list.Element
+	tile       int
 }
 
 type bopPageCache struct {
-	recent  list.List
-	bytes   int
-	limit   int
-	scratch []byte
+	recent              list.List
+	bytes               int
+	limit               int
+	scratch             []byte
+	atlas               *Texture_WebGL2
+	cells               [64]*bopPage
+	cursor              int
+	hits, misses, tiles int
 }
 
 var bopPages = bopPageCache{limit: 64 << 20}
 
 func bopPageSprite(s *Sprite, data []byte, pixels, stride int) bool {
 	// Keep small frames and poorly compressible images on the eager path.
-	if pixels < 128<<10 || pixels > 16<<20 || len(data) == 0 || len(data) > pixels/2 {
+	if pixels < 16<<10 || pixels > 16<<20 || len(data) == 0 || len(data) > pixels/2 {
 		return false
 	}
 	width, height := int32(s.Size[0]), int32(s.Size[1])
@@ -45,9 +50,30 @@ func (c *bopPageCache) resident(t *Texture_WebGL2) []byte {
 		return nil
 	}
 	if p.slot != nil {
+		c.hits++
 		c.recent.MoveToFront(p.slot)
 		return nil
 	}
+	c.misses++
+	pixels := c.decode(t)
+	n := len(pixels)
+	// A shader may sample several sprites in a single draw. Keep the
+	// last three alive even for maximal (16 MiB) records.
+	for c.bytes+n > c.limit && c.recent.Len() > 3 {
+		old := c.recent.Remove(c.recent.Back()).(*Texture_WebGL2)
+		c.bytes -= int(old.width) * int(old.height)
+		glDeleteTexture(old.handle)
+		old.handle, old.page.slot = 0, nil
+	}
+	textureSerialNumber++
+	t.handle, t.serial = glGenTexture(), textureSerialNumber
+	p.slot = c.recent.PushFront(t)
+	c.bytes += n
+	return pixels
+}
+
+func (c *bopPageCache) decode(t *Texture_WebGL2) []byte {
+	p := t.page
 	n := int(t.width) * int(t.height)
 	// glTexImage2D consumes the pixels synchronously. Reuse one buffer
 	// across cache misses instead of allocating a full image on every draw.
@@ -67,19 +93,55 @@ func (c *bopPageCache) resident(t *Texture_WebGL2) []byte {
 		LogMessage("Invalid indexed sprite: %v", err)
 		clear(pixels)
 	}
-	// A shader may sample several sprites in a single draw. Keep the
-	// last three alive even for maximal (16 MiB) records.
-	for c.bytes+n > c.limit && c.recent.Len() > 3 {
-		old := c.recent.Remove(c.recent.Back()).(*Texture_WebGL2)
-		c.bytes -= int(old.width) * int(old.height)
-		glDeleteTexture(old.handle)
-		old.handle, old.page.slot = 0, nil
-	}
-	textureSerialNumber++
-	t.handle, t.serial = glGenTexture(), textureSerialNumber
-	p.slot = c.recent.PushFront(t)
-	c.bytes += n
 	return pixels
+}
+
+// One 4 MiB R8 texture holds 64 indexed frames. A hit needs only a
+// coordinate change. Custom shaders and copies still use full textures.
+func (c *bopPageCache) tile(t *Texture_WebGL2) (*Texture_WebGL2, int32, int32) {
+	if c.atlas == nil {
+		c.atlas = gfx.newTexture(2048, 2048, 8, false).(*Texture_WebGL2)
+		c.atlas.SetData(nil)
+	}
+	p := t.page
+	hit := c.cells[p.tile] == p
+	if !hit {
+		p.tile = c.cursor
+		c.cursor = (c.cursor + 1) % len(c.cells)
+		c.cells[p.tile] = p
+	}
+	x, y := int32(p.tile%8)*256, int32(p.tile/8)*256
+	if !hit {
+		c.tiles++
+		c.atlas.SetSubData(c.decode(t), x, y, t.width, t.height, t.width)
+	} else {
+		c.hits++
+	}
+	return c.atlas, x, y
+}
+
+func bopPageStats() string {
+	return fmt.Sprintf("%d,%d,%d", bopPages.hits, bopPages.misses, bopPages.tiles)
+}
+
+// Drop strong references to previous fighters even on a cancelled match.
+// Reused SFFs retain compressed data and can fault pages back in.
+func bopEndMatch() {
+	c := &bopPages
+	for e := c.recent.Front(); e != nil; e = e.Next() {
+		t := e.Value.(*Texture_WebGL2)
+		glDeleteTexture(t.handle)
+		t.handle, t.page.slot = 0, nil
+	}
+	if c.atlas != nil {
+		glDeleteTexture(c.atlas.handle)
+	}
+	*c = bopPageCache{limit: 64 << 20}
+	bopFastMu.Lock()
+	clear(bopFastMap)
+	bopFastList.Init()
+	bopFastBytes = 0
+	bopFastMu.Unlock()
 }
 
 // Decode PCX scanlines with the native row truncation and padding rules.
