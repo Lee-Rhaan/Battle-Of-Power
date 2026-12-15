@@ -130,7 +130,47 @@ test('large archive reads overlap only during a confirmed battle load',async()=>
  fresh.api.nativePhase(path,true);
  assert.equal((await load(1))[0],1);
  assert.equal((await load(2))[0],2);
+ // A prefetched second read may resolve before the next cache lookup.
+ // Wait for the actual worker queue rather than the foreground read.
+ const deadline=performance.now()+5000;
+ while(fresh.api.diagnostics().counters.decoded<5&&performance.now()<deadline){
+  await new Promise(resolve=>setTimeout(resolve,10));
+ }
+ assert.equal(fresh.api.diagnostics().counters.decoded,5);
+ assert.equal(fresh.api.diagnostics().blocksAhead,2);
  fresh.api.nativePhase(path,false);
+ assert.equal(fresh.api.diagnostics().blocksAhead,0);
  assert.equal(new Set(fresh.requests).size,5);
  assert.equal(fresh.requests.length,5);
+});
+
+test('automatic display settings respect device hints and manual choices',()=>{
+ const budget={deviceMemory:4,hardwareConcurrency:8};
+ const fast={deviceMemory:8,hardwareConcurrency:8};
+ const low=api.displayProfile('auto',budget,1440);
+ assert.equal(low.height,486);
+ assert.equal(low.pacing,'economy');
+ assert.equal(api.displayProfile('auto',{},1280).height,540);
+ assert.equal(api.displayProfile('auto',fast,1440).height,720);
+ assert.equal(api.displayProfile('invalid',fast,720).pacing,'auto');
+ const manual=api.displayProfile('high',budget,720);
+ assert.equal(manual.height,720);
+ assert.equal(manual.pacing,'native');
+});
+
+test('a confirmed fighter prepares only its own program and animation file',async()=>{
+ const script='battle-program',air='animation-definitions';
+ const program={sha:sha(script),bytes:script.length,members:[]};
+ const animation={...entry,path:'chars/a/run.air',sha:sha(air),raw:air.length,bytes:air.length};
+ const index={...manifest,entries:[animation],scriptpacks:{a:program},
+  groups:[{id:'b',kind:'fighter',primary:[]},{id:'a',kind:'fighter',primary:[],animations:[animation.path]}]};
+ const blobs=new Map([[url(script),script],[url(air),air]]);
+ const fresh=await launcher(index,blobs);
+ await fresh.api.selected('/ikemen/chars/a/a.def');
+ const deadline=performance.now()+2000;
+ while(!fresh.disk.has(url(air))&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
+ assert.deepEqual(fresh.requests,[url(script),url(air)]);
+ assert.equal(new TextDecoder().decode(await fresh.api.read(animation,animation.path)),air);
+ assert.equal(fresh.requests.length,2);
+ fresh.api.releaseBattleTransient();
 });

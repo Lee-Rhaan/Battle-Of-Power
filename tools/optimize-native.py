@@ -4,8 +4,8 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "5.0.0"
-GAME_TITLE = "Mobile Performance"
+GAME_VERSION = "6.0.0"
+GAME_TITLE = "Mobile Engine Overhaul"
 
 
 def snd_entries(data):
@@ -222,6 +222,10 @@ def patch_shell(web):
     text=once(text,'const dlProgress = (loaded, total) => {','globalThis.BOPAssets.warmEngine().catch(()=>{});\n        const dlProgress = (loaded, total) => {','parallel engine boot')
     text=once(text,'setStatus("Downloading core data…");','setStatus("Preparing game menu…");','boot text')
     text=text.replace('"Downloading core data… "','"Preparing game menu… "')
+    # Keep both the offscreen render targets and the canvas at the chosen
+    # 16:9 size. Canvas-only scaling leaves the native framebuffer at 720p.
+    text=once(text,'go.argv = ["ikemen"];','''const display = globalThis.BOPAssets.display;
+                go.argv = ["ikemen", "-width", String(display.width), "-height", String(display.height)];''','native render dimensions')
     begin=text.index('let result;');finish=text.index('overlay.classList.add("hidden");',begin)
     if 'WebAssembly.instantiateStreaming(fetch("ikemen.wasm")' not in text[begin:finish]:raise ValueError('Upstream changed: wasm instantiation')
     text=text[:begin]+'const result = await globalThis.BOPAssets.instantiate(go.importObject);\n        '+text[finish:]
@@ -256,6 +260,11 @@ def catalogue(z, entries, stages):
     select=z.read(names['data/select.def']).decode('latin-1')
     if not select.isascii(): raise ValueError('Non-ASCII select.def needs explicit encoding support')
     groups=[]; section=''; seen=set()
+    by_fighter={}
+    for entry in entries:
+        parts=entry['path'].lower().split('/',2)
+        if len(parts)==3 and parts[0]=='chars':
+            by_fighter.setdefault(parts[1],[]).append(entry['path'])
     for line in select.splitlines():
         code=line.split(';',1)[0].strip()
         if code.startswith('['): section=code.lower(); continue
@@ -265,10 +274,9 @@ def catalogue(z, entries, stages):
         ref=ref.removeprefix('chars/')
         key=ref.split('/')[0].lower()
         if key in seen: continue
-        prefix='chars/'+key+'/'
-        paths=[e['path'] for e in entries if e['path'].lower().startswith(prefix)]
+        paths=by_fighter.get(key,[])
         if not paths: continue
-        name=key; primary=[]; expected=ref if '/' in ref else ref+'/'+ref+'.def'
+        name=key; primary=[]; animations=[]; expected=ref if '/' in ref else ref+'/'+ref+'.def'
         d=names.get(('chars/'+expected).lower())
         if d:
             char_section=''
@@ -278,12 +286,14 @@ def catalogue(z, entries, stages):
                 if '=' not in ln:continue
                 field,value=(x.strip() for x in ln.split('=',1));field=field.lower();value=value.strip('"').replace('\\','/')
                 if char_section=='info' and field=='displayname': name=value
-                if char_section=='files' and field in ('sprite','sound') and value:
+                if char_section=='files' and field in ('sprite','sound','anim') and value:
                     import posixpath
                     for candidate in (posixpath.normpath(str(PurePosixPath(d).parent/value)),value):
                         actual=names.get(candidate.casefold())
-                        if actual and actual in paths:primary.append(actual);break
-        groups.append({'id':key,'kind':'fighter','name':name,'paths':paths,'primary':list(dict.fromkeys(primary))});seen.add(key)
+                        if actual and actual in paths:
+                            (animations if field=='anim' else primary).append(actual)
+                            break
+        groups.append({'id':key,'kind':'fighter','name':name,'paths':paths,'primary':list(dict.fromkeys(primary)),'animations':list(dict.fromkeys(animations))});seen.add(key)
     groups.append({'id':'stages','kind':'stage','name':'Stages and music','paths':[e['path'] for e in entries if e['path'].lower().startswith(('stages/','sound/'))]})
     groups.append({'id':'core','kind':'core','name':'Engine support files','paths':[e['path'] for e in entries if not e['path'].lower().startswith(('chars/','stages/','sound/','video/'))]})
     groups.append({'id':'video','kind':'optional','name':'Video resources','paths':[e['path'] for e in entries if e['path'].lower().startswith('video/')]})
@@ -568,6 +578,26 @@ def core_member(entry):
         or path.startswith('chars/') and path.endswith(('.def','.act')))
 
 
+def mobile_asset_report(groups,entries,scripts):
+    rows=[]
+    for group in groups:
+        if group['kind']!='fighter':continue
+        primary=[entries[path] for path in group['primary']]
+        row={'id':group['id'],'scriptBytes':scripts.get(group['id'],{}).get('bytes',0),
+             'animationBytes':sum(entries[path]['bytes'] for path in group.get('animations',[])),
+             'spriteBytes':0,'audioBytes':0,'largestReadBytes':0}
+        for asset in primary:
+            sprite=asset['path'].lower().endswith('.sff')
+            row['spriteBytes' if sprite else 'audioBytes']+=asset.get('rangeBytes',asset['bytes'])
+            read=asset['raw']
+            if sprite and read>16*1024**2 and asset.get('ranges'):
+                read=max(part['raw'] for part in asset['ranges'])
+            row['largestReadBytes']=max(row['largestReadBytes'],read)
+        row['primaryTransferBytes']=sum(row[k] for k in ('scriptBytes','animationBytes','spriteBytes','audioBytes'))
+        rows.append(row)
+    return sorted(rows,key=lambda item:item['primaryTransferBytes'],reverse=True)
+
+
 def package(web):
     ui=Path(__file__).resolve().parents[1]/'_fiiight'/'bop-ui'
     if ui.is_dir(): shutil.copytree(ui,web/'bop-ui',dirs_exist_ok=True)
@@ -657,7 +687,9 @@ def package(web):
         (web/'bop-ability-catalog.json').write_text(json.dumps({'version':GAME_VERSION,'fighters':compact},separators=(',',':')),encoding='utf-8')
     bop42_storage_report(web,manifest)
     (web/'bop-manifest.json').write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
-    (web/'bop-network-report.json').write_text(json.dumps({'release':GAME_VERSION,'ranges':range_report,'fighterBudgets':fighter_budgets},indent=2))
+    mobile=mobile_asset_report(groups,bypath,scriptpacks)
+    print('Largest primary fighter transfers:',json.dumps(mobile[:8]),flush=True)
+    (web/'bop-network-report.json').write_text(json.dumps({'release':GAME_VERSION,'ranges':range_report,'fighterBudgets':fighter_budgets,'mobile':mobile},indent=2))
     patch_shell(web)
     prune_range_cache()
     save_zip_entries(entries)
@@ -670,6 +702,31 @@ VERSION_BOOT_JS = "(()=>{'use strict';\nconst installed=__BOP_BUILD__, scope=new
 VERSION_START_HTML = "<script>(async()=>{const n=document.createElement('div');n.id='bop-version-start';n.style.cssText='position:fixed;z-index:99999;left:50%;top:8px;transform:translateX(-50%);padding:8px 12px;border:1px solid #8c724f;background:#111722;color:#f3d49a;border-radius:8px;font:12px system-ui;text-align:center;max-width:90vw';document.body.append(n);const stop=BOPVersion.subscribe(s=>{n.textContent=s.label+' · '+s.status;});let go=false;try{go=await BOPVersion.start();}catch(e){n.textContent='Version check failed: '+e.message;}if(go){stop();n.remove();const script=document.createElement('script');script.src='main.js';script.onerror=()=>{n.textContent='Game startup failed. Use Repair startup.';document.body.append(n);};document.body.append(script);}else{stop();const a=document.createElement('a');a.href='../recover.html';a.textContent=' · Repair startup';a.style.color='#fff';n.append(a);}})();</script>"
 
 VERSION_RECOVERY_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Battle of Power — Refresh version</title><style>body{background:#111722;color:#fff;font:16px system-ui;max-width:34rem;margin:10vh auto;padding:20px}button,a{font:inherit;color:#111722;background:#f0bc70;padding:12px 18px;border:0;border-radius:8px;display:inline-block;text-decoration:none;margin:4px 0}button:disabled{opacity:.5}p{line-height:1.5}</style></head><body><h1>Refresh Battle of Power</h1><p>Close other game tabs and installed game windows before continuing. This verifies and activates the latest game shell without clearing downloaded fighters or saved statistics.</p><button id="repair">Refresh version &amp; open game</button><p id="status" role="status"></p><a href="native/">Open game without refreshing</a><script>__RECOVERY_BOOT__</script><script>const b=document.getElementById(\'repair\'),s=document.getElementById(\'status\');BOPVersion.subscribe(v=>{s.textContent=v.label+\' · \'+v.status;b.disabled=v.busy;});b.onclick=async()=>{await BOPVersion.refresh();if(BOPVersion.snapshot().status===\'Up to date\'){location.replace(new URL(\'native/\',location.href).href);}};</script></body></html>'
+
+def portrait_transfers(site,files):
+    """Group untouched WebP bytes for installation. Keep original URLs offline."""
+    packs=[]
+    members=[]
+    payload=bytearray()
+    def flush():
+        if not members:return
+        digest=hashlib.sha256(payload).hexdigest()
+        name='native/bop-ui/roster-'+digest+'.bin'
+        (site/name).write_bytes(payload)
+        packs.append(dict(path=name,sha=digest,members=members.copy()))
+        members.clear()
+        payload.clear()
+    for path in sorted(files):
+        if not path.startswith('native/bop-ui/') or not path.endswith('.webp'):continue
+        if PurePosixPath(path).stem in ('home-hero','arena','versus'):continue
+        data=(site/path).read_bytes()
+        if not data or len(data)>512*1024:continue
+        if len(payload)+len(data)>512*1024:flush()
+        members.append([path,len(payload),len(data)])
+        payload.extend(data)
+    flush()
+    return packs
+
 
 def finalize(site):
     native=site/'native'
@@ -705,7 +762,8 @@ def finalize(site):
     page.write_text(html)
     hashes={p:hashlib.sha256((site/p).read_bytes()).hexdigest() for p in files}
     release=meta['id']
-    sw='const RELEASE='+json.dumps(release)+';\nconst BUILD='+json.dumps(meta)+';\nconst FILES='+json.dumps(files)+';\nconst HASHES='+json.dumps(hashes)+';\n'+'''const SCOPE=self.registration.scope;
+    packs=portrait_transfers(site,files)
+    sw='const PORTRAITS='+json.dumps(packs,separators=(',',':'))+';\nconst RELEASE='+json.dumps(release)+';\nconst BUILD='+json.dumps(meta)+';\nconst FILES='+json.dumps(files)+';\nconst HASHES='+json.dumps(hashes)+';\n'+'''const SCOPE=self.registration.scope;
 const PREFIX='bop-shell:'+new URL(SCOPE).pathname+':';
 const CACHE=PREFIX+RELEASE;
 const URLS=new Map(FILES.map(p=>[new URL(p,SCOPE).href,p]));
@@ -715,15 +773,56 @@ async function verifiedShell(path){
  for(let attempt=0;attempt<2;attempt++)try{
    const request=new URL(canonical);request.searchParams.set('bop-release',RELEASE);
    const r=await fetch(request,{cache:'reload'});if(!r.ok)throw Error('Shell HTTP '+r.status+': '+path);
-   const b=await r.clone().arrayBuffer();const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
+   const digest=await shellDigest(await r.clone().arrayBuffer());
    if(digest!==HASHES[path])throw Error('Shell release mismatch: '+path);
    return [canonical.href,r];
  }catch(e){error=e;}throw error;
 }
+async function shellDigest(bytes){
+ const hash=await crypto.subtle.digest('SHA-256',bytes);
+ return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function installFiles(cache,paths){
+ for(let i=0;i<paths.length;i+=4){
+  const batch=await Promise.all(paths.slice(i,i+4).map(verifiedShell));
+  for(const [url,response] of batch)await cache.put(url,response);
+ }
+}
+async function installPortraits(cache,previous,pack){
+ const missing=[];
+ for(const [path] of pack.members){
+  const url=new URL(path,SCOPE).href;
+  const old=previous && await previous.match(url);
+  if(old && await shellDigest(await old.clone().arrayBuffer())===HASHES[path]){
+   await cache.put(url,old);
+  }else missing.push(path);
+ }
+ if(!missing.length)return;
+ // Small roster updates should fetch just the changed portraits.
+ if(missing.length*2<pack.members.length)return installFiles(cache,missing);
+ try{
+  const result=await fetch(new URL(pack.path,SCOPE));
+  if(!result.ok)throw Error('Portrait transfer unavailable');
+  const bytes=await result.arrayBuffer();
+  if(await shellDigest(bytes)!==pack.sha)throw Error('Invalid portrait pack');
+  for(const [path,offset,size] of pack.members){
+   const content=bytes.slice(offset,offset+size);
+   if(await shellDigest(content)!==HASHES[path])throw Error('Invalid portrait index');
+   await cache.put(new URL(path,SCOPE).href,new Response(content,{headers:{'Content-Type':'image/webp'}}));
+  }
+ }catch{
+  await installFiles(cache,missing);
+ }
+}
 self.addEventListener('install',event=>event.waitUntil((async()=>{
- const existed=(await caches.keys()).includes(CACHE),c=await caches.open(CACHE);
- try{for(let i=0;i<FILES.length;i+=4){const batch=await Promise.all(FILES.slice(i,i+4).map(verifiedShell));for(const [u,r] of batch)await c.put(u,r);}}
- catch(e){console.error('BOP shell installation failed:',String(e));if(!existed)await caches.delete(CACHE);throw e;}
+ const keys=await caches.keys(),existed=keys.includes(CACHE);
+ const prior=keys.find(key=>key.startsWith(PREFIX)&&key!==CACHE);
+ const previous=prior?await caches.open(prior):null,c=await caches.open(CACHE);
+ try{
+  const packed=new Set(PORTRAITS.flatMap(pack=>pack.members.map(m=>m[0])));
+  await installFiles(c,FILES.filter(path=>!packed.has(path)));
+  for(const pack of PORTRAITS)await installPortraits(c,previous,pack);
+ }catch(e){console.error('BOP shell installation failed:',String(e));if(!existed)await caches.delete(CACHE);throw e;}
 })()));
 self.addEventListener('message',event=>{const d=event.data,port=event.ports[0];
  if(d?.type==='BOP_BUILD_INFO'){port?.postMessage(BUILD);return;}
@@ -874,7 +973,7 @@ func(r *bopRangeReader)Close()error{if r.f!=nil{e:=r.f.Close();r.f=nil;return e}
 // Use the same verified blocks as menu misses for large battle archives.
 func bopOpenBattle(name string) (io.ReadSeekCloser,error) {
     f,err:=bopOpenRange(name)
-    if r,ok:=f.(*bopRangeReader);ok && r.size<=64*1024*1024 {
+    if r,ok:=f.(*bopRangeReader);ok && r.size<=16*1024*1024 {
         r.Close()
         return OpenFile(name)
     }
@@ -1573,9 +1672,16 @@ def version_update_smoke():
             (native/'bop-assets.js').write_text('window.assetVersion='+json.dumps(tag)+';')
             (native/'bop-worker.js').write_text('// version test fixture')
             (native/'main.js').write_text('window.engineVersion='+json.dumps(tag)+';')
+            ui=native/'bop-ui';ui.mkdir()
+            for i in range(77):
+                (ui/f'card{i}.webp').write_bytes((tag if i==0 else 'same').encode()+bytes([i]))
             finalize(fixture);versions.append(fixture)
         shutil.copytree(versions[0],served)
+        portrait_requests=[]
         class Handler(http.server.SimpleHTTPRequestHandler):
+            def do_GET(self):
+                if '/bop-ui/' in self.path:portrait_requests.append(self.path.split('?')[0])
+                super().do_GET()
             def log_message(self,*args):pass
             def end_headers(self):
                 self.send_header('Cache-Control','no-store');super().end_headers()
@@ -1624,6 +1730,7 @@ def version_update_smoke():
                     raise AssertionError(f'{phase} failed: {snapshot(pg)!r}; browser errors={errors[-12:]!r}; last poll={last!r}')
                 page=new_page();url=f'http://127.0.0.1:{server.server_port}/native/'
                 page.goto(url,wait_until='domcontentloaded');wait_build(page,'A','cold startup')
+                assert len(portrait_requests)==1 and portrait_requests[0].endswith('.bin'),portrait_requests
                 page.evaluate("""async()=>{localStorage.setItem('bop-cup-stats-v28','test-history');const c=await caches.open('battle-of-power-assets-v1:/native/');await c.put('/native/asset-blobs/test.bin',new Response('saved-fighter'));}""")
                 # Another native tab must block activation. Explicitly foreground the
                 # test page before calling refresh so timers are not background-throttled.
@@ -1644,6 +1751,9 @@ def version_update_smoke():
                 assert page.evaluate("localStorage.getItem('bop-cup-stats-v28')")=='test-history'
                 assert page.evaluate("""async()=>{const c=await caches.open('battle-of-power-assets-v1:/native/');return (await c.match('/native/asset-blobs/test.bin')).text();}""")=='saved-fighter'
                 context.set_offline(True);page.reload(wait_until='domcontentloaded');wait_build(page,'B','offline fallback',30)
+                assert page.evaluate("async()=>Array.from(new Uint8Array(await (await fetch('bop-ui/card0.webp')).arrayBuffer()))")==[66,0]
+                assert page.evaluate("async()=>Array.from(new Uint8Array(await (await fetch('bop-ui/card76.webp')).arrayBuffer()))")==[115,97,109,101,76]
+                print('Portrait requests during install and update:',portrait_requests,flush=True)
                 context.close();browser.close()
         finally:server.shutdown();server.server_close()
     print('Verified real browser startup, two-release update, other-tab protection, saved resources and offline fallback')
@@ -2059,12 +2169,108 @@ func bopManageSpriteTexture(t Texture)Texture{
  if v,ok:=t.(*Texture_WebGL2);ok&&v!=nil{runtime.SetFinalizer(v,func(dead *Texture_WebGL2){h:=dead.handle;if h!=0{sys.mainThreadTask<-func(){glDeleteTexture(h)}}})};return t
 }
 '''
+def patch_mobile_engine(src,renderer):
+    shutil.copyfile(Path(__file__).parent/'engine/bop_mobile.go',src/'bop_mobile.go')
+    system=src/'system.go'
+    s=system.read_text()
+    s=once(s,'// Loop through first set of boxes','''// Reuse transformed boxes only where the pair count pays for it.
+        if angle1==0 && angle2==0 && len(clsn1)>=12 && len(clsn2)>=12 && len(clsn2)<=32 {
+            return bopOverlap(clsn1,scl1,pos1,facing1,clsn2,scl2,pos2,facing2)
+        }
+        // Loop through first set of boxes''','multi-box collision path')
+    s=once(s,'func (s *System) runMatch() (reload bool) {','''func (s *System) runMatch() (reload bool) {
+        mode:=bopCupBrowser("displayMode","")
+        pace:=bopPacer{automatic:mode=="auto", half:mode=="economy"}
+        defer func(){
+            bopCupBrowser("displayStats",fmt.Sprintf("%d,%d,%d,%d,%s",pace.total,pace.omitted,bopRenderCulls,pace.missed,bopPageStats()))
+            bopRenderCulls=0
+            bopEndMatch()
+        }()''','match display profile')
+    s=once(s,'                s.renderFrame()','''                if s.middleOfMatch() && s.netConnection==nil && s.rollback.session==nil && s.gameRenderSpeed()==60 && !s.isTakingScreenshot {
+                    s.frameSkip=pace.skip(s.frameSkip)
+                }
+                s.renderFrame()''','adaptive display pacing')
+    system.write_text(s)
+    path=src/'render.go'
+    s=path.read_text()
+    s=once(s,'initRenderSpriteQuad(&rp)','''initRenderSpriteQuad(&rp)
+    if rp.customShader.name=="" && rp.rot.IsZero() && rp.projectionMode==0 &&
+       rp.tile.xflag==0 && rp.tile.yflag==0 && rp.rxadd==0 && rp.xts==rp.xbs &&
+       bopOutside(rp.x,rp.y,rp.xts*float32(rp.size[0]),rp.ys*float32(rp.size[1]),rp.rcy,rp.vs,float32(sys.scrrect[2]),float32(sys.scrrect[3])) {
+        bopRenderCulls++
+        return
+    }''','off-screen sprites')
+    s=once(s,'// Draw all quads in one loop','''// A strip is valid only when every tile shares the transform and shader.
+    if right-left>1 && rp.customShader.name=="" && rp.rot.IsZero() && rp.projectionMode==0 &&
+        topdist==botdist && rp.xts==rp.xbs && x1==x4 && x2==x3 && y1==y2 && y3==y4 {
+        if batch,ok:=gfx.(interface{bopDrawTiles(int32,int32,float32,float32,float32,float32,float32)});ok {
+            gfx.SetUniformMatrix("modelview",modelview[:])
+            batch.bopDrawTiles(left,right,topdist,x1,x2,y1,y3)
+            return
+        }
+    }
+    // Draw all quads in one loop''','batch stage tiles')
+    path.write_text(s)
+    shader=src/'shaders/sprite.frag.glsl'
+    fragment=once(shader.read_text(),'uniform sampler2D tex;\n\tuniform sampler2D pal;',
+                  'uniform sampler2D tex;\n    uniform vec4 bopRegion;\n\tuniform sampler2D pal;','indexed atlas uniform')
+    fragment=once(fragment,'c = COMPAT_TEXTURE(tex, uv);','''#if __VERSION__ < 450
+        if (bopRegion.z > 0.0) {
+            // Integer texels preserve palette indices right to the edges.
+            vec2 xy = clamp(floor(uv * bopRegion.zw), vec2(0.0), bopRegion.zw - 1.0);
+            c = texelFetch(tex, ivec2(bopRegion.xy + xy), 0);
+        } else
+        #endif
+        { c = COMPAT_TEXTURE(tex, uv); }''','indexed atlas sampling')
+    shader.write_text(fragment)
+    renderer=once(renderer,'r.spriteShader.RegisterUniforms("modelview",','r.spriteShader.RegisterUniforms("bopRegion", "modelview",','atlas registration')
+    renderer=once(renderer,'pixels := bopPages.resident(t)','''if name=="tex" && r.spriteShader!=nil && r.program==r.spriteShader.program {
+        if t.page!=nil && t.width<=256 && t.height<=256 {
+            sheet,x,y:=bopPages.tile(t)
+            r.SetUniformF("bopRegion",float32(x),float32(y),float32(t.width),float32(t.height))
+            t=sheet
+        } else {r.SetUniformF("bopRegion",0,0,0,0)}
+    }
+    pixels := bopPages.resident(t)''','indexed atlas binding')
+    renderer=once(renderer,'type Renderer_WebGL2 struct {','''type Renderer_WebGL2 struct {
+    bopMatrices [2][16]float32
+    bopMatrixValid [2]bool
+    bopVertices [32*24]float32
+    bopBytes [32*96]byte''','renderer scratch')
+    renderer=once(renderer,'\t\tglUniformMatrix4fv(loc, value)','''        if r.spriteShader!=nil && r.program==r.spriteShader.program && len(value)==16 && (name=="projection" || name=="modelview") {
+            slot:=0
+            if name=="modelview" {slot=1}
+            m:=[16]float32(value)
+            if r.bopMatrixValid[slot] && r.bopMatrices[slot]==m {return}
+            r.bopMatrices[slot]=m
+            r.bopMatrixValid[slot]=true
+        }
+        glUniformMatrix4fv(loc, value)''','reuse identical sprite matrices')
+    renderer=once(renderer,'// Reset sprite texture cache','r.bopMatrixValid=[2]bool{}\n    // Reset sprite texture cache','reset matrix bindings')
+    return renderer+'''
+func (r *Renderer_WebGL2) bopDrawTiles(left,right int32,step,x1,x2,y1,y2 float32) {
+    for left<right {
+        end:=left+min(int32(32),right-left)
+        vs:=bopTileStrip(r.bopVertices[:0],left,end,step,x1,x2,y1,y2)
+        data:=r.bopBytes[:4*len(vs)]
+        for i,v:=range vs {binary.LittleEndian.PutUint32(data[i*4:],math.Float32bits(v))}
+        glBindBuffer(gl_ARRAY_BUFFER,r.vertexBuffer)
+        glBufferData(gl_ARRAY_BUFFER,data,gl_STATIC_DRAW)
+        glDrawArrays(gl_TRIANGLE_STRIP,0,int32(len(vs)/4))
+        left=end
+    }
+}
+'''
+
+
 def patch_webgl_pages(src,rs):
     shutil.copyfile(Path(__file__).parent/'engine/bop_pages_js.go',src/'bop_pages_js.go')
     (src/'bop_pages_native.go').write_text("""//go:build !js || !wasm
 
 package main
 func bopPageSprite(*Sprite, []byte, int, int) bool { return false }
+func bopPageStats()string{return "0,0,0"}
+func bopEndMatch(){}
 """)
     rs=once(rs,'type Texture_WebGL2 struct {','type Texture_WebGL2 struct {\n    page *bopPage','sprite page')
     rs=once(rs,'t.height != 0 && t.handle != 0','t.height != 0 && (t.handle != 0 || t.page != nil)','unloaded sprite validity')
@@ -2118,7 +2324,7 @@ def patch_v20_graphics(src):
     }
     s.SetPxl(s.RlePcxDecode(px))''','defer compressed PCX frames')
     p.write_text(s);p=src/'bop_textures.go';s=once(p.read_text(),'s.Tex=gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false)','s.Tex=bopManageSpriteTexture(gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false))','shared sprite lifetime');p.write_text(s)
-    renderer=src/'render_webgl2.go';rs=patch_webgl_pages(src,renderer.read_text())
+    renderer=src/'render_webgl2.go';rs=patch_mobile_engine(src,patch_webgl_pages(src,renderer.read_text()))
     ra=rs.index('func (r *Renderer_WebGL2) SetVertexData(');rb=rs.index('func (r *Renderer_WebGL2) SetModelVertexData(',ra)
     frag=once(rs[ra:rb],'data := f32.Bytes(binary.LittleEndian, values...)', '''var scratch [64]byte
     var data []byte
@@ -2158,7 +2364,7 @@ def native_selftest(upstream):
     import tempfile
     with tempfile.TemporaryDirectory(prefix='bop20-go-') as tmp:
         d=Path(tmp);src=upstream/'engine/src'
-        for name in ('bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
+        for name in ('bop_mobile.go','bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
             shutil.copyfile(src/name,d/name)
         shutil.copyfile(src/'bop_pages_js.go',d/'bop_pages.go')
         shutil.copyfile(Path(__file__).parent/'engine/bop_pages_test.go',d/'bop_pages_test.go')
@@ -2190,6 +2396,7 @@ var textureSerialNumber uint64
 var deletes int
 func glGenTexture()uint32{return uint32(textureSerialNumber)}
 func LogMessage(string,...interface{}){}
+func(t *Texture_WebGL2) SetSubData(p []byte,x,y,w,h,stride int32){t.data=append([]byte(nil),p...)}
 func(t *Texture_WebGL2) SetData(p []byte){t.data=append([]byte(nil),p...)}
 type Sprite struct {Size [2]uint16; coldepth byte; Tex Texture; bopTexturePool *int; Offset [2]int16; palette int; Group,Number uint16; rle,palidx int}
 var uploads int
@@ -2211,6 +2418,7 @@ func TestHeader(t *testing.T){var s Sprite;var a,n uint32;var l uint16;u:=binary
  if e:=bopHeaderV1(&s,bytes.NewReader(v),&a,&n,&l);e!=nil||a!=321||n!=123||s.Offset[0]!=-3||s.Group!=5||s.Number!=6||l!=7{t.Fatal("v1 header",e)}
 }
 func TestFast(t *testing.T){
+ before:=uploads
  p:=bytes.Repeat([]byte{0,5,19,255},1024);raw:=compressed(p)
  got,e:=bopDecodeIndexed(raw,len(p));if e!=nil||!bytes.Equal(got,p){t.Fatal("decode",e)}
  bad:=append([]byte(nil),raw...);bad[len(bad)-1]^=1
@@ -2219,9 +2427,9 @@ func TestFast(t *testing.T){
  if _,e=bopDecodeIndexed(raw,len(p)+1);e==nil{t.Fatal("long output accepted")}
  a:=&Sprite{Size:[2]uint16{64,64},coldepth:8,palette:1};b:=&Sprite{Size:a.Size,coldepth:8,palette:2,Offset:[2]int16{9,5}}
  for _,s:=range []*Sprite{a,b}{if e=bopReadIndexed(s,bytes.NewReader(raw),uint32(len(raw)+4));e!=nil{t.Fatal(e)};drain()}
- if uploads!=1||a.Tex!=b.Tex||a.palette==b.palette||b.Offset[0]!=9{t.Fatal("texture reuse/metadata")}
+ if uploads-before!=1||a.Tex!=b.Tex||a.palette==b.palette||b.Offset[0]!=9{t.Fatal("texture reuse/metadata")}
  c:=&Sprite{Size:a.Size,coldepth:8};bopUploadIndexed(c,p);drain();d:=&Sprite{Size:a.Size,coldepth:8};bopUploadIndexed(d,p);drain()
- if uploads!=2||c.Tex!=d.Tex{t.Fatal("legacy texture reuse")}
+ if uploads-before!=2||c.Tex!=d.Tex{t.Fatal("legacy texture reuse")}
  for i:=0;i<2048;i++{k:=bopFastKey{w:1,h:1,sum:sha256.Sum256([]byte{byte(i),byte(i>>8)})};bopFastInsert(k,a.Tex,256*1024)}
  if bopFastList.Len()>bopFastCount||bopFastBytes>bopFastLimit{t.Fatal("cache bounds")}
  if !bytes.Equal(a.Tex.(*Texture_WebGL2).data,p){t.Fatal("eviction invalidated live sprite")}
@@ -3908,7 +4116,7 @@ var bop33KeyCache=map[string]string{}
 func bop33Key(def string) string {
  if k,ok:=bop33KeyCache[def];ok{return k}
  k:=strings.ToLower(strings.TrimSuffix(path.Base(strings.ReplaceAll(def,"\\","/")),".def"))
- if len(bop33KeyCache)<256 {bop33KeyCache[def]=k};return k
+ if len(bop33KeyCache)<2048 {bop33KeyCache[def]=k};return k
 }
 // Persistent, bounded objective selection. Only native non-energy readiness probes
 // nominate objectives; no stats, command predicates or form variables are changed.
@@ -3916,11 +4124,12 @@ func bopBleachTuned(c *Char) bool {
  switch bop30Key(c) {case "aizen","byakuya","ichigo","ikkaku","kenpachi","mayuri","oetsu_nimaiya","renji","shinji","shunsui","tenjiro","toshiro","uryu","yamamoto","yumichika":return true};return false
 }
 func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
- expansion:=bop44Expansion(c)
- bleach:=bopBleachTuned(c)
  if m.state==-999 {c.mapArray["bop33_safe"]=0;if bop33Safe(){c.mapArray["bop33_safe"]=1}}
  if tick%12!=0 && m.state!=-999{return}
- routes:=bop33Routes[bop30Key(c)];if len(routes)==0{return}
+ key:=bop30Key(c)
+ routes:=bop33Routes[key];if len(routes)==0{return}
+ expansion:=bop44Expansion(c)
+ bleach:=bopBleachTuned(c)
  power:=c.getPower();maxPower:=c.powerMax
  for n,r:=range routes {
   el:=int32(c.mapArray[r.eligible]);if el>0 && !m.bop40Eligible[n] {m.bop40Eligible[n]=true;bop29Event("eligibleRoute","",c.teamside+1,n)}
@@ -3928,8 +4137,8 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  }
  // Track actual energy progress, not just elapsed time. A stalled objective must not monopolize combat.
  if m.bop40Goal>0 && power>=m.bop42GoalPower+100 {m.bop42GoalPower=power;m.bop42GoalProgress=tick}
- stallCost:=routes[m.bop40Goal].cost;if bop30Key(c)=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {stallCost=1000}
- stallLimit:=int32(360);if expansion {stallLimit=720};if bop30Key(c)=="ben_ultimate_alien" {stallLimit=240};goalStalled:=m.bop40Goal>0 && tick-m.bop42GoalProgress>stallLimit && power<stallCost
+ stallCost:=routes[m.bop40Goal].cost;if key=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {stallCost=1000}
+ stallLimit:=int32(360);if expansion {stallLimit=720};if key=="ben_ultimate_alien" {stallLimit=240};goalStalled:=m.bop40Goal>0 && tick-m.bop42GoalProgress>stallLimit && power<stallCost
  // Release a goal when entered, interrupted by danger, or its deadline expires.
  if m.bop40Goal>0 && (m.bop31Counts[m.bop40Goal]>0 || tick>=m.bop40Deadline || goalStalled || c.life*5<c.lifeMax || c.mapArray["bop33_safe"]>0) {
   if m.bop31Counts[m.bop40Goal]>0 {bop29Event("objectiveReached","",c.teamside+1,m.bop40Goal)} else {bop29Event("objectiveEnd","",c.teamside+1,m.bop40Goal)};m.bop40Tried[m.bop40Goal]=tick+540;m.bop40Goal=0;m.bop40RestUntil=tick+120
@@ -3946,14 +4155,14 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
    if bleach && r.kind==1 {score+=r.cost/8+100}
    if bleach && r.kind==5 {score-=120}
    score+=bop41Priority(c,m,n,r.kind)
-   if bop30Key(c)=="ben_ultimate_alien" && power>=r.cost {score+=260}
+   if key=="ben_ultimate_alien" && power>=r.cost {score+=260}
    if score>best || (score==best && n<goal) {best=score;goal=n}
   }
   if goal>0 {m.bop40Goal=goal;m.bop42GoalPower=power;m.bop42GoalProgress=tick;m.bop40Deadline=tick+660;if bop41Adapted(c) {m.bop40Deadline=tick+960};if expansion {m.bop40Deadline=tick+1500};bop29Event("objectiveStart","",c.teamside+1,goal)}
  }
  c.mapArray["bop40_goal"]=float32(m.bop40Goal)
  reserve:=m.bop40Goal>0 && c.life*5>=c.lifeMax
- goalCost:=routes[m.bop40Goal].cost;if bop30Key(c)=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {goalCost=1000}
+ goalCost:=routes[m.bop40Goal].cost;if key=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {goalCost=1000}
  save:=reserve && power<goalCost
  c.mapArray["bop33_save"]=0;if reserve {c.mapArray["bop33_save"]=1}
  // Do not lock a Bleach fighter into energy reservation for a funded objective
@@ -3974,7 +4183,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
    if r.kind==3 || r.kind==5 {score-=Min(recent,int32(6))*70}
   }
   if n==m.bop40Goal && !save {score+=550}
-  if bop30Key(c)=="ben_ultimate_alien" && r.kind==1 && r.cost>0 && power>=r.cost && used==0 {score+=120}
+  if key=="ben_ultimate_alien" && r.kind==1 && r.cost>0 && power>=r.cost && used==0 {score+=120}
   if r.kind==2 {score-=75;if save {score+=470};if maxPower>0 && power*4>=maxPower*3 && !save {score-=180}}
   if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=55}
   if tick<m.bop31FollowUntil && (r.kind==1 || r.kind==5) {score+=45}
