@@ -4157,6 +4157,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
    if r.kind==0 {score+=180};if r.kind==5 {score-=90};if power>=r.cost {score+=35}
    if expansion && r.kind==1 {score+=r.cost/12;if power>=r.cost {score+=120}}
    if bleach && r.kind==0 {score+=400}
+   if r.kind==0 && (key=="hit" || key=="jiraiya" || key=="orochimaru" || key=="kabuto") {score+=200}
    if bleach && r.kind==1 {score+=r.cost/8+100}
    if bleach && r.kind==5 {score-=120}
    score+=bop41Priority(c,m,n,r.kind)
@@ -6811,6 +6812,7 @@ def bopbleach_cooldown(key,n,kind,default):
     if key in BOP_CROSSOVER_DAMAGE and kind=='counter':return max(default,260)
     if key in BOP_CROSSOVER_DAMAGE and kind=='special':return max(default,160)
     if key=='hiruzen_edo':return max(default,BOP_HIRUZEN_COOLDOWNS.get(n,default))
+    if key=='android_17' and kind=='special':return max(default,150)
     if key not in BOP_BLEACH_CHARGE:return default
     if key=='byakuya' and n in (800,810,820):return 240
     if key=='shinji' and n in (400,1100):return 210
@@ -8289,6 +8291,8 @@ def bop50_prepare(upstream):
         ben_balance=bopben_balance(d,files,refs) if d.name in BOP_BEN_KEYS else None
         report[d.name]={'scale':scale,'normalization':bop50_normalize(d,files,scale['factor']),'stage':'static-prepared'}
         report[d.name]['geometry']=geometry
+        if d.name in ('gogeta','raikage_ay','orochimaru'):
+            for path in files:_bop25_modify(path,lambda *args,key=d.name:bop_legends_native(key,*args))
         if d.name in BOP_STREET_KEYS:report[d.name]['streetChargeState']=bopstreet_charge(d,files)
         if d.name=='akuma':report[d.name]['arenaVisibility']=bopakuma_visuals(files)
         if ben_balance is not None:report[d.name]['benBalance']=ben_balance
@@ -8329,7 +8333,9 @@ def bop50_prepare(upstream):
 BOP_LEGENDS_FORMS={
     'gogeta':{800:(800,860,2,1),802:(802,861,2,2),804:(804,862,2,3),
               806:(806,863,2,4),810:(810,865,2,6),812:(812,866,2,7),
-              37700:(37700,37750,8,1)},
+              31300:(31300,31360,3,1),31700:(31700,31760,4,1),37700:(37700,37750,8,1)},
+    'android_17':{1600:(1600,1610,50,1)},
+    'hit':{1600:(1600,1601,4,1)},
     'vegito':{800:(800,12860,2,1),803:(803,34860,2,6),12800:(12800,34860,2,6)},
     'kabuto':{550:(552,560,2,1)},'jiraiya':{550:(552,560,2,1)},
     'orochimaru':{550:(552,560,2,1)},
@@ -8338,6 +8344,51 @@ BOP_LEGENDS_FORMS={
 BOP_LEGENDS_CHARGE={k:{500} for k in ('gogeta','vegito','kabuto','jiraiya','orochimaru',
     'rock_lee','raikage_ay','nagato','android_17','hit','edward_elric')}
 BOP_LEGENDS_CHARGE['vegito']={500,12500,34500}
+
+# Only the reviewed scripts below use open intervals for their CPU charge.
+BOP_LEGENDS_BANDS={'jiraiya','orochimaru','kabuto','rock_lee','raikage_ay'}
+BOP_LEGENDS_BEAMS={1400,1500,27300,27500,32000}
+BOP_LEGENDS_SUPPORT={'jiraiya':{3000},'kabuto':{1100,3100},'orochimaru':{3100}}
+BOP_LEGENDS_FINISHERS={'edward_elric':3000,'android_17':3000,'nagato':1500,'raikage_ay':3100}
+
+def bop_legends_native(key,n,k,h,body):
+    if k!='state' or _bop25_field(body,'type').lower()!='changestate':return body
+    value=_bop25_field(body,'value')
+    if key=='gogeta' and n==190 and ''.join(value.lower().split())=='ifelse(random%2,195,191)':
+        # The long intro runs for over 2100 ticks. Both native paths return to idle.
+        return _bop25_set(body,'value','ifelse(AILevel > 0,195,'+value+')')
+    if key=='raikage_ay' and n==-2 and value=='2191':
+        # Keep the native -3 exhaustion exit and manual deactivation.
+        return _bop25_gate(body,'!AILevel || IsHelper || Map(bop33_safe) > 0 || Var(3) <= 50')
+    if key=='orochimaru' and n==-2 and value=='3100':
+        # Fushi Tensei increments 14. The imported CPU gate referenced Kabuto's 13.
+        return re.sub(r'(?i)var\(13\)\s*<\s*1\b','Var(14) < 1',body)
+    return body
+
+def bop_legends_techniques(key,catalog,classify,spawns,definitions):
+    # Conditional release states hide the beam HitDefs from literal-edge discovery.
+    if key=='gogeta':
+        for n in sorted(BOP_LEGENDS_BEAMS):
+            if not {n+1,n+2,n+50}<=definitions or (n+1,n+50) not in spawns:
+                raise ValueError(f'Gogeta beam release missing for {n}')
+            classify(n,'special')
+    for n in sorted(BOP_LEGENDS_SUPPORT.get(key,())):
+        if not catalog[n]['universalEvidence']['literalCost']:
+            raise ValueError(f'{key} support cost missing for {n}')
+        classify(n,'special')
+    finisher=BOP_LEGENDS_FINISHERS.get(key)
+    if finisher is not None:
+        item=catalog[finisher]
+        if not item['universalEvidence']['attack'] or item['costEvidence']<2000:
+            raise ValueError(f'{key} finisher evidence changed')
+        item.update(kind='super',candidate=True)
+    # Basic attacks remain in the native AI. Don't rank them over meter moves.
+    for n in {'hit':(200,300,610),'android_17':(400,)}.get(key,()):
+        catalog[n].update(kind='attack',candidate=False)
+    if key=='android_17':
+        catalog[750]['kind']='special'
+        for group in ((1000,1100,1150,1200),(1800,1801,1802),(1900,1901,1902)):
+            for n in group:catalog[n]['family']=group[0]
 
 def bop_legends_cpu_entry(body):
     # A mention of AILevel is not necessarily a CPU route (e.g. !AILevel).
@@ -8385,6 +8436,7 @@ def bop_legends_hints(key,files,catalog,known):
             t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
             if t in ('changestate','selfstate') and v.isascii() and v.isdecimal():
                 if n in (-1,-2,-3) and bop_legends_cpu_entry(b):entries.add(int(v))
+                if key=='hit' and n==-1 and v=='1600' and bop_legends_progress(b):entries.add(1600)
                 elif n>=0:links.add((n,int(v)))
             if t=='helper':
                 helper=_bop25_field(b,'id')
@@ -8402,6 +8454,8 @@ def bop_legends_hints(key,files,catalog,known):
                                       ('6','numhelper(34860)=1||(var(56)=6)'):34860}
                             helper=restored.get((v,compact),helper)
                         if helper is not None:writes.add((int(var),int(v),helper))
+            if key=='hit' and n==1601 and t=='parentvarset' and _bop25_field(b,'v')=='4' and v=='1':
+                writes.add((4,1,1601))
             if t=='poweradd' and bop_legends_meter_gain(key,n,v):charge.add(n)
     def classify(state,kind):
         if state not in definitions or state not in catalog or state not in entries:
@@ -8411,6 +8465,7 @@ def bop_legends_hints(key,files,catalog,known):
         item=catalog[state]
         item.update(kind=kind,candidate=True,source='profile',reviewedLegendsRoute=True)
         return item
+    bop_legends_techniques(key,catalog,classify,spawns,definitions)
     for state,(activation,helper,var,value) in BOP_LEGENDS_FORMS.get(key,{}).items():
         if (activation,helper) not in spawns or helper not in definitions or (var,value,helper) not in writes or (state!=activation and (state,activation) not in links):
             raise ValueError(f'{key}: reviewed Legends form evidence changed: {state}')
@@ -8429,20 +8484,43 @@ def bop_legends_random_range(value):
     limits=compact[len('random=['):-1].split(',')
     return len(limits)==2 and all(x.isascii() and x.isdecimal() for x in limits)
 
+def bop_legends_progress(body):
+    # Pure Progress has only a command entry. Require its exact resource and
+    # mode gates before letting the normal command parser remove the inputs.
+    gates={''.join(v.lower().split()) for k,v in bop28_triggers(body) if k=='triggerall'}
+    return {'power>=3000','var(4)=0','var(3)=0','statetype!=a','command="holddown"','command="a"'}<=gates
+
+def bop_legends_predicate(key,kind,value):
+    compact=''.join(value.lower().split())
+    if kind=='charge' and key in BOP_LEGENDS_BANDS:
+        # The ranked scan already chooses whether to charge. Make the three
+        # bands contiguous without touching unrelated conditions or ORs.
+        bands={'power<1000&&random=[600,800]':'Power < 1000',
+               'power<2000&&power>1000&&random=[300,500]':'Power >= 1000 && Power < 2000',
+               'power<3000&&power>2000&&random=[100,200]':'Power >= 2000 && Power < 3000'}
+        if compact in bands:return bands[compact]
+    if kind=='form' and key in BOP_LEGENDS_BANDS and compact=='p2bodydistx>=150':
+        return '(P2BodyDist X >= 100 || (P2StateType = L && P2BodyDist X >= 75))'
+    if key=='android_17' and kind=='charge' and compact=='p2bodydistx>200||enemy,statetype=l':
+        return '(P2BodyDist X > 120 || enemy, StateType = L)'
+    return '1' if bop_legends_random_range(value) else value
+
 def bop_legends_clone(key,kind,num,body,item):
-    if not item.get('reviewedLegendsRoute') or kind not in ('form','charge'):return None
+    if not item.get('reviewedLegendsRoute'):return None
+    if key=='hit' and num==1600 and kind=='form':
+        if not bop_legends_progress(body):return None
+        return bop28_clone(key,kind,num,body,manual=True,universal=True)
     if not bop_legends_cpu_entry(body):return None
-    # Transform only the parsed, standalone random range predicate. Preserve
-    # line boundaries, native prerequisites and all other controller fields.
     lines=[]
     for line in bop41_strip_rng(body).splitlines(keepends=True):
         content=line.split(';',1)[0]
         field,sep,value=content.partition('=')
         name=field.strip().casefold()
-        if sep and (name=='triggerall' or (name.startswith('trigger') and name[7:].isdecimal())) and bop_legends_random_range(value):
-            lines.append(field+'= 1\n')
-        else:lines.append(line)
-    return bop28_clone(key,kind,num,''.join(lines),manual=False,audited=False,universal=True)
+        if sep and (name=='triggerall' or (name.startswith('trigger') and name[7:].isdecimal())):
+            updated=bop_legends_predicate(key,kind,value)
+            if updated!=value:line=field+'= '+updated+'\n'
+        lines.append(line)
+    return bop28_clone(key,kind,num,''.join(lines),universal=True)
 
 def bop_legends_selftest():
     item={'reviewedLegendsRoute':True}
@@ -8458,7 +8536,7 @@ def bop_legends_selftest():
     assert not bop_legends_random_range('Random = [0,50] && Var(2) = 1')
     assert bop_legends_meter_gain('android_17',500,'6+(Cond(Time > 280,9,0))')
     assert not bop_legends_meter_gain('android_17',500,'-6')
-    assert len(BOP_LEGENDS_CHARGE)==11 and sum(map(len,BOP_LEGENDS_FORMS.values()))==15
+    assert len(BOP_LEGENDS_CHARGE)==11 and sum(map(len,BOP_LEGENDS_FORMS.values()))==19
     print('Legends native route static regression passed',flush=True)
 
 
@@ -8551,6 +8629,17 @@ def bop50_clone(key,kind,num,body,item):
     return bop28_clone(key,kind,num,body,manual,strict_manual=False,audited=False,universal=bool(ev.get('attack') or ev.get('positiveMeter') or item.get('universalForm')))
 
 
+def bop_legends_certify(key,profile,report):
+    required={'charge':BOP_LEGENDS_CHARGE[key],
+              'form':set(BOP_LEGENDS_FORMS.get(key,{})),
+              'special':BOP_LEGENDS_BEAMS if key=='gogeta' else BOP_LEGENDS_SUPPORT.get(key,set())}
+    if key in BOP_LEGENDS_FINISHERS:required['super']={BOP_LEGENDS_FINISHERS[key]}
+    for kind,states in required.items():
+        missing=states-set(profile.get(kind,[]))
+        if missing:raise ValueError(f'{key}: reviewed Legends {kind} routes missing {sorted(missing)}')
+    report['reviewedLegendsCharge']=sorted(required['charge'])
+    report['reviewedLegendsForms']=sorted(required['form'])
+
 def bop50_certify(upstream,profiles,report):
     for k,r in report.items():
         p=profiles.get(k,{})
@@ -8563,12 +8652,7 @@ def bop50_certify(upstream,profiles,report):
             if not expected.issubset(p.get('charge',[])):raise ValueError(k+': required charge routes missing')
             if k in BOP61_FORMS and BOP61_FORMS[k][0] not in p.get('form',[]):
                 raise ValueError(k+': required mode route missing')
-        if k in BOP_LEGENDS_CHARGE:
-            missing_charge=BOP_LEGENDS_CHARGE[k]-set(p.get('charge',[]))
-            missing_form=set(BOP_LEGENDS_FORMS.get(k,{}))-set(p.get('form',[]))
-            if missing_charge or missing_form:raise ValueError(f'{k}: reviewed Legends routes missing charge={sorted(missing_charge)} form={sorted(missing_form)}')
-            r['reviewedLegendsCharge']=sorted(BOP_LEGENDS_CHARGE[k])
-            r['reviewedLegendsForms']=sorted(BOP_LEGENDS_FORMS.get(k,{}))
+        if k in BOP_LEGENDS_CHARGE:bop_legends_certify(k,p,r)
         if k in BOP_STREET_KEYS:
             if BOP_STREET_CHARGE not in p.get('charge',[]):raise ValueError(k+': BOP charge route did not compile')
             attacks={a['state'] for a in p['catalog'] if a.get('universalEvidence',{}).get('attack')}
@@ -8670,7 +8754,13 @@ def bop50_go(source,profiles,form=False):
         for key in keys:
             if key in BOP_BEN_KEYS:continue
             p=profiles[key];forms=[(a['state'],a.get('universalForm')) for a in p.get('catalog',[]) if a['state'] in p.get('form',[]) and a.get('universalForm')]
-            if key in BOP_BLEACH_FORMS:
+            overlays=[]
+            if key=='gogeta':
+                # Temporary modes overlay the persistent transformation. Report
+                # the active overlay first and return to the base on expiration.
+                overlays=[(n,v) for n,v in forms if v[0]!=2]
+                forms=[(n,v) for n,v in forms if v[0]==2]
+            if key in BOP_BLEACH_FORMS or key=='vegito':
                 # Multiple native entry routes can reach the same persistent form; use a canonical state for tracking.
                 unique={}
                 for n,v in sorted(forms):unique.setdefault(tuple(v),n)
@@ -8679,6 +8769,9 @@ def bop50_go(source,profiles,form=False):
             # Only unambiguous single-variable forms; never write the pack's variables.
             if forms and len(set(pairs))==len(pairs) and len({v[0] for v in pairs})==1:
                 branches.append(' case '+json.dumps(key)+':\n  switch c.varGet('+str(pairs[0][0])+').ToI() {'+''.join('case '+str(v[1])+':f='+str(n)+';' for n,v in forms)+'}\n')
+                if overlays:
+                    checks=''.join(f'case c.varGet({var}).ToI()=={value}: f={n};' for n,(var,value) in overlays)
+                    branches[-1]+='  switch {'+checks+'}\n'
         if branches:source=once(source,' default:return\n }\n if f!=m.bop41Form',''.join(branches)+' default:return\n }\n if f!=m.bop41Form','Universal form tracking')
     return bopben_track_go(source,profiles) if form else source
 
