@@ -15,6 +15,75 @@ class CombatTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.script = self.root / "moves.cns"
 
+    def test_legends_charge_covers_bar_boundaries(self):
+        body = ('type = ChangeState\nvalue = 500\ntriggerall = RoundState = 2 && AILevel > 0\n'
+                'triggerall = Power < 3000\ntriggerall = Ctrl\ntriggerall = P2BodyDist X >= 100\n'
+                'trigger1 = power < 1000 && Random = [600,800]\n'
+                'trigger2 = power < 2000 && power > 1000 && Random = [300,500]\n'
+                'trigger3 = power < 3000 && power > 2000 && Random = [100,200]\n')
+        for key in bop['BOP_LEGENDS_BANDS']:
+            clone = bop['bop_legends_clone'](key,'charge',500,body,{'reviewedLegendsRoute':True})
+            self.assertIn('Power >= 1000 && Power < 2000',clone)
+            self.assertIn('Power >= 2000 && Power < 3000',clone)
+            self.assertIn('!InGuardDist',clone)
+            self.assertIn('P2MoveType != A',clone)
+            self.assertNotIn('Random = [',clone)
+        for gate in ('Random = [0,50] || Var(1)', 'Power > 1000 && Random = [300,500]'):
+            self.assertEqual(bop['bop_legends_predicate']('jiraiya','charge',gate),gate)
+
+    def test_legends_progress_preserves_mode_and_meter_gates(self):
+        body = ('type = ChangeState\nvalue = 1600\ntriggerall = power >= 3000\n'
+                'triggerall = var(4) = 0\ntriggerall = var(3) = 0\ntriggerall = statetype != A\n'
+                'triggerall = command = "holddown"\ntriggerall = command = "a"\ntrigger1 = ctrl\n')
+        def clone(source):
+            return bop['bop_legends_clone']('hit','form',1600,source,{'reviewedLegendsRoute':True})
+        result = clone(body)
+        self.assertNotIn('command',result)
+        for gate in ('power >= 3000','var(4) = 0','var(3) = 0','statetype != A'):
+            self.assertIn(gate,result)
+            self.assertIsNone(clone(body.replace(gate,'1')))
+        self.assertIsNone(clone(body.replace('command = "a"','command = "debug"')))
+        self.assertIn('AILevel > 0',result)
+
+    def test_legends_native_changes_are_scoped(self):
+        adjust = bop['bop_legends_native']
+        intro = 'type = ChangeState\nvalue = ifelse(random%2,195,191)\n'
+        self.assertIn('ifelse(AILevel > 0,195,ifelse(random%2,195,191))',adjust('gogeta',190,'state','',intro))
+        heal = 'type = ChangeState\ntriggerall = var(13) < 1\nvalue = 3100\n'
+        self.assertIn('Var(14) < 1',adjust('orochimaru',-2,'state','',heal))
+        self.assertEqual(heal,adjust('kabuto',-2,'state','',heal))
+        exit_mode = 'type = ChangeState\nvalue = 2191\ntrigger1 = Random = [0,10]\n'
+        self.assertIn('Var(3) <= 50',adjust('raikage_ay',-2,'state','',exit_mode))
+        for state in (-1,-3):
+            self.assertEqual(exit_mode,adjust('raikage_ay',state,'state','',exit_mode))
+
+    def test_legends_persistent_form_tracking(self):
+        profiles = {}
+        for key in ('vegito','gogeta','hit','android_17'):
+            forms = bop['BOP_LEGENDS_FORMS'][key]
+            catalog = [{'state':n,'universalForm':data[2:]} for n,data in forms.items()]
+            profiles[key] = dict(universal=True,form=list(forms),catalog=catalog)
+        source = bop['bop50_go'](bop['BOP41_GO'],profiles,form=True)
+        self.assertIn('case 6:f=803;',source)
+        self.assertNotIn('case 6:f=12800;',source)
+        self.assertIn('case 7:f=812;',source)
+        self.assertIn('case c.varGet(8).ToI()==1: f=37700;',source)
+        for var in (4,50):
+            self.assertIn(f'switch c.varGet({var}).ToI() {{case 1:f=1600;',source)
+
+    def test_legends_certification_rejects_missing_techniques(self):
+        certify = bop['bop_legends_certify']
+        for key in bop['BOP_LEGENDS_CHARGE']:
+            profile = dict(charge=bop['BOP_LEGENDS_CHARGE'][key],form=bop['BOP_LEGENDS_FORMS'].get(key,{}),
+                           special=bop['BOP_LEGENDS_SUPPORT'].get(key,()),super=[3000,3100,1500])
+            if key=='gogeta':
+                profile['special']=[1400,1500,27300,27500,32000]
+            certify(key,profile,{})
+            for kind in ('charge','form','special'):
+                if profile[kind]:
+                    with self.assertRaisesRegex(ValueError,kind):
+                        certify(key,{**profile,kind:[]},{})
+
     def test_crossover_damage_and_recovery(self):
         def tune(key,body):
             return bop['bop_crossover_controller'](key,1000,'state','',body,{})
