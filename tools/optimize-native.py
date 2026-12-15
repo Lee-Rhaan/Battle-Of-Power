@@ -4,8 +4,8 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "4.2.3"
-GAME_TITLE = "Arena Mastery — Navigation Stability"
+GAME_VERSION = "5.0.0"
+GAME_TITLE = "Mobile Performance"
 
 
 def snd_entries(data):
@@ -151,8 +151,7 @@ def patch_shell(web):
     # Bound only immutable large character buffers; never discard open or modified nodes.
     text=once(text,'const fds = new Map();','''const fds = new Map();
         const bopIdle = new Map();
-        const bopDeviceMemory = Number(globalThis.navigator?.deviceMemory);
-        const bopBudget = (bopDeviceMemory > 0 && bopDeviceMemory <= 4 ? 96 : 160) * 1024 * 1024;
+        const bopBudget = () => globalThis.BOPAssets.bufferBudget();
         let bopTimer;
         function bopRemember(node, backing, path) {
                 if (!backing.asset || backing.size < 256 * 1024 ||
@@ -166,7 +165,7 @@ def patch_shell(web):
                 delete node.bopBacking;
                 bopIdle.delete(node);
         }
-        function bopTrim(budget = bopBudget) {
+        function bopTrim(budget = bopBudget()) {
                 const opened = new Set(Array.from(fds.values(), f => f.node));
                 let bytes = 0, released = 0;
                 for (const node of bopIdle.keys()) bytes += node.buf?.byteLength || 0;
@@ -189,10 +188,10 @@ def patch_shell(web):
                 bopTimer = setTimeout(() => bopTrim(), 8000);
         }
         globalThis.__bopTrimVfs = bopTrim;
-        globalThis.__bopVfsStats = () => ({bytes:[...bopIdle.keys()].reduce((n,x)=>n+(x.buf?.byteLength||0),0),budget:bopBudget,files:bopIdle.size});''','idle buffer manager')
+        globalThis.__bopVfsStats = () => ({bytes:[...bopIdle.keys()].reduce((n,x)=>n+(x.buf?.byteLength||0),0),budget:bopBudget(),files:bopIdle.size});''','idle buffer manager')
     text=once(text,'node.buf = data;\n                                node.size = data.length;', 'node.buf = data;\n                                node.size = data.length;\n                                bopRemember(node, l, path);','remember backing')
     text=once(text,'const fd = nextFd++;\n                                fds.set(fd, {\n                                        node,','if (accmode !== constants.O_RDONLY || (flags & constants.O_TRUNC)) bopForget(node);\n                                else if (bopIdle.has(node)) bopIdle.set(node, Date.now());\n                                const fd = nextFd++;\n                                fds.set(fd, {\n                                        node,','open tracking')
-    text=once(text,'if (!fds.delete(fd) && fd > 2) throw errnoError("EBADF", "fd " + fd);','const closed = fds.get(fd);\n                        if (!fds.delete(fd) && fd > 2) throw errnoError("EBADF", "fd " + fd);\n                        if (closed && bopIdle.has(closed.node)) { bopIdle.set(closed.node, Date.now()); bopSchedule(); }','close tracking')
+    text=once(text,'if (!fds.delete(fd) && fd > 2) throw errnoError("EBADF", "fd " + fd);','const closed = fds.get(fd);\n                        if (!fds.delete(fd) && fd > 2) throw errnoError("EBADF", "fd " + fd);\n                        if (closed && bopIdle.has(closed.node)) { bopIdle.set(closed.node, Date.now()); bopTrim(); bopSchedule(); }','close tracking')
     text=once(text,'function truncateNode(node, length) {','function truncateNode(node, length) {\n                bopForget(node);','truncate tracking')
     text=text.replace('else if (node.lazy && lows.some((p) => (rel + name).toLowerCase().startsWith(p))) {',
         'else if (node.lazy && lows.some((p) => (rel + name).toLowerCase().startsWith(p)) && !/^data\\/(mugen1|mugen|ikemen2|ikemen3)\\//i.test(rel + name) && (node.lazy.compSize <= 1024 * 1024 || /^data\\/ikemen1\\/system\\.sff$/i.test(rel + name))) {')
@@ -210,7 +209,7 @@ def patch_shell(web):
         };
         globalThis.mountZipIndex = mountZipIndex;''','selected asset hydration')
     # Extend the existing reclaimable-buffer bookkeeping to stages as well.
-    text=text.replace('/^\\/ikemen\\/chars\\/.*\\.(sff|snd)$/i', '/^\\/ikemen\\/(chars|stages)\\/.*(?:\\.(sff|snd)|\\.bopblock\\/[0-9]{6})$/i')
+    text=text.replace('/^\\/ikemen\\/chars\\/.*\\.(sff|snd)$/i', '/^\\/ikemen\\/(chars|stages)\\/.*(?:\\.(sff|snd|bopmenu)|\\.bopblock\\/[0-9]{6})$/i')
     fs.write_text(text)
     main=web/'main.js'; text=main.read_text()
     text=once(text,'mountZipIndex("content.zip", "/ikemen", { onProgress: dlProgress })','globalThis.mountBopAssets("/ikemen")','boot loader')
@@ -561,6 +560,14 @@ def package_entry(z, source, e, blobs):
     return entry, []
 
 
+def core_member(entry):
+    # Roster enumeration opens every definition. Including these tiny files
+    # in the menu avoids pulling one combat program per unselected fighter.
+    path=entry['path'].lower()
+    return 0<entry['bytes']<=65536 and (path.startswith(('data/','font/','external/'))
+        or path.startswith('chars/') and path.endswith(('.def','.act')))
+
+
 def package(web):
     ui=Path(__file__).resolve().parents[1]/'_fiiight'/'bop-ui'
     if ui.is_dir(): shutil.copytree(ui,web/'bop-ui',dirs_exist_ok=True)
@@ -613,7 +620,7 @@ def package(web):
         fighter_budgets.append({'id':group['id'],'installedBytes':total,'primaryBytes':primary,'limitMiB':limit,'overTarget':total>20*1024**2})
         if total>20*1024**2:print(f"Download budget warning: {group['id']} {total/1048576:.1f} MiB (target <=20 MiB)")
     # Bundle many small core assets in a single hashed transfer, leaving individual blobs as a safe fallback.
-    small=[e for e in entries if e['path'].lower().startswith(('data/','font/','external/')) and 0<e['bytes']<=65536]
+    small=[e for e in entries if core_member(e)]
     pack=bytearray(); packed=[]; packed_hashes=set()
     for e in sorted(small,key=lambda e:e['sha']):
         if e['sha'] in packed_hashes:continue
@@ -622,13 +629,13 @@ def package(web):
     corepack=None
     if pack and len(pack)<=8*1024**2:
         sha=hashlib.sha256(pack).hexdigest();(blobs/(sha+'.bin')).write_bytes(pack);corepack={'sha':sha,'bytes':len(pack),'members':packed}
-    # One small bundle per fighter: scripts, command files, AIR, DEF and palettes.
+    # Keep combat programs separate from menu metadata and animation reads.
     # No SFF, SND or video data. Existing individual blobs remain the recovery path.
     scriptpacks={}
     bypath={e['path']:e for e in entries}
     for group in groups:
         if group['kind']!='fighter':continue
-        batch=[bypath[path] for path in group['paths'] if PurePosixPath(path).suffix.lower() in ('.def','.air','.cmd','.cns','.st','.zss','.act','.txt','.ini') and 0<bypath[path]['bytes']<=512*1024]
+        batch=[bypath[path] for path in group['paths'] if PurePosixPath(path).suffix.lower() in ('.cmd','.cns','.st','.zss','.txt','.ini') and 0<bypath[path]['bytes']<=512*1024]
         payload=bytearray(); members=[]; hashes=set()
         for e in sorted(batch,key=lambda e:e['sha']):
             if e['sha'] in hashes:continue
@@ -753,7 +760,7 @@ import subprocess, concurrent.futures, os, math, zlib
 def menu_pack(data):
     """Exact sparse byte ranges for SFF preload. Missing bytes fall back to the original archive."""
     if data[:12]!=b'ElecbyteSpr\0' or len(data)<64: raise ValueError('SFF signature')
-    spans=[]; sprites=[]
+    spans=[]; sprites=[]; palette_ends=[]
     def add(a,b):
         if not 0<=a<=b<=len(data): raise ValueError(f'SFF range {a}:{b}')
         if a<b: spans.append((a,b))
@@ -768,8 +775,14 @@ def menu_pack(data):
             end=nxt if nxt else len(data)
             if end<offset+32 or end>len(data):raise ValueError('SFF chain')
             add(offset,min(offset+33,end))
-            # Preserve palettes exactly, including unusual shared-palette references.
-            if end>=768:add(max(0,end-769),end)
+            # Mirror preloadSff's paletteLocation for each possible portrait.
+            # Shared palettes inherit the last private one, except 0,0 resets
+            # to the initial palette. A miss still uses the sparse reader.
+            if i==0 or (g,n)==(0,0):
+                palette_end=palette_ends[0] if i else end
+            elif data[offset+18]==0:
+                palette_end=end
+            palette_ends.append(palette_end)
             sprites.append((g,n,link,offset+32,end,size))
             if i+1<count and not nxt:raise ValueError('early end')
             offset=nxt
@@ -797,6 +810,8 @@ def menu_pack(data):
     for i in wanted:
         _,_,_,a,b,size=sprites[i]
         if size:add(a,b)
+        if version==1 and palette_ends[i]>=768:
+            add(palette_ends[i]-768,palette_ends[i])
     merged=[]
     for a,b in sorted(spans):
         if merged and a<=merged[-1][1]:merged[-1]=(merged[-1][0],max(b,merged[-1][1]))
@@ -854,6 +869,17 @@ func (r *bopRangeReader) Read(p []byte)(int,error){
     if len(p)>0{return n,io.EOF};return n,nil
 }
 func(r *bopRangeReader)Close()error{if r.f!=nil{e:=r.f.Close();r.f=nil;return e};return nil}
+
+// Whole-file hydration allocates a contiguous JS buffer for each fighter.
+// Use the same verified blocks as menu misses for large battle archives.
+func bopOpenBattle(name string) (io.ReadSeekCloser,error) {
+    f,err:=bopOpenRange(name)
+    if r,ok:=f.(*bopRangeReader);ok && r.size<=64*1024*1024 {
+        r.Close()
+        return OpenFile(name)
+    }
+    return f,err
+}
 
 func bopOpenMenu(name string) (io.ReadSeekCloser, error) {
     if !strings.HasSuffix(strings.ToLower(name), ".sff") { return OpenFile(name) }
@@ -1190,7 +1216,7 @@ def patch_engine(upstream):
     # Full SFF only: sparse menu readers retain their exact fallback behavior.
     s=image.read_text(); start=s.index('func loadSff(');end=s.index('func preloadSff(',start)
     part=s[start:end]
-    part=once(part,'f, err := OpenFile(filename)','rawFile, err := OpenFile(filename)','full SFF reader')
+    part=once(part,'f, err := OpenFile(filename)','rawFile, err := bopOpenBattle(filename)','full SFF reader')
     part=once(part,'defer func() {\n\t\tchk(f.Close())','f := bopBuffer(rawFile)\n\tbopNativePhase(filename, true)\n\tdefer bopNativePhase(filename, false)\n\tdefer func() {\n\t\tchk(f.Close())','buffered SFF lifecycle')
     image.write_text(s[:start]+part+s[end:]);(src/'bop_buffer.go').write_text(GO_BUFFER)
     # Native Go Vorbis decoder, not browser-specific WebAudio codec support.
@@ -1393,7 +1419,7 @@ def optimize_sprites(upstream, preoptimized):
             return dict(preoptimized[p], file=name, preoptimized=True)
         original = p.read_bytes()
         working=original;trim={}
-        if p.parent.name in ('sukuna_shibuya','gojo','tanjiro'):
+        if p.parent.name in BOP_CROSSOVER_DAMAGE:
             working,trim=bopbuild_cached('transparent-trim',original,lambda:bop_crossover_trim(original))
         converted, result = bopbuild_sprite(working)
         if trim:result['transparentTrim']=trim
@@ -1994,10 +2020,13 @@ func bopFastInsert(k bopFastKey,t Texture,n int){
 var bopInflaters sync.Pool
 func bopDecodeIndexed(data []byte,n int)([]byte,error){
  if n<=0||n>16*1024*1024||len(data)<6{return nil,fmt.Errorf("invalid indexed sprite")}
+ return bopInflateInto(data,make([]byte,n))
+}
+func bopInflateInto(data,p []byte)([]byte,error){
  var z io.ReadCloser;var err error
  if old:=bopInflaters.Get();old!=nil{z=old.(io.ReadCloser);err=z.(zlib.Resetter).Reset(bytes.NewReader(data),nil)}else{z,err=zlib.NewReader(bytes.NewReader(data))};if err!=nil{return nil,err}
  defer func(){z.Close();bopInflaters.Put(z)}()
- p:=make([]byte,n);if _,err=io.ReadFull(z,p);err!=nil{return nil,err};var tail [1]byte
+ if _,err=io.ReadFull(z,p);err!=nil{return nil,err};var tail [1]byte
  if m,e:=z.Read(tail[:]);m!=0||e!=io.EOF{return nil,fmt.Errorf("invalid indexed sprite length/checksum")};return p,nil
 }
 // Existing PCX/RLE and nonconverted PNG data still follow native decoding.
@@ -2012,7 +2041,9 @@ func bopReadIndexed(s *Sprite,f io.Reader,datasize uint32)error{
  if datasize<10||datasize>32*1024*1024||s.coldepth!=8{return fmt.Errorf("invalid indexed record")}
  raw:=make([]byte,int(datasize)-4);if _,err:=io.ReadFull(f,raw);err!=nil{return err}
  n:=int(s.Size[0])*int(s.Size[1]);if n<=0||n>16*1024*1024{return fmt.Errorf("invalid indexed dimensions")}
- k:=bopFastKey{s.Size[0],s.Size[1],sha256.Sum256(raw),true};s.bopTexturePool=nil
+ s.bopTexturePool=nil
+ if bopPageSprite(s,raw,n,0){return nil}
+ k:=bopFastKey{s.Size[0],s.Size[1],sha256.Sum256(raw),true}
  if t:=bopFastFind(k);t!=nil{sys.mainThreadTask<-func(){s.Tex=t};return nil}
  px,err:=bopDecodeIndexed(raw,n);if err!=nil{return err}
  sys.mainThreadTask<-func(){if t:=bopFastFind(k);t!=nil{s.Tex=t;return};t:=bopManageSpriteTexture(gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false));t.SetData(px);s.Tex=t;bopFastInsert(k,t,n)};return nil
@@ -2028,6 +2059,35 @@ func bopManageSpriteTexture(t Texture)Texture{
  if v,ok:=t.(*Texture_WebGL2);ok&&v!=nil{runtime.SetFinalizer(v,func(dead *Texture_WebGL2){h:=dead.handle;if h!=0{sys.mainThreadTask<-func(){glDeleteTexture(h)}}})};return t
 }
 '''
+def patch_webgl_pages(src,rs):
+    shutil.copyfile(Path(__file__).parent/'engine/bop_pages_js.go',src/'bop_pages_js.go')
+    (src/'bop_pages_native.go').write_text("""//go:build !js || !wasm
+
+package main
+func bopPageSprite(*Sprite, []byte, int, int) bool { return false }
+""")
+    rs=once(rs,'type Texture_WebGL2 struct {','type Texture_WebGL2 struct {\n    page *bopPage','sprite page')
+    rs=once(rs,'t.height != 0 && t.handle != 0','t.height != 0 && (t.handle != 0 || t.page != nil)','unloaded sprite validity')
+    # Share the exact texture format and filtering code with the normal uploader.
+    a=rs.index('func (t *Texture_WebGL2) SetData(data []byte) {')
+    b=rs.index('var interp int32',a)
+    c=rs.index('r := gfx.(*Renderer_WebGL2)',b)
+    d=rs.index('glPixelStorei(gl_UNPACK_ALIGNMENT',c)
+    rs=rs[:b]+rs[c:d]+"""t.bopWriteBound(data)
+}
+
+func (t *Texture_WebGL2) bopWriteBound(data []byte) {
+    """+rs[b:c]+rs[d:]
+    rs=once(rs,'srcGL := (*src).(*Texture_WebGL2)','srcGL := (*src).(*Texture_WebGL2)\n    if px:=bopPages.resident(srcGL);px!=nil { srcGL.SetData(px) }','page copy source')
+    a=rs.index('func (r *Renderer_WebGL2) SetTextureSub(')
+    b=rs.index('func (r *Renderer_WebGL2) SetTexture(',a)
+    body=once(rs[a:b],'t := tex.(*Texture_WebGL2)','t := tex.(*Texture_WebGL2)\n    pixels := bopPages.resident(t)','page binding')
+    bind='glBindTexture(gl_TEXTURE_2D, t.handle)'
+    if body.count(bind)!=2:raise ValueError('WebGL texture binding sites changed')
+    body=body.replace(bind,bind+'\n    if pixels!=nil { t.bopWriteBound(pixels) }')
+    return rs[:a]+body+rs[b:]
+
+
 def patch_v20_graphics(src):
     p=src/'image.go';s=p.read_text();a=s.index('func (s *Sprite) readV2(');b=s.index('func (s *Sprite) CachePalTex(',a)
     part=once(s[a:b],'case 10:','''case 20:
@@ -2051,8 +2111,14 @@ def patch_v20_graphics(src):
     return bopHeaderV2(s,r,ofs,size,lofs,tofs,link)
 }
 '''+s[b:]
+    s=once(s,'s.SetPxl(s.RlePcxDecode(px))','''if s.rle >= int(s.Size[0]) && s.rle > 0 && bopPageSprite(s,px,int(s.Size[0])*int(s.Size[1]),s.rle) {
+        s.rle=0
+        s.bopTexturePool=nil
+        return nil
+    }
+    s.SetPxl(s.RlePcxDecode(px))''','defer compressed PCX frames')
     p.write_text(s);p=src/'bop_textures.go';s=once(p.read_text(),'s.Tex=gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false)','s.Tex=bopManageSpriteTexture(gfx.newTexture(int32(s.Size[0]),int32(s.Size[1]),8,false))','shared sprite lifetime');p.write_text(s)
-    renderer=src/'render_webgl2.go';rs=renderer.read_text()
+    renderer=src/'render_webgl2.go';rs=patch_webgl_pages(src,renderer.read_text())
     ra=rs.index('func (r *Renderer_WebGL2) SetVertexData(');rb=rs.index('func (r *Renderer_WebGL2) SetModelVertexData(',ra)
     frag=once(rs[ra:rb],'data := f32.Bytes(binary.LittleEndian, values...)', '''var scratch [64]byte
     var data []byte
@@ -2094,6 +2160,8 @@ def native_selftest(upstream):
         d=Path(tmp);src=upstream/'engine/src'
         for name in ('bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
             shutil.copyfile(src/name,d/name)
+        shutil.copyfile(src/'bop_pages_js.go',d/'bop_pages.go')
+        shutil.copyfile(Path(__file__).parent/'engine/bop_pages_test.go',d/'bop_pages_test.go')
         (d/'stall_test.go').write_text('package main\nimport "testing"\n'+BOP_STALL_GO+r'''
 func TestCombatProgress(t *testing.T) {
  for _,kind:=range []string{"foreignLock","heldAnimation","stateCycle","free","moving","animated","paused"} {
@@ -2117,7 +2185,11 @@ import ("fmt";"os";"io")
 var bopTestOpens []string
 func OpenFile(path string)(io.ReadSeekCloser,error){bopTestOpens=append(bopTestOpens,path);return os.Open(path)}
 type Texture interface { SetData([]byte) }
-type Texture_WebGL2 struct {handle uint32; data []byte}
+type Texture_WebGL2 struct {handle uint32; data []byte; width,height,depth int32; page *bopPage; serial uint64}
+var textureSerialNumber uint64
+var deletes int
+func glGenTexture()uint32{return uint32(textureSerialNumber)}
+func LogMessage(string,...interface{}){}
 func(t *Texture_WebGL2) SetData(p []byte){t.data=append([]byte(nil),p...)}
 type Sprite struct {Size [2]uint16; coldepth byte; Tex Texture; bopTexturePool *int; Offset [2]int16; palette int; Group,Number uint16; rle,palidx int}
 var uploads int
@@ -2125,7 +2197,7 @@ var sys=struct{mainThreadTask chan func()}{make(chan func(),65536)}
 type renderer struct{}
 var gfx renderer
 func(renderer) newTexture(w,h int32,depth int32,filter bool) Texture {uploads++;return &Texture_WebGL2{handle:uint32(uploads)}}
-func glDeleteTexture(h uint32) {if h==0{panic(fmt.Sprint(h))}}
+func glDeleteTexture(h uint32) {deletes++;if h==0{panic(fmt.Sprint(h))}}
 func main(){}
 ''')
         (d/'fast_test.go').write_text(r'''package main
@@ -2157,6 +2229,18 @@ func TestFast(t *testing.T){
 ''')
         (d/'range_test.go').write_text(r'''package main
 import("bytes";"encoding/binary";"fmt";"io";"os";"path/filepath";"testing";"strings")
+func TestBattleReader(t *testing.T) {
+ name:=filepath.Join(t.TempDir(),"large.sff")
+ hdr:=make([]byte,20)
+ copy(hdr,"BOPRNG01")
+ binary.LittleEndian.PutUint64(hdr[8:],240<<20)
+ binary.LittleEndian.PutUint32(hdr[16:],2<<20)
+ if err:=os.WriteFile(name+".boprange",hdr,0600);err!=nil{t.Fatal(err)}
+ f,err:=bopOpenBattle(name)
+ if err!=nil{t.Fatal(err)}
+ defer f.Close()
+ if _,ok:=f.(*bopRangeReader);!ok{t.Fatal("hydrated whole battle archive")}
+}
 func TestRanges(t *testing.T){
  name:=filepath.Join(t.TempDir(),"fighter.sff");block:=65536;raw:=make([]byte,2*block+137);for i:=range raw{raw[i]=byte(i*7+i/127)}
  hdr:=make([]byte,20);copy(hdr,"BOPRNG01");binary.LittleEndian.PutUint64(hdr[8:],uint64(len(raw)));binary.LittleEndian.PutUint32(hdr[16:],uint32(block));if e:=os.WriteFile(name+".boprange",hdr,0600);e!=nil{t.Fatal(e)}
@@ -6994,8 +7078,10 @@ def bopsaitama_selftest():
 
 # Build 301 flight recorder: Shibuya 3.5-4.0 GB WASM, 56 helpers,
 # and stalls up to 28.7 seconds. Scope patches to the seven locked crossover packs.
-BOP_CROSSOVER_DAMAGE={'kratos':.72,'sung_jinwoo':.72,'sukuna_heian':.68,
-    'sukuna_shibuya':.60,'gojo':.72,'tanjiro':.65,'yoriichi':.78}
+# Absolute multipliers on original scripts. Jinwoo gets the largest cut
+# following the prolonged pressure in the 4.2.3 mobile trace.
+BOP_CROSSOVER_DAMAGE={'kratos':.58,'sung_jinwoo':.52,'sukuna_heian':.55,
+    'sukuna_shibuya':.48,'gojo':.58,'tanjiro':.52,'yoriichi':.63}
 BOP_DOMAIN_ENTRIES={'gojo':{3000,3059,3075},'sukuna_heian':{29000,29001,40000,41000},
     'sukuna_shibuya':{13000,40000}}
 BOP_CROSSOVER_BASIC={'gojo':{200,214,600},'sukuna_shibuya':{610,650},
@@ -7036,7 +7122,7 @@ def bop_crossover_controller(key,n,k,h,b,report):
             # originally captured the opponent with zero-damage projectiles.
             # Small periodic nonlethal damage while the matching domain exists.
             helper=3004 if n==3007 else 3060
-            extra+='\n[State %d, BOP bounded domain damage]\ntype = LifeAdd\ntriggerall = !IsHelper && RoundState = 2 && Life > 1\ntriggerall = enemy, NumHelper(%d) > 0\ntrigger1 = Time > 0 && Time %% 15 = 0\nvalue = -15\nkill = 0\nabsolute = 1\nignorehitpause = 0\n\n'%(n,helper);mark('domainPulse')
+            extra+='\n[State %d, BOP bounded domain damage]\ntype = LifeAdd\ntriggerall = !IsHelper && RoundState = 2 && Life > 1\ntriggerall = enemy, NumHelper(%d) > 0\ntrigger1 = Time > 0 && Time %% 15 = 0\nvalue = -10\nkill = 0\nabsolute = 1\nignorehitpause = 0\n\n'%(n,helper);mark('domainPulse')
         return b.rstrip()+'\n'+extra if extra else b
     if k!='state':return b
     t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
@@ -7050,11 +7136,18 @@ def bop_crossover_controller(key,n,k,h,b,report):
         if damage:
             scaled=bopdb_scaled_damage(damage,factor)
             parts=bopgarou_damage_parts(scaled)
-            if parts and re.fullmatch(r'\d+',parts[0]) and int(parts[0])>180:
-                parts[0]='180';scaled=', '.join(parts)
-            if key=='sukuna_shibuya' and n==13055 and parts and parts[0].isdigit() and int(parts[0])>7:
-                scaled='7, 1'
+            if parts and re.fullmatch(r'\d+',parts[0]) and int(parts[0])>140:
+                parts[0]='140';scaled=', '.join(parts)
+            if key=='sukuna_shibuya' and n==13055 and parts and parts[0].isdigit() and int(parts[0])>5:
+                scaled='5, 1'
             if scaled!=damage:b=_bop25_set(b,'damage',scaled);mark('hitDamage')
+        # Keep authored grabs and cinematic victim states intact.
+        if key=='sung_jinwoo' and not _bop25_field(b,'p2stateno'):
+            for field in ('ground.hittime','air.hittime'):
+                duration=_bop25_field(b,field)
+                if duration.isdigit() and int(duration)>32:
+                    b=_bop25_set(b,field,str(max(28,round(int(duration)*.75))))
+                    mark('hitstun')
         if key=='gojo' and n in (3004,3060) and t=='projectile':
             b=_bop25_gate(b,'Time % 6 = 0')
             b=_bop25_set(b,'projremovetime','2');mark('domainCaptureThrottle')
@@ -7064,13 +7157,13 @@ def bop_crossover_controller(key,n,k,h,b,report):
         expr=re.sub(r'\s+','',v).lower()
         if t=='targetlifeadd' and expr in ('-lifemax','-target,lifemax','-enemy,life'):
             b=_bop25_gate(b,'NumTarget > 0')
-            b=_bop25_set(b,'value','-ceil((target,LifeMax) * 0.12)')
+            b=_bop25_set(b,'value','-ceil((target,LifeMax) * 0.08)')
             b=_bop25_set(b,'persistent','0');mark('instantKO');return b
         if t=='lifeadd' and expr=='-lifemax':
-            b=_bop25_set(b,'value','-ceil(LifeMax * 0.12)')
+            b=_bop25_set(b,'value','-ceil(LifeMax * 0.08)')
             b=_bop25_set(b,'persistent','0');mark('instantKO');return b
-        if re.fullmatch(r'-\d+',v) and int(v)<-15:
-            b=_bop25_set(b,'value',str(-max(1,min(240,round(-int(v)*factor)))));mark('directDamage')
+        if re.fullmatch(r'-\d+',v) and (int(v)<-15 or t=='targetlifeadd' and int(v)<0):
+            b=_bop25_set(b,'value',str(-max(1,min(180,round(-int(v)*factor)))));mark('directDamage')
         elif v.startswith('-') and ':=' not in v and ('lifemax' in expr or 'random' in expr):
             b=_bop25_set(b,'value','ceil(('+v+') * '+str(factor)+')');mark('dynamicDamage')
         elif key=='kratos' and t=='targetlifeadd' and re.fullmatch(r'(?i)floor\(-\d+\*fvar\(10\)\)',expr):
@@ -7105,7 +7198,7 @@ def bop_crossover_controller(key,n,k,h,b,report):
     if t=='helper' and _bop25_field(b,'persistent')!='0':
         hid=_bop25_field(b,'id')
         if hid.isdigit() and re.search(r'(?i)\b(?:gametime|time)\s*%|\btimemod\b',tr):
-            cap=3 if key in BOP_DOMAIN_ENTRIES else 5
+            cap=2 if key in BOP_DOMAIN_ENTRIES else 3
             b=_bop25_gate(b,'NumHelper('+str(int(hid))+') < '+str(cap));mark('repeatHelper')
     # A neutral CPU can bank meter rather than immediately spending it on
     # another free basic attack; humans, defence, hit cancels and helpers stay intact.
@@ -7129,16 +7222,16 @@ def bop_crossover_balance(d,files):
 def bop_crossover_selftest():
     r={}
     hit='type = HitDef\ndamage = 100, 20\n'
-    assert _bop25_field(bop_crossover_controller('kratos',1000,'state','',hit,r),'damage')=='72, 14'
+    assert _bop25_field(bop_crossover_controller('kratos',1000,'state','',hit,r),'damage')=='58, 12'
     instant='type = TargetLifeAdd\ntrigger1 = MoveHit\nvalue = -enemy,life\n'
     out=bop_crossover_controller('sung_jinwoo',4102,'state','',instant,r)
-    assert _bop25_field(out,'persistent')=='0' and '0.12' in out and 'NumTarget > 0' in out
+    assert _bop25_field(out,'persistent')=='0' and '0.08' in out and 'NumTarget > 0' in out
     out=bop_crossover_controller('gojo',3004,'state','','type = ChangeState\ntrigger1 = time >= 2000\nvalue = 3005\n',r)
     assert 'time >= 360' in out and 'value = 3005' in out
     out=bop_crossover_controller('gojo',3007,'statedef','','type = S\n',r)
     assert 'NumHelper(3004)' in out and 'kill = 0' in out
     out=bop_crossover_controller('sukuna_shibuya',13000,'state','','type = Helper\ntrigger1 = time =[500,1485]\ntrigger1 = timemod = 3,0\nid = 13004\nstateno = 13004\n',r)
-    assert '[310,645]' in out and 'NumHelper(13004) < 3' in out
+    assert '[310,645]' in out and 'NumHelper(13004) < 2' in out
     assert bop_crossover_controller('kratos',200,'state','','type = LifeAdd\nvalue = 100\n',r)=='type = LifeAdd\nvalue = 100\n'
     print('Crossover static damage, domain and spawn regression passed',flush=True)
 
