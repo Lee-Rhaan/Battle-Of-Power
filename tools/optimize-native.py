@@ -2821,6 +2821,7 @@ def bop27_select_art(layout):
         try:
             if key=='randomselect':raise ValueError('Random slot')
             directory=chars/key;refs=bop27_def(directory);art=bop27_portrait(bop27_path(directory,refs['sprite']).read_bytes())
+            if key in ('sung_jinwoo','oetsu_nimaiya','tenjiro'):art=bop_crossover_portrait(directory,refs,art)
             if key=='kaido':
                 menu=Path(__file__).resolve().parents[1]/'menu-background.png'
                 if not menu.is_file():menu=Path(__file__).with_name('menu-background.png')
@@ -7051,7 +7052,7 @@ def bop_crossover_controller(key,n,k,h,b,report):
             parts=bopgarou_damage_parts(scaled)
             if parts and re.fullmatch(r'\d+',parts[0]) and int(parts[0])>180:
                 parts[0]='180';scaled=', '.join(parts)
-            if key=='sukuna_shibuya' and n==13055 and int(parts[0])>7 if parts and parts[0].isdigit() else False:
+            if key=='sukuna_shibuya' and n==13055 and parts and parts[0].isdigit() and int(parts[0])>7:
                 scaled='7, 1'
             if scaled!=damage:b=_bop25_set(b,'damage',scaled);mark('hitDamage')
         if key=='gojo' and n in (3004,3060) and t=='projectile':
@@ -7249,7 +7250,9 @@ def bop50_prepare(upstream):
         if d.name in BOP_CROSSOVER_DAMAGE:report[d.name]['crossoverBalance']=bop_crossover_balance(d,files)
         if d.name in BOP_DB_KEYS:report[d.name]['dragonBallBalance']=bopdb_balance(d,files)
         if d.name in BOP_BLEACH_CHARGE:report[d.name]['bleachBalance']=bopbleach_balance(d,files)
-        if d.name in BOP_BEN_KEYS:report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
+        if d.name in BOP_BEN_KEYS:
+            report[d.name]['benMeleeCollision']=bopben_melee_collision(d,refs,files)
+            report[d.name]['benFormAppearance']=bopben_form_appearance(d,refs,files)
     # Legacy reviewed fighters keep their curated AI profiles. Standardize their
     # idle height separately without enabling the universal compiler for them.
     reviewed_scale={}
@@ -7515,6 +7518,8 @@ def bopben_watch_fix(d,files):
         if n is None:return b
         if k=='statedef' and n in watch:
             mark('watchStates');return b.rstrip()+'\n'+stamp(n)
+        if k=='statedef' and master and n in BOPBEN_MASTER_TRANSFORM:
+            return b.rstrip()+'\n'+f'[State {n}, BOP remember successful alien]\ntype = MapSet\ntriggerall = !IsHelper && Var(1) > 0\ntrigger1 = Time = 0\nmap = "bop_ben_last_alien"\nvalue = Var(1)\nignorehitpause = 1\n\n'
         if k!='state':return b
         t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
         # All literal entry routes, including positive-state common movement routes,
@@ -7538,7 +7543,8 @@ def bopben_watch_fix(d,files):
                 # At tick 45 the native RNG has finished. Recover only an invalid
                 # selection, keeping the original unlocked-form conditions otherwise.
                 fallback='type = VarSet\ntriggerall = Time >= 45\ntrigger1 = Var(1) < 1 || Var(1) > 17 && Var(1) != 22\nv = 1\nvalue = 1 + Random % 16\n\n'
-                return fallback+h+b
+                diversity='[State 10001, BOP diversify available alien]\ntype = VarSet\ntriggerall = AILevel > 0 && Time >= 45\ntrigger1 = Var(1) = [1,16] && Var(1) = Map(bop_ben_last_alien)\nv = 1\nvalue = 1 + ((Map(bop_ben_last_alien) + Random % 15) % 16)\npersistent = 0\n\n'
+                return fallback+diversity+h+b
         if master and n in (10000,10001) and t=='changestate' and v=='0' and re.search(r'(?i)numhelper\(9050\)\s*=\s*0',txt):
             mark('boundedWatchExit')
             if n==10001:return replace_triggers(b,'Time >= 65')
@@ -8249,6 +8255,59 @@ def bopben_trim_air(raw,extents,reviewed):
     if action in reviewed:finish_decl()
     report['foundActions']=len(seen);report['actionsCorrected']=sorted(changed)
     return ''.join(output),report
+
+
+def bopben_form_appearance(d,refs,files):
+    # Discover native standing-form sprites from actual idle-state controllers.
+    # When a stock human hit animation is selected, preserve its frame count,
+    # durations, collisions and state; substitute the verified alien pose only.
+    # Never force a transformation or override native alien-specific reactions.
+    air=bop27_path(d,refs['anim']);raw=air.read_bytes().decode('latin1')
+    actions={int(m[1]) for m in re.finditer(r'(?im)^\s*\[Begin Action (\d+)\]',raw)}
+    poses={}
+    frame=r'(?m)^([ \t]*)(\d+)([ \t]*,[ \t]*)(\d+)([ \t]*,)'
+    for p in files:
+        for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')):
+            if k!='state' or _bop25_field(b,'type').lower()!='changeanim':continue
+            if n!=0 and not (n in (-1,-2,-3) and re.search(r'(?i)\bstateno\s*=\s*0\b',b)):continue
+            v=_bop25_field(b,'value')
+            if not v.isdigit() or not int(v) or int(v) not in actions or not re.search(r'(?i)\bvar\s*\(',b):continue
+            section=bop50_section(raw,'Begin Action '+v)
+            if not section:continue
+            m=re.search(frame,section[2])
+            if m and int(m[2]) not in (0,5000,5001,5002,5010,5020,5030,5040,5050,5060,5070,5080,5100,5110,5120,5150,5200,5210):
+                poses[int(v)]=(m[2],m[4])
+    if not poses:return {'idleForms':0,'reactionAliases':0,'note':'No verified literal form idle action; original reactions retained'}
+    # Master Control exposes Var(56) as its active-form flag; Ultimate Alien
+    # exposes Var(2). Restrict replacements to a still-active transformation.
+    active='Var(56) > 0' if d.name=='ben_master_control' else 'Var(2) > 0'
+    hit=[n for n in (5000,5001,5002,5010,5011,5012,5020,5021,5022,5030,5035,5040,5050,5060,5070,5080,5100,5101,5110,5120,5150,5200,5210) if n in actions]
+    target=None
+    for p in files:
+        if any(n==-2 and k=='statedef' for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1'))):
+            target=p;break
+    if not target or not hit:return {'idleForms':len(poses),'reactionAliases':0}
+    additions=[];controllers=[];alias=max(8000000,max(actions)+1)
+    controllers.append('[State -2, BOP clear alien pose]\ntype = MapSet\ntriggerall = !IsHelper\ntrigger1 = !('+active+') || RoundState != 2\nmap = "bop_ben_idle"\nvalue = 0\nignorehitpause = 1\n')
+    for idle,(g,i) in sorted(poses.items()):
+        controllers.append(f'[State -2, BOP track alien {idle}]\ntype = MapSet\ntriggerall = !IsHelper && RoundState = 2 && {active}\ntrigger1 = StateNo = 0 && Anim = {idle}\nmap = "bop_ben_idle"\nvalue = {idle}\nignorehitpause = 1\n')
+        for n in hit:
+            section=bop50_section(raw,'Begin Action '+str(n))
+            if not section:continue
+            body=section[2]
+            # Negative/sentinel sprite entries and every non-sprite line remain intact.
+            body,count=re.subn(frame,lambda m:m[1]+g+m[3]+i+m[5],body)
+            if not count:continue
+            additions.append(f'\n[Begin Action {alias}]\n'+body)
+            controllers.append(f'[State -2, BOP alien reaction {idle} {n}]\ntype = ChangeAnim\ntriggerall = !IsHelper && RoundState = 2 && {active}\ntriggerall = MoveType = H && StateNo = [5000,5210]\ntriggerall = Map(bop_ben_idle) = {idle}\ntrigger1 = Anim = {n}\nvalue = {alias}\nelem = max(1,AnimElemNo(0))\nignorehitpause = 1\n')
+            alias+=1
+    if not additions:return {'idleForms':len(poses),'reactionAliases':0}
+    script=target.read_bytes().decode('latin1')
+    for start,end,n,k,h,b in _bop25_blocks(script):
+        if n==-2 and k=='statedef':
+            script=script[:end]+'\n'+'\n'.join(controllers)+'\n'+script[end:];break
+    target.write_bytes(script.encode('latin1'));air.write_bytes((raw+'\n'+''.join(additions)).encode('latin1'))
+    return {'idleForms':len(poses),'reactionAliases':len(additions)}
 
 
 def bopben_melee_collision(d,refs,files):
