@@ -8394,6 +8394,13 @@ def bop_legends_hints(key,files,catalog,known):
                 if var.isascii() and var.isdecimal() and v.isascii() and v.isdecimal():
                     for _,predicate in bop28_triggers(b):
                         helper=bop_legends_helper_write(predicate)
+                        # Vegito also restores a saved native form via Var(56).
+                        # Accept only the two exact, reviewed alternative writes.
+                        if key=='vegito' and var=='2':
+                            compact=''.join(predicate.casefold().split())
+                            restored={('1','numhelper(12860)=1||(var(56)=1)'):12860,
+                                      ('6','numhelper(34860)=1||(var(56)=6)'):34860}
+                            helper=restored.get((v,compact),helper)
                         if helper is not None:writes.add((int(var),int(v),helper))
             if t=='poweradd' and bop_legends_meter_gain(key,n,v):charge.add(n)
     def classify(state,kind):
