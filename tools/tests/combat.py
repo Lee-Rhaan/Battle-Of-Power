@@ -15,6 +15,22 @@ class CombatTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.script = self.root / "moves.cns"
 
+    def test_crossover_damage_and_recovery(self):
+        def tune(key,body):
+            return bop['bop_crossover_controller'](key,1000,'state','',body,{})
+        for key,damage in dict(kratos=58,sung_jinwoo=52,sukuna_heian=55,
+                               sukuna_shibuya=48,gojo=58,tanjiro=52,yoriichi=63).items():
+            for kind in ('HitDef','Projectile'):
+                out=tune(key,f'type = {kind}\ndamage = 100, 0\n')
+                self.assertEqual(bop['_bop25_field'](out,'damage'),f'{damage}, 0')
+            heal='type = LifeAdd\nvalue = 50\n'
+            self.assertEqual(tune(key,heal),heal)
+            self.assertIn('-180',tune(key,'type = TargetLifeAdd\nvalue = -900\n'))
+        lock='type = HitDef\nground.hittime = 60\nair.hittime = var(12)\n'
+        self.assertIn('45',tune('sung_jinwoo',lock))
+        grab=lock+'p2stateno = 3000\n'
+        self.assertEqual(tune('sung_jinwoo',grab),grab)
+
     def test_split_body_and_frame_overrides(self):
         action = """Clsn2Default: 3
 Clsn2[0] = -4,-51,4,-34

@@ -1,6 +1,8 @@
 // Exercise the production launcher with independent Cache Storage and IDB stores.
 import {test, beforeEach, after} from 'node:test';
 import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {deflateRawSync,crc32} from 'node:zlib';
 import {createHash} from 'node:crypto';
 
 const base='https://game.invalid/native/';
@@ -11,7 +13,7 @@ const entry={sha:sha(asset),path:'test.sff',bytes:6,raw:6,method:0};
 const manifest={version:2,groups:[],entries:[entry,{...entry,path:'copy.sff'}],
                 engine:{gzipSha:sha(engine),gzipBytes:6}};
 
-async function launcher(){
+async function launcher(index=manifest,blobs=new Map()){
  const disk=new Map(),db=new Map(),requests=[];
  const cache={
   match:async key=>disk.has(key)?new Response(disk.get(key)):undefined,
@@ -41,9 +43,9 @@ async function launcher(){
  // Load the same module as the browser with only its browser APIs stubbed.
  const context={document,window:{addEventListener(){}},location:new URL(base),setInterval(){},
   indexedDB,caches:{open:async()=>cache},fetch:async u=>{
-   if(String(u)===base+'bop-manifest.json')return Response.json(manifest);
+   if(String(u)===base+'bop-manifest.json')return Response.json(index);
    requests.push(u);
-   return new Response(u===url(asset)?asset:engine);
+   return new Response(blobs.get(u)??(u===url(asset)?asset:engine));
   }};
  const originals=new Map(Object.keys(context).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
  after(()=>{
@@ -53,7 +55,10 @@ async function launcher(){
   }
  });
  Object.assign(globalThis,context);
- await import('../../bop-assets.js');
+ const require=createRequire(import.meta.url);
+ const script=require.resolve('../../bop-assets.js');
+ delete require.cache[script];
+ require(script);
  return {api:context.window.BOPAssets,disk,db,requests,cache};
 }
 
@@ -92,4 +97,40 @@ test('corrupt cache does not hide or erase a valid database copy',async()=>{
 test('a lost write cannot report a successful installation',async()=>{
  cache.put=async()=>{};
  await assert.rejects(api.saveOffline(await api.offlinePlan(),()=>{}),/failed verification/);
+});
+
+test('cold roster lookup shares the menu transfer without downloading fighter scripts',async()=>{
+ const core='ab',first={...entry,sha:sha('a'),bytes:1,path:'chars/a/a.def'};
+ const second={...first,sha:sha('b'),path:'chars/b/b.act'};
+ const members=[first,second].map((e,offset)=>({sha:e.sha,offset,bytes:1}));
+ const index={...manifest,entries:[first,second],corepack:{sha:sha(core),bytes:2,members}};
+ const fresh=await launcher(index,new Map([[url(core),core]]));
+ const values=await Promise.all(index.entries.map(e=>fresh.api.read(e,e.path)));
+ assert.deepEqual(values.map(b=>new TextDecoder().decode(b)),['a','b']);
+ assert.deepEqual(fresh.requests,[url(core)]);
+});
+
+test('large archive reads overlap only during a confirmed battle load',async()=>{
+ const path='chars/a/a.sff',raw=2097152,blobs=new Map();
+ const chunks=Array.from({length:33},(_,i)=>{
+  const pixels=Buffer.alloc(raw,i);
+  const packed=deflateRawSync(pixels);
+  blobs.set(url(packed),packed);
+  // CRC32 calculated separately from the production decoder.
+  const crc=crc32(pixels);
+  return {path:path+'.bopblock/'+String(i).padStart(6,'0'),parent:path,
+          raw,offset:i*raw,sha:sha(packed),bytes:packed.length,method:8,crc};
+ });
+ const parent={...entry,path,raw:raw*chunks.length,ranges:chunks,rawSha:sha('archive'),
+               rangeBytes:chunks.reduce((n,c)=>n+c.bytes,0)};
+ const fresh=await launcher({...manifest,entries:[parent,...chunks]},blobs);
+ const load=i=>fresh.api.readDecoded(chunks[i]);
+ assert.equal((await load(0)).length,raw);
+ assert.equal(fresh.requests.length,1);
+ fresh.api.nativePhase(path,true);
+ assert.equal((await load(1))[0],1);
+ assert.equal((await load(2))[0],2);
+ fresh.api.nativePhase(path,false);
+ assert.equal(new Set(fresh.requests).size,5);
+ assert.equal(fresh.requests.length,5);
 });
