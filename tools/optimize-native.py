@@ -7466,9 +7466,12 @@ def bop61_hurtboxes(key,path):
     if not actions:return []
     raw=path.read_bytes().decode('latin1')
     fixed=[]
-    def repair(m):
-        n=int(m[1]);body=m[2]
-        if n not in actions or re.search(r'(?im)^\s*clsn2',body):return m[0]
+    def repair(section):
+        header,newline,body=section.partition('\n')
+        match=re.match(r'(?i)[ \t]*\[begin[ \t]+action[ \t]+(-?\d+)[ \t]*\]',header)
+        if not match:return section
+        n=int(match[1])
+        if n not in actions or re.search(r'(?im)^\s*clsn2',body):return section
         # Kratos is normal sized during entry and exit. The active giant
         # uses the original proxy's bounds directly on his visible body.
         bounds=(-16,-60,15,2) if key=='kratos' and n==161500 else box
@@ -7476,9 +7479,10 @@ def bop61_hurtboxes(key,path):
             return 'Clsn2: 1\n  Clsn2[0] = '+', '.join(map(str,bounds))+'\n'+f[0]
         out=re.sub(r'(?m)^[ \t]*\d+[ \t]*,[ \t]*\d+[ \t]*,',frame,body)
         if out!=body:fixed.append(n)
-        return m[0][:m.start(2)-m.start()]+out
-    raw=re.sub(r'(?ims)^[ \t]*\[begin[ \t]+action[ \t]+(-?\d+)\s*\][^\n]*\n(.*?)(?=^[ \t]*\[|\Z)',repair,raw)
-    if fixed:path.write_bytes(raw.encode('latin1'))
+        return header+newline+out
+    sections=re.split(r'(?m)^(?=[ \t]*\[)',raw)
+    updated=''.join(repair(section) for section in sections)
+    if fixed:path.write_bytes(updated.encode('latin1'))
     return fixed
 
 def bop61_hit(body,mark):

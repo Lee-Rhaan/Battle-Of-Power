@@ -127,6 +127,16 @@ class CombatTests(unittest.TestCase):
         self.assertIn('10,0,0,0,3\n-1,0,0,0,7',out)
         self.assertEqual(repair('sukuna_shibuya',self.script),[])
 
+    def test_empty_action_and_final_frame_keep_section_boundaries(self):
+        prefix=b'; AIR\r\n[Begin Action 120]\r\n  [Begin Action 7000]\r\n10,1,0,0,2\r\n'
+        last=b'\t[Begin Action 220] ; final\r\n'
+        frame=b'10,2,0,0,1'
+        self.script.write_bytes(prefix+last+frame)
+        self.assertEqual(bop['bop61_hurtboxes']('sukuna_shibuya',self.script),[220])
+        out=self.script.read_bytes()
+        self.assertTrue(out.startswith(prefix+last+b'Clsn2: 1'))
+        self.assertTrue(out.endswith(frame))
+
     def test_crossover_native_and_ranked_entries_share_recovery(self):
         native='[Statedef -3]\n[State -3, IA]\ntype = ChangeState\ntriggerall = AILevel\ntrigger1 = Ctrl\nvalue = ifelse(pos y < 0,2935,2929)\n'
         follow='[Statedef 201]\n[State 201, continue]\ntype = ChangeState\ntrigger1 = MoveHit\nvalue = 202\n'
