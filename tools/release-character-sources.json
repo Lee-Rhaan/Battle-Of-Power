@@ -152,6 +152,36 @@
       "key": "BOP-Crossover-05-tanjiro-yoriichi.zip",
       "size": 233469940,
       "sha256": "db11e68c610f365630474481171015da5ef53ae4123dd6b2d221e44d777b75a8"
+    },
+    {
+      "tag": "bop-legends-v1",
+      "key": "BOP-Legends-01-naruto-a.zip",
+      "size": 67106053,
+      "sha256": "85a6c417099e6a65592e2cba34485c0beb0e6c976d19ec7b5d8dc40fccb949e6"
+    },
+    {
+      "tag": "bop-legends-v1",
+      "key": "BOP-Legends-02-naruto-b.zip",
+      "size": 58830419,
+      "sha256": "e0939830ac52e093de906213dd5f1bb618a7ddabd4fb0c4c07b30258e1b68b9a"
+    },
+    {
+      "tag": "bop-legends-v1",
+      "key": "BOP-Legends-03-android-hit-edward.zip",
+      "size": 69736395,
+      "sha256": "71389a179a3dd7a288a438db835f132f96b23c0172b43c22a0b09c29d14a7b2a"
+    },
+    {
+      "tag": "bop-legends-v1",
+      "key": "BOP-Legends-04-vegito.zip",
+      "size": 100475965,
+      "sha256": "888a273aa7fcc8f3fa515e1d73074f5bdc2a1dd735a294746493e11544f24e7b"
+    },
+    {
+      "tag": "bop-legends-v1",
+      "key": "BOP-Legends-05-gogeta.zip",
+      "size": 165572429,
+      "sha256": "0848a05b314285823a1cac2696524b1912b21c27359ed6e48cbcb8ebd4e3c547"
     }
   ]
 }
