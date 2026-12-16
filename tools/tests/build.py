@@ -27,6 +27,7 @@ def tool(name):
 native = tool('optimize-native')
 promotion = tool('build-promotion-v4')
 cloud = tool('cloudflare-assets')
+prepare = tool('prepare-native')
 
 
 class IncrementalBuild(unittest.TestCase):
@@ -37,6 +38,45 @@ class IncrementalBuild(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, BOP_MEDIA_CACHE='.bop-media-cache',
                                      BOP_RANGE_CACHE='.bop-range-cache'))
         self.addCleanup(native.previous_zip_entries.cache_clear)
+
+    def test_reviewed_mugen_aliases_fail_closed(self):
+        folder = Path('fighter')
+        folder.mkdir()
+        definition = folder / 'fighter.def'
+        common = folder / 'common1.dll'
+        ai = folder / 'AI.dat'
+        script = b'[Statedef 0]\ntype = S\n'
+        ai_script = b'[Statedef -1]\n'
+        definition.write_text('[Files]\ncns = common1.dll\nstcommon = common1.dll\nst1 = AI.dat\n')
+        common.write_bytes(script)
+        ai.write_bytes(ai_script)
+        reviewed = {'fixture': (
+            ('common1.dll', '.cns', hashlib.sha256(script).hexdigest()),
+            ('AI.dat', '.cns', hashlib.sha256(ai_script).hexdigest()),
+        )}
+        with patch.object(prepare, 'REVIEWED_MEGA_ALIASES', reviewed):
+            prepare.normalize_mega_aliases('fixture', folder, definition)
+        refs = prepare.read_def(definition)['files']
+        self.assertEqual(refs['cns'], refs['stcommon'])
+        self.assertEqual((folder / refs['cns']).read_bytes(), script)
+        self.assertEqual((folder / refs['st1']).read_bytes(), ai_script)
+        self.assertFalse(common.exists())
+        self.assertFalse(ai.exists())
+
+        definition.write_text('[Files]\nstcommon = common1.dll\n')
+        binary = b'MZ\x00\x01'
+        common.write_bytes(binary)
+        with patch.object(prepare, 'REVIEWED_MEGA_ALIASES', {'fixture': (
+            ('common1.dll', '.cns', hashlib.sha256(binary).hexdigest()),
+        )}):
+            with self.assertRaisesRegex(ValueError, 'not supported MUGEN data'):
+                prepare.normalize_mega_aliases('fixture', folder, definition)
+        self.assertEqual(common.read_bytes(), binary)
+        with patch.object(prepare, 'REVIEWED_MEGA_ALIASES', {'fixture': (
+            ('common1.dll', '.cns', hashlib.sha256(script).hexdigest()),
+        )}):
+            with self.assertRaisesRegex(ValueError, 'content changed'):
+                prepare.normalize_mega_aliases('fixture', folder, definition)
 
     def test_sparse_pcx_menu_tracks_inherited_palettes(self):
         # An unused frame, a private palette, then a portrait inheriting it.
