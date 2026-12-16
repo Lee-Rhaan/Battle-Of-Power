@@ -2,6 +2,7 @@
 """Materialize checksum-locked release source bundles for the existing roster importer."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -204,7 +205,13 @@ def materialize(rows, packs, cache, fetch=download):
     with tempfile.TemporaryDirectory(dir=packs.parent) as tmp:
         staging = Path(tmp)
         for row in rows:
-            extract_bundle(cached_bundle(cache, row, fetch), staging)
+            archive = cached_bundle(cache, row, fetch)
+            extract_bundle(archive, staging)
+            # Mega expansion bundles would duplicate over 6 GB of source data.
+            # CI may discard these verified containers once their parts are staged.
+            # Keep the prior release cache and default local behavior unchanged.
+            if os.environ.get("BOP_STREAM_MEGA_RELEASES") == "1" and re.fullmatch(r"bop-wave[1-4]-v1", row["tag"]):
+                archive.unlink()
         files = sorted(staging.iterdir())
         for source in files:
             check_destination(source, packs / source.name)
