@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install user-supplied, complete MUGEN archives without running their contents."""
-import hashlib, json, re, shutil, stat, sys, tempfile, zipfile
+import hashlib, json, os, re, shutil, stat, sys, tempfile, zipfile
 from pathlib import Path, PurePosixPath
 
 def extract(zippath, dst):
@@ -341,6 +341,144 @@ def normalize_street_fighter_script(key, target, definition):
         raise ValueError(f'{key}: state script normalization failed')
     print(f'{key}: normalized reviewed script {expected} -> {relative}', flush=True)
 
+
+# Exact fingerprints of inspected, misnamed MUGEN data in the locked mega
+# releases. Never relax the executable rejection for unknown files.
+REVIEWED_MEGA_ALIASES = {
+    'fused_zamasu_micheal': (
+        ("common1.dll", ".cns", "fa10b8a4e81ca78e6a28e6cf904216faabb66d9a86392324ff83e0b01b971971"),
+        ("AI.dat", ".cns", "3eb8f732c5671e499c664555c34c1ca4cd683d2125942cafa8290358f41e92b8"),
+    ),
+    'vegeta_majin_doly': (
+        ("config.txt", ".cns", "9ddb9f83ffdf25586bf28d6f81fb7e34e389f125a317324e82d814e9ee4a23dc"),
+    ),
+    'champa_micheal': (
+        ("common1.dll", ".cns", "c9b76ce74b424f112fd0405b6ec973dd108188eecd24cc9405d85cc52e3f3dd4"),
+        ("AI.dat", ".cns", "384861dc60837582a5ac40e3d068d9c081f87e458b8dc14bbbfdabb4048fde44"),
+    ),
+    'gaara_kimisei': (
+        ("common1.dll", ".cns", "a5280a0f4aab0014a0a16930153ee09f5198e21879382af61d5cc9faa3ced062"),
+        ("AI.dat", ".cns", "f13a22bf7c77700570aa57b7ed678908c4f332efc6f6be3b6592e7cc2d4a0f46"),
+    ),
+    'janemba_knightmare': (
+        ("-/-.dll", ".cns", "a6f5c9f7586a3633d906805a35a1a3a40f450e00f474a21a9d40234208786cfc"),
+        ("-/-.dat", ".cns", "e8fdf7e56766535c9886cb3f3fe339dce723a7afff0702143357bb81b39f8a15"),
+    ),
+    'yoruichi_mee4': (
+        ("add004basic.reb1", ".cns", "62589539550544a6a9b81bad72bca74851b8728d3027af8a885ce531b9967dd4"),
+    ),
+    'yoruichi_tybw_mounir': (
+        ("add004basic.reb1", ".cns", "cc8f5f2c3a96765f54a0e00d25661eda89edf8b83026a377bd4dd7a8b030d16d"),
+    ),
+    'reverse_flash_kimisei': (
+        ("common1.dll", ".cns", "f9167f10a01a639114b65e76b0b7551564385adc7cf5d6728c32d01ca2a8fa0b"),
+        ("AI.dat", ".cns", "34af37fcdce2db9faaf3610bb820ef314234e1bd09bf1bda67ad8cfa3e3ecc98"),
+    ),
+    'thor_knightmare': (
+        ("-/-.jar", ".snd", "9f934647e069729b4bfed12c1526cb24e590de19a853af818c62d73a10d2c53e"),
+        ("-/-.iso", ".air", "dfbf8752e6a462a0a34fb4ac893a3873a0d944568cf5b32129e7046016952878"),
+        ("-/-.ctm", ".cns", "9a95530b0676ddee08f9eb9c99edb22e36dd020306590e2e414d447dddb0771f"),
+        ("-/-.dll", ".cns", "aec3f36864234a35c2c833e61bf9f822b5519b6766c12af21847fd4fa1585ccc"),
+        ("-/-.dat", ".cns", "11de1364b3206f799653f07532779a7b4f5f24f49af199fffbde4d9c39c15f58"),
+    ),
+    'cyborg': (
+        ("common1.dll", ".cns", "7ae801e2c97da4eaae327217a7d0789c407cd74850838d8c7b0913ed46010be8"),
+        ("AI.dat", ".cns", "c7c2334791d240bab9a7c74ab4c41620228ef5add6520c27e9972689b63b81cd"),
+    ),
+    'blue_beetle': (
+        ("common1.dll", ".cns", "3d1854fe75e2ec04fd55d2109fcc60545e61d07bb8343d1d750fcfacd6b53630"),
+        ("AI.dat", ".cns", "a3f0b329ea7905a2ea369e759511f862c63948bf15438ccb6a956d285faef297"),
+    ),
+    'sonic_2017x': (
+        ("common1.dll", ".cns", "4a08902acf14f1dea3cfb3dba838017968f0871a200c67448cfd56c90a9d4c58"),
+        ("AI.dat", ".cns", "f09ac60ec5a9deca5c0bc6a27960153b10cacee3cae2e9bc6dd4cb87f74bca89"),
+    ),
+    'furnace_sonic': (
+        ("common1.dll", ".cns", "a4956505728f1e64737a91b690e17126b3171137a354dd0c4bc6fbbaf8b92f13"),
+        ("AI.dat", ".cns", "e72ab80b74134cb82c384070670adfdd549e61f3e39deb309768b69864e36a2e"),
+    ),
+}
+
+def normalize_mega_aliases(key, target, definition):
+    reviewed = REVIEWED_MEGA_ALIASES.get(key, ())
+    if not reviewed:
+        return
+    files = read_def(definition).get('files', {})
+    replacements = {}
+    for expected, suffix, digest in reviewed:
+        fields = [field for field, value in files.items() if value.casefold() == expected.casefold()]
+        if not fields:
+            raise ValueError(f'{key}: reviewed alias no longer referenced: {expected}')
+        if suffix == '.snd':
+            valid_fields = all(field == 'sound' for field in fields)
+        elif suffix == '.air':
+            valid_fields = all(field == 'anim' for field in fields)
+        else:
+            valid_fields = all(field in ('cns', 'st', 'stcommon') or re.fullmatch(r'st\d+', field) for field in fields)
+        if not valid_fields:
+            raise ValueError(f'{key}: unexpected alias role: {expected}')
+        source = find_relative(target, expected)
+        if source.is_symlink() or not source.is_file() or sha256_file(source) != digest:
+            raise ValueError(f'{key}: reviewed alias content changed: {expected}')
+        if suffix == '.snd':
+            with source.open('rb') as stream:
+                valid_data = stream.read(12) == b'ElecbyteSnd\0'
+        else:
+            raw = source.read_bytes()
+            header = rb'(?im)^\s*\[begin action\s+-?\d+\]' if suffix == '.air' else rb'(?im)^\s*\[(?:statedef|state|data|size|command|remap|defaults)\b'
+            valid_data = not re.search(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]', raw) and bool(re.search(header, raw))
+        if not valid_data:
+            raise ValueError(f'{key}: alias is not supported MUGEN data: {expected}')
+        # Keep original stems distinguishable, even where a common base name
+        # is shared by multiple script types in the source archive.
+        destination = source.with_name(source.stem + '_' + source.suffix[1:].lower() + suffix)
+        if any(p.name.casefold() == destination.name.casefold() for p in destination.parent.iterdir()):
+            raise ValueError(f'{key}: canonical alias collision')
+        relative = destination.relative_to(target).as_posix()
+        source.rename(destination)
+        for field in fields:
+            replacements[field] = relative
+        print(f'{key}: verified MUGEN alias {expected} -> {relative}', flush=True)
+    lines = definition.read_text(encoding='latin-1').splitlines()
+    section = ''; seen = set()
+    for i, line in enumerate(lines):
+        stripped = line.split(';', 1)[0].strip()
+        if stripped.startswith('[') and stripped.endswith(']'):
+            section = stripped[1:-1].strip().lower()
+        elif section == 'files' and '=' in stripped:
+            name, _ = stripped.split('=', 1)
+            field = name.strip().lower()
+            if field in replacements:
+                if field in seen:
+                    raise ValueError(f'{key}: ambiguous alias reference: {field}')
+                lines[i] = name.strip() + ' = ' + replacements[field]
+                seen.add(field)
+    if seen != set(replacements):
+        raise ValueError(f'{key}: alias reference rewrite incomplete')
+    definition.write_text('\n'.join(lines) + '\n', encoding='latin-1')
+
+
+def apply_mega_display_name(key, definition, row):
+    # Preserve authored internal name, stable fighter ID and release hashes.
+    if key != 'sonic_2017x':
+        return
+    label = 'Sonic.EXE (2017X)'
+    lines = definition.read_text(encoding='latin-1').splitlines()
+    info_start = next((i for i, line in enumerate(lines)
+                       if line.split(';', 1)[0].strip().casefold() == '[info]'), None)
+    if info_start is None:
+        raise ValueError('sonic_2017x: missing Info section')
+    end = next((i for i in range(info_start + 1, len(lines))
+                if lines[i].split(';', 1)[0].strip().startswith('[')), len(lines))
+    lines[info_start + 1:end] = [
+        line for line in lines[info_start + 1:end]
+        if line.split(';', 1)[0].partition('=')[0].strip().casefold() != 'displayname'
+    ]
+    lines.insert(info_start + 1, 'displayname = "' + label + '"')
+    definition.write_text('\n'.join(lines) + '\n', encoding='latin-1')
+    row['label'] = label
+
+
 def install_expansion(upstream, packs, manifest_name='expansion.json', universal=False, manifest=None):
     manifest_path = packs / manifest_name
     if manifest is None:
@@ -370,7 +508,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
     match=re.search(r'(?im)^\s*randomselect\s*(?:;[^\n]*)?$', original)
     if not match: raise ValueError('Expected existing randomselect entry')
     # Stage everything in temporary storage before changing the native roster.
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=content) as tmp:
         tmp=Path(tmp); staged=tmp/'chars'; staged.mkdir(); new={}; audit=[]
         for row in fighters:
             key=row['id']
@@ -381,7 +519,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             else:
                 key=row['id']; parts=row['parts']; expected=row['sha256']
                 if not isinstance(parts,list) or not 1<=len(parts)<=50: raise ValueError(f'{key}: invalid part count')
-                archive=tmp/(key+'.zip'); h=hashlib.sha256()
+                archive=tmp/'fighter.zip'; h=hashlib.sha256()
                 with archive.open('wb') as out:
                     for i, part in enumerate(parts,1):
                         name=f'{key}-{i:03d}.part'; path=packs/name
@@ -393,6 +531,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
                         if hashlib.sha256(data).hexdigest()!=part['sha256']: raise ValueError(f'{name}: hash mismatch')
                         out.write(data);h.update(data)
                 if h.hexdigest()!=expected: raise ValueError(f'{key}: archive hash mismatch')
+            archive_bytes=archive.stat().st_size
             ref=install(archive,key,staged); target=staged/key
             if universal:
                 # Native director keys and the portrait loader use the DEF stem.
@@ -402,6 +541,8 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
                     selected.rename(canonical)
                 ref=f'{key}/{key}.def'
                 normalize_street_fighter_script(key, target, staged/ref)
+                normalize_mega_aliases(key, target, staged/ref)
+                apply_mega_display_name(key, staged/ref, row)
             if not ref.isascii() or any(c in ref for c in ',;\r\n'): raise ValueError(f'{key}: invalid roster reference')
             # Character packs are data, not native programs. Reject unexpected executables.
             banned={'.exe','.dll','.so','.dylib','.bat','.cmd.exe','.msi','.apk','.com','.scr','.ps1','.sh','.jar'}
@@ -425,7 +566,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             if universal and key == 'saitama':stabilize_saitama(target,files)
             if universal and key == 'garou':balance_garou(target)
             if universal and key == 'ichigo':repair_ichigo_actions(target,files)
-            new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
+            new[key]=ref; audit.append({'id':key,'archiveBytes':archive_bytes,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
         if motif.is_file() and not universal:
@@ -434,10 +575,10 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             if 'rows' in info and 'columns' in info:
                 if int(info['rows'])*int(info['columns']) < len(status['roster'])+len(new)+1:
                     raise ValueError('Character selection grid too small')
-        if universal and len(status['roster'])+len(new)+1>170:raise ValueError('Native selection grid capacity reached; paging upgrade required')
+        if universal and len(status['roster'])+len(new)+1>320:raise ValueError('Native selection grid capacity reached (320 slots)')
         for key in new:
             if (dest/key).exists(): raise ValueError(f'{key}: destination already exists')
-        for key in new: shutil.copytree(staged/key,dest/key)
+        for key in new: shutil.copytree(staged/key,dest/key,copy_function=os.link)
         entries=''.join(f'{ref}, stages/stage0-720.def\n' for ref in new.values())
         # Retain stages, training dummy, options and existing fighter order.
         start=match.start(); insert=start

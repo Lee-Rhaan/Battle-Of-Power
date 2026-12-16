@@ -182,6 +182,306 @@
       "key": "BOP-Legends-05-gogeta.zip",
       "size": 165572429,
       "sha256": "0848a05b314285823a1cac2696524b1912b21c27359ed6e48cbcb8ebd4e3c547"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-01-one-piece.zip",
+      "size": 176160117,
+      "sha256": "95591a01cb5f17712350cef4d89c6056bf8939de5f8215dfded70ad1336b73ff"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-02-one-piece.zip",
+      "size": 188970279,
+      "sha256": "cfd87a83dadde2f741dd1f4011ad867c2b1080b7e6a6eed588cce85252b87a12"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-03-one-piece.zip",
+      "size": 125621676,
+      "sha256": "fca1065c1c397bad49b46d8c00bf8511cff9d2b442f37d15b07f02bca0397aa4"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-04-naruto.zip",
+      "size": 182436546,
+      "sha256": "4764e5119cb2936e76b9d9cabfb268146b64c293fca36e0ef316f7e614539038"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-05-naruto.zip",
+      "size": 57595282,
+      "sha256": "1beab80b6e70acbaa8c44cfeb6e9d728d9abfcd38fed8571d7ba8faa4e0bf71b"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-06-bleach.zip",
+      "size": 178368612,
+      "sha256": "38b34497fbee0a35b4f10e3a87ce12b5f1cd4413471094d8f18bd011702671eb"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-07-bleach.zip",
+      "size": 188504053,
+      "sha256": "c1e40023b95848296665b7e0799eb7c77cf6ea1e21fde4f7b1d1e75bbea50ac7"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-08-bleach.zip",
+      "size": 188783832,
+      "sha256": "a3f7434d71eb05012e5ebe3bc7584d9b325c612e94d97f202c9a91f7923ec7d7"
+    },
+    {
+      "tag": "bop-wave1-v1",
+      "key": "BOP-Wave1-09-bleach.zip",
+      "size": 165805126,
+      "sha256": "49cac6f03eb83471fd61c2b7b9b28f041010a3babaa0242415b34c8208a170d9"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-01-naruto.zip",
+      "size": 186023540,
+      "sha256": "d2232f11683d8d1f2e4ae14b803c7ae9ef02cc75046496d7b963bc834223e3d6"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-02-naruto.zip",
+      "size": 187812225,
+      "sha256": "ee04f64c073a760daf271291aebfeca7b2355b58ee9b21063ffdd09c37fcd5a5"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-03-naruto.zip",
+      "size": 186134455,
+      "sha256": "e59e95ecc0e75bf0e34a0358b8aac79d568d050c89dd162bc73d3c9126670dd7"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-04-naruto.zip",
+      "size": 174353655,
+      "sha256": "c17da7827772d81abf65075537d84c3a680b77f4ad56ab616109c1d8c5041995"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-05-dragon-ball.zip",
+      "size": 181802055,
+      "sha256": "40f30dffd9bc43345520991d8b1f28460a06ba7286b5a4d199c4709c671116fc"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-06-dragon-ball.zip",
+      "size": 186845602,
+      "sha256": "f30763e975f6488cf24abc37a20c81e8d6818839a5726a71e9b8bbe86953be77"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-07-dragon-ball.zip",
+      "size": 133022502,
+      "sha256": "9c9cfdbb95af5104b8cfea161a2f7dd93deaaab5845165e75b99268070888e76"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-08-bleach.zip",
+      "size": 188901898,
+      "sha256": "009cc92ea92ff0f5f85677a897c5c35fecc6adc2eefd2feee657e8e1a53c2b39"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-09-bleach.zip",
+      "size": 177417458,
+      "sha256": "91186d3dd528aa34df354a070e5060191922b388613684e7720de8b61bdc10a1"
+    },
+    {
+      "tag": "bop-wave2-v1",
+      "key": "BOP-Wave2-10-one-punch-man.zip",
+      "size": 53614041,
+      "sha256": "b66c9a6c9681bc78322f1d013eccd967fa92e765ae146767823989c7701a4a23"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-01-naruto.zip",
+      "size": 181211173,
+      "sha256": "f3cb533896de03559b310defd0506370f94f800a30dd07e7edcb4eb739d2022d"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-02-naruto.zip",
+      "size": 180231867,
+      "sha256": "cb40d950e206e3f3dc4ea91f1a18ddcd93b38d784a1b6bbcb975db8ee5701f35"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-03-naruto.zip",
+      "size": 166707262,
+      "sha256": "beeb92d24a043067b04031f3ad70d66a3219bdec76230f1a892bd7f3f5f9e2a7"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-04-naruto.zip",
+      "size": 173801934,
+      "sha256": "076509ef6ecd67202900cae066254314736cfd870e2a3f501e867cfe4b861431"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-05-naruto.zip",
+      "size": 33586741,
+      "sha256": "3ce529651709ba94345cb5339f098c54f2c9b3c1adf0e9928e52d5f2c23fad48"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-06-dragon-ball.zip",
+      "size": 155755824,
+      "sha256": "ca9145e52962a1c10fcb8ac6ba14b3dcdb13d9822ce6f93d47f6fb3b92ed858a"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-07-bleach.zip",
+      "size": 176499470,
+      "sha256": "b50059bd87164943f9e3bbdb6f7c06f671e8453eb030f1bfbcaa87394aba3d45"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-08-bleach.zip",
+      "size": 140457919,
+      "sha256": "6123708cf558e2d289e49c353bba4e29524bc6d8024870c003e70491d1948fa1"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-09-bleach.zip",
+      "size": 163341972,
+      "sha256": "b99f7a852e51a58df94ec68d695b1e3314e802d07ed21178b9bf9f290261f603"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-10-bleach.zip",
+      "size": 49182456,
+      "sha256": "bab86f718b2750448d9a521c75e3588caf63133d2a39967ff6c934b6450c9ae1"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-11-one-piece.zip",
+      "size": 173193563,
+      "sha256": "50a2c2eb3d5e0db4e93ea90bb00882903f7d0e48b2137f8e58c77239e2e2985c"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-12-one-piece.zip",
+      "size": 20617614,
+      "sha256": "beb509059b02014fb2eb0ddc49f17d0f201c5c85a9e0f2424bd7699621e82ff6"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-13-marvel.zip",
+      "size": 34046824,
+      "sha256": "33a8aa0030082bc6e94855d77b309e55cb8eace210b94c7d8437eff2c869fd3e"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-14-dc.zip",
+      "size": 108809996,
+      "sha256": "b105a5b1828342f2294351f3ba2a0ed56b74fd8f5f5d914df56d4ce84d890626"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-15-king-of-fighters.zip",
+      "size": 22279268,
+      "sha256": "23c6d16c44563fa30cd58a2ab0824ec4938f2c49194d9292da7e9fc27997d46c"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-16-journey-to-the-west.zip",
+      "size": 104474511,
+      "sha256": "1d8bcb17ff0c73efb378684799bc48c4aa3df488db6b9a2af59ebe6f1465a08a"
+    },
+    {
+      "tag": "bop-wave3-v1",
+      "key": "BOP-Wave3-17-yu-yu-hakusho.zip",
+      "size": 46469620,
+      "sha256": "97bdef111e1bafffa6812fbd4d43a75f9be499aa6545e0e0044108d8b771dd60"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-01-naruto.zip",
+      "size": 17208779,
+      "sha256": "cfb189ed4d81b290d9ef75ac94a8e7cd397d6999b1be06099e5f01f4e5f94b1e"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-02-dragon-ball.zip",
+      "size": 95457388,
+      "sha256": "f34535aba50712ba66d874b64a7862e4ab484b10fbe2f5a9604213b2683d8933"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-03-one-piece.zip",
+      "size": 138165750,
+      "sha256": "e6fe9291876a3574512bfb6407ac110cf2b601a58d0d6ef24d238c48e8c71748"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-04-one-punch-man.zip",
+      "size": 25554577,
+      "sha256": "dfa4850e8a9761b563a8253a1e4a698dcd9cdf2457315737c4771314b0605f18"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-05-marvel.zip",
+      "size": 184653849,
+      "sha256": "f132ee150d54ea758b529e8b2a02168cb21a270fce6678b2652434f7c3b7dcd2"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-06-marvel.zip",
+      "size": 159402485,
+      "sha256": "5a4facc8282c66ceec2351e15c6899788140c0d227793d7c4c5e922d16fc6149"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-07-dc.zip",
+      "size": 185277399,
+      "sha256": "d7d08cd7858489b52546ebc3e9795ab6c6365f7911fd5b4a7de3330553351d7f"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-08-dc.zip",
+      "size": 187602548,
+      "sha256": "cf9d925bccfc63a76f236cf46a4efad520aad67b918787cd0a508763a61cb393"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-09-dc.zip",
+      "size": 109538196,
+      "sha256": "8f12405f325130015883f25ca9f24b29cd184d413bb2bef46f2294d62b284215"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-10-king-of-fighters.zip",
+      "size": 34831672,
+      "sha256": "631d518b4e17ad5a10bdc94c0607d7f1b6a95db00134a004fd795a91ebfbfa85"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-11-sonic.zip",
+      "size": 127775198,
+      "sha256": "3dd0319241d94bdaed0f6aa2537b02c60f9e50acc896039e6f0586ea581ad790"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-12-sonic.zip",
+      "size": 65160183,
+      "sha256": "dbb302f6512693171581bd769a666a5e5690d1576087c54681ed7e4dc3c9ddb1"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-13-baki.zip",
+      "size": 48962614,
+      "sha256": "335691b0969298de090e14ae6b3ee08164854aeb7f4777fbb5ff419c1c5a4e62"
+    },
+    {
+      "tag": "bop-wave4-v1",
+      "key": "BOP-Wave4-14-crossover.zip",
+      "size": 25509244,
+      "sha256": "2e853aaa9a23e04be3c93cf8d5168ca19806e5c6835f718850f9745aa7cd4d40"
     }
   ]
 }

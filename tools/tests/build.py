@@ -27,6 +27,7 @@ def tool(name):
 native = tool('optimize-native')
 promotion = tool('build-promotion-v4')
 cloud = tool('cloudflare-assets')
+prepare = tool('prepare-native')
 
 
 class IncrementalBuild(unittest.TestCase):
@@ -37,6 +38,137 @@ class IncrementalBuild(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, BOP_MEDIA_CACHE='.bop-media-cache',
                                      BOP_RANGE_CACHE='.bop-range-cache'))
         self.addCleanup(native.previous_zip_entries.cache_clear)
+
+    def test_verified_fighter_download_budget(self):
+        key = 'zangetsu_kuro_v2'
+        row = dict(id=key, universal=True, archiveSHA256='a'*64,
+                   installedBytes=168484572)
+        self.assertEqual(native.fighter_download_limit_mib(key),100)
+        limit = native.fighter_download_limit_mib(key,{key:row})
+        self.assertEqual(limit,202)
+        self.assertGreater(limit * 1024**2,106.4 * 1024**2)
+        for change in (dict(archiveSHA256='bad'),dict(universal=False),
+                       dict(installedBytes=-1),dict(installedBytes=700*1024**2),
+                       dict(id='another_fighter'),dict(installedBytes=True)):
+            self.assertEqual(native.fighter_download_limit_mib(key,{key:dict(row,**change)}),100)
+        self.assertEqual(native.fighter_download_limit_mib('gogeta'),200)
+
+    def test_mega_mixed_cpu_route(self):
+        body = ('type = ChangeState\ntriggerall = Power >= 1000\n'
+                'triggerall = NumHelper(99000) = 0\n'
+                'trigger1 = ((!AILevel) && (command = "skill_1"))\n'
+                'trigger2 = ((AILevel) && (P2BodyDist X <= 80))\n'
+                'trigger2 = P2BodyDist Y = [-45,5]\n'
+                'trigger3 = ((AILevel) && (partner, Ctrl))\nvalue = 1000\n')
+        item = {'reviewedMegaRoute': True, 'universalEvidence': {'attack': True, 'literalCost': 1000}}
+        clone = native.bop50_clone('brook_inseph', 'special', 1000, body, item)
+        self.assertIsNotNone(clone)
+        for gate in ('Power >= 1000','NumHelper(99000) = 0','P2BodyDist X <= 80','P2BodyDist Y = [-45,5]'):
+            self.assertIn(gate,clone)
+        self.assertNotIn('command',clone)
+        self.assertNotIn('partner',clone)
+        self.assertIsNone(native.bop_mega_cpu_body(body.replace('Power >= 1000','var(1) := 1'),1000))
+
+    def test_mega_sakura_dispatch_isolated_scratch_variable(self):
+        path = Path('main.cns')
+        raw = ('[Statedef -1]\n[State 0]\ntype = ChangeState\n'
+               'triggerall = NumHelper(30990)\n'
+               'trigger1 = (((ailevel) && (P2BodyDist X <= 45)) || ((!ailevel) && (command = "skill_1")))\n'
+               'trigger1 = Power >= 1000\ntrigger1 = var(54) := 1000\n'
+               'value = var(54)\n'
+               '[Statedef 1000]\nmovetype = A\n[State 0]\ntype = HitDef\nattr = S, SA\n')
+        path.write_text(raw)
+        routes = native.bop_mega_sakura_routes('sakura_damaylor',[path])
+        self.assertEqual([n for n,_,_,_ in routes],[1000])
+        catalog = native.bop30_discover(Path('.'),[path],{},routes)
+        catalog = native.bop50_discover([path],catalog,routes)
+        native.bop_mega_catalog('sakura_damaylor',catalog)
+        self.assertTrue(catalog[1000]['reviewedMegaRoute'])
+        clone = native.bop50_clone('sakura_damaylor','special',1000,routes[0][3],catalog[1000])
+        self.assertIsNotNone(clone)
+        self.assertIn('Power >= 1000',clone)
+        self.assertIn('NumHelper(30990)',clone)
+        self.assertNotIn(':=',clone)
+        self.assertEqual(path.read_text(),raw)
+        path.write_text(raw+'\n[State 0]\ntype = Null\ntrigger1 = var(54) = 1000\n')
+        self.assertEqual(native.bop_mega_sakura_routes('sakura_damaylor',[path]),[])
+
+    def test_mega_neji_review_requires_actual_attack(self):
+        catalog = {1500: {'universalEvidence': {'attack': False}}}
+        native.bop_mega_catalog('neji_gabrieldra',catalog)
+        self.assertNotIn('reviewedMegaRoute',catalog[1500])
+        catalog[1500]['universalEvidence']['attack'] = True
+        native.bop_mega_catalog('neji_gabrieldra',catalog)
+        body = ('type = ChangeState\ntriggerall = command = "b" && power >= 400\n'
+                'trigger1 = statetype = C\ntrigger1 = ctrl\nvalue = 1500\n')
+        clone = native.bop50_clone('neji_gabrieldra','special',1500,body,catalog[1500])
+        self.assertIsNotNone(clone)
+        self.assertIn('power >= 400',clone)
+        self.assertIn('statetype = C',clone)
+
+    def test_reviewed_sasuke_scalar_scale(self):
+        key = 'sasuke_the_last_vegetto'
+        for field in ('xscale', 'yscale'):
+            self.assertEqual(native.bop50_scalar_scale(key, field, '.7,7'), 0.7)
+            self.assertEqual(native.bop50_scalar_scale('other', field, '0.8'), 0.8)
+            with self.assertRaisesRegex(ValueError, 'invalid'):
+                native.bop50_scalar_scale('other', field, '.7,7')
+            with self.assertRaisesRegex(ValueError, 'unsafe'):
+                native.bop50_scalar_scale(key, field, '0')
+        folder = Path(key)
+        folder.mkdir()
+        cns = folder / 'Sasuke.cns'
+        raw = '[Size]\nxscale = .7,7\nyscale = .7,7\n'
+        cns.write_text(raw)
+        def measure(d, refs, **kwargs):
+            data = cns.read_text()
+            sec = native.bop50_section(data, 'size')
+            return cns, data, sec, 0.7, 0.7, 60.0, 1
+        with patch.object(native, 'bop50_measure', side_effect=measure):
+            report = native.bop50_scale(folder, {}, 60.0, exact=True)
+        self.assertEqual(report['factor'], 1.0)
+        self.assertNotIn('.7,7', cns.read_text())
+        self.assertEqual(native._bop25_field(cns.read_text(), 'xscale'), '0.70000')
+        self.assertEqual(native._bop25_field(cns.read_text(), 'yscale'), '0.70000')
+
+    def test_reviewed_mugen_aliases_fail_closed(self):
+        folder = Path('fighter')
+        folder.mkdir()
+        definition = folder / 'fighter.def'
+        common = folder / 'common1.dll'
+        ai = folder / 'AI.dat'
+        script = b'[Statedef 0]\ntype = S\n'
+        ai_script = b'[Statedef -1]\n'
+        definition.write_text('[Files]\ncns = common1.dll\nstcommon = common1.dll\nst1 = AI.dat\n')
+        common.write_bytes(script)
+        ai.write_bytes(ai_script)
+        reviewed = {'fixture': (
+            ('common1.dll', '.cns', hashlib.sha256(script).hexdigest()),
+            ('AI.dat', '.cns', hashlib.sha256(ai_script).hexdigest()),
+        )}
+        with patch.object(prepare, 'REVIEWED_MEGA_ALIASES', reviewed):
+            prepare.normalize_mega_aliases('fixture', folder, definition)
+        refs = prepare.read_def(definition)['files']
+        self.assertEqual(refs['cns'], refs['stcommon'])
+        self.assertEqual((folder / refs['cns']).read_bytes(), script)
+        self.assertEqual((folder / refs['st1']).read_bytes(), ai_script)
+        self.assertFalse(common.exists())
+        self.assertFalse(ai.exists())
+
+        definition.write_text('[Files]\nstcommon = common1.dll\n')
+        binary = b'MZ\x00\x01'
+        common.write_bytes(binary)
+        with patch.object(prepare, 'REVIEWED_MEGA_ALIASES', {'fixture': (
+            ('common1.dll', '.cns', hashlib.sha256(binary).hexdigest()),
+        )}):
+            with self.assertRaisesRegex(ValueError, 'not supported MUGEN data'):
+                prepare.normalize_mega_aliases('fixture', folder, definition)
+        self.assertEqual(common.read_bytes(), binary)
+        with patch.object(prepare, 'REVIEWED_MEGA_ALIASES', {'fixture': (
+            ('common1.dll', '.cns', hashlib.sha256(script).hexdigest()),
+        )}):
+            with self.assertRaisesRegex(ValueError, 'content changed'):
+                prepare.normalize_mega_aliases('fixture', folder, definition)
 
     def test_sparse_pcx_menu_tracks_inherited_palettes(self):
         # An unused frame, a private palette, then a portrait inheriting it.

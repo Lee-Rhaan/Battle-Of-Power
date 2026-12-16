@@ -477,8 +477,25 @@ BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {
 }
 
 
-def fighter_download_limit_mib(fighter_id):
-    return BOP_FIGHTER_DOWNLOAD_LIMITS_MIB.get(fighter_id, 100)
+def fighter_download_limit_mib(fighter_id, verified_sources=None):
+    # The importer has already verified the complete archive digest, every
+    # part and the 600 MiB expanded-source bound. A fixed compressed-download
+    # cap should not reject a large verified fighter after successful tuning.
+    # Preserve the older default/explicit allowances for unverified metadata.
+    baseline = BOP_FIGHTER_DOWNLOAD_LIMITS_MIB.get(fighter_id, 100)
+    row = (verified_sources or {}).get(fighter_id, {})
+    if row.get('id') != fighter_id or row.get('universal') is not True:
+        return baseline
+    digest = row.get('archiveSHA256')
+    size = row.get('installedBytes')
+    if (not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)
+            or type(size) is not int or not 0 < size <= 601 * 1024**2):
+        return baseline
+    # Allow for independently compressed blocks, added state controllers and
+    # lossless media conversion. This is an integrity bound derived from the
+    # measured installed source, not a fixed limit on cinematic content.
+    source_mib = (size + 1024**2 - 1) // 1024**2
+    return max(baseline, source_mib + max(32, (source_mib + 3) // 4))
 
 
 def split_candidate(path, size):
@@ -643,15 +660,23 @@ def package(web):
     indexed={e['path'].casefold():e for e in entries}
     if len(indexed)!=len(entries):raise ValueError('Generated resource path conflicts with supplied archive')
     bypath22={e['path']:e for e in entries};fighter_budgets=[]
+    roster_path=web/'roster-status.json'
+    verified_sources={}
+    if roster_path.is_file():
+        verified_sources={row['id']:row for row in json.loads(roster_path.read_text()).get('expansion',[])}
+    over_budget=[]
     for group in groups:
         if group['kind']!='fighter':continue
         assets={e['sha']:e for path in group['paths'] if (e:=bypath22[path]) and not e.get('ranges')}
         total=sum(e['bytes'] for e in assets.values())
-        limit=fighter_download_limit_mib(group["id"])
-        if total>limit*1024**2:raise ValueError(f"Fighter {group['id']} requires {total/1048576:.1f} MiB; exceeds {limit} MiB download budget. Optimise pack before publishing.")
+        limit=fighter_download_limit_mib(group["id"], verified_sources)
+        if total>limit*1024**2:
+            over_budget.append(f"{group['id']}: {total/1048576:.1f} MiB > {limit} MiB source-derived budget")
         primary=sum(bypath22[p].get('rangeBytes',bypath22[p]['bytes']) for p in group['primary'])
         fighter_budgets.append({'id':group['id'],'installedBytes':total,'primaryBytes':primary,'limitMiB':limit,'overTarget':total>20*1024**2})
         if total>20*1024**2:print(f"Download budget warning: {group['id']} {total/1048576:.1f} MiB (target <=20 MiB)")
+    if over_budget:
+        raise ValueError('Fighter packaging budgets exceeded:\n'+'\n'.join(over_budget))
     # Bundle many small core assets in a single hashed transfer, leaving individual blobs as a safe fallback.
     small=[e for e in entries if core_member(e)]
     pack=bytearray(); packed=[]; packed_hashes=set()
@@ -3085,7 +3110,7 @@ def bop27_portrait(data,wanted=None):
 def bop27_layout(roster):
     keys=bop27_roster(roster);slots=len(keys)
     if slots<1:raise ValueError('No roster')
-    cols=5 if slots<=25 else 8 if slots<=64 else 10;rows=math.ceil(slots/cols);gap=9 if slots<=25 else 5
+    cols=5 if slots<=25 else 8 if slots<=64 else 10 if slots<=170 else 20;rows=math.ceil(slots/cols);gap=9 if slots<=25 else 5
     cellw=min(136,(730-(cols-1)*gap)//cols);cellh=min(130,(475-(rows-1)*gap)//rows)
     if min(cellw,cellh)<22:raise ValueError('Roster requires paging')
     width=cols*cellw+(cols-1)*gap;height=rows*cellh+(rows-1)*gap
@@ -3506,7 +3531,7 @@ BOP30_PERSONALITIES={
 }
 BOP30_GENERIC=('Adaptive',12,12,8,12,12,10)
 
-def bop30_discover(directory,files,known):
+def bop30_discover(directory,files,known,extra_routes=()):
     defs={};blocks={};routes={};catalog={}
     for p in files:
         for _,_,n,k,h,b in _bop25_blocks(p.read_bytes().decode('latin1')):
@@ -3519,6 +3544,8 @@ def bop30_discover(directory,files,known):
                 dest=_bop25_field(b,'value')
                 if dest.isdigit() and int(dest)>0:
                     routes.setdefault(int(dest),[]).append((p,h,b))
+    for n,path,h,b in extra_routes:
+        routes.setdefault(n,[]).append((path,h,b))
     names={n:k for k,nums in known.items() for n in nums}
     banned=re.compile(r'\b(?:debug|cheat|test\s*mode|disabled|unused|cancel|exit|revert|detransform|deactivate|intro|winpose|taunt)\b',re.I)
     patterns={
@@ -4989,9 +5016,11 @@ def apply_bop28(upstream):
             for seq in known.values():
                 if n in seq:seq.remove(n)
             if kind in BOP30_KINDS:known.setdefault(kind,[]).append(n)
-        catalog=bop30_discover(directory,files,known)
+        mega_routes=bop_mega_sakura_routes(key,files) if key in BOP50_KEYS else []
+        catalog=bop30_discover(directory,files,known,mega_routes)
         if key in BOP50_KEYS:
-            catalog=bop50_discover(files,catalog)
+            catalog=bop50_discover(files,catalog,mega_routes)
+            bop_mega_catalog(key,catalog)
             bopdb_forms(key,files,catalog)
             bopbleach_hints(key,files,catalog)
         if key in BOP_BEN_FORMS:
@@ -5028,6 +5057,8 @@ def apply_bop28(upstream):
                 tr=bop28_triggers(b);txt=' '.join(x for _,x in tr)
                 if not re.search(r'\bailevel\b|\bcommand\b',txt,re.I):continue
                 candidates.setdefault(int(v),[]).append((path,h,b))
+        for n,path,h,b in mega_routes:
+            candidates.setdefault(n,[]).append((path,h,b))
         r=bop30_profile(key,{**{kind:[] for kind in BOP30_KINDS},'reserve':0,'chargeExit':0,'commandFallback':[],'skipped':[],'catalog':list(catalog.values())}); new=[]
         if key in BOP43_ROUTES:r['expansionTuned']=True
         if key in BOP50_KEYS:
@@ -6262,6 +6293,20 @@ def bop_idle_measurements(keys,sizes,visible_heights,visible):
     return frames,canvases,sources,disagreements
 
 
+def bop50_scalar_scale(key, field, value):
+    # Reviewed source typo in The Last Sasuke: both scalar fields contain
+    # an extra comma-separated 7. Retain the authored leading 0.7 scale.
+    if key == 'sasuke_the_last_vegetto' and field in ('xscale', 'yscale') and value == '.7,7':
+        value = '0.7'
+    try:
+        scale = float(value)
+    except ValueError as exc:
+        raise ValueError(f'{key}: invalid {field}={value!r}') from exc
+    if not 0.01 <= scale <= 10:
+        raise ValueError(f'{key}: unsafe {field}={value!r}')
+    return scale
+
+
 def bop50_measure(d,refs,visible=True,details=None):
     import statistics
     data=bop27_path(d,refs['sprite']).read_bytes();sizes=bop50_sprite_sizes(data)
@@ -6275,9 +6320,7 @@ def bop50_measure(d,refs,visible=True,details=None):
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
     if not sec:raise ValueError('No CNS Size section')
     def scale(k):
-        v=_bop25_field(sec[2],k) or '1';x=float(v)
-        if not 0.01<=x<=10:raise ValueError('Unsafe scale '+v)
-        return x
+        return bop50_scalar_scale(d.name, k, _bop25_field(sec[2],k) or '1')
     sx,sy=scale('xscale'),scale('yscale')
     definition=(d/(d.name+'.def')).read_text(encoding='latin1');info=bop50_section(definition,'info')
     coord=_bop25_field(info[2],'localcoord') if info else ''
@@ -6297,7 +6340,8 @@ def bop50_scale(d,refs,target,exact=False):
     # extreme outliers are flagged for review rather than arbitrarily multiplied.
     ratio=1.0 if (target*.98<=h<=target*1.02 if exact else target*.85<=h<=target*1.15) else target/h
     if not .20<=ratio<=3.:raise ValueError(f'{d.name}: idle height {h:.1f} requires unsupported {ratio:.2f}x scale')
-    if ratio!=1:
+    repaired_scale = d.name == 'sasuke_the_last_vegetto' and any(_bop25_field(sec[2], field) == '.7,7' for field in ('xscale', 'yscale'))
+    if ratio!=1 or repaired_scale:
         body=_bop25_set(_bop25_set(sec[2],'xscale',f'{sx*ratio:.5f}'),'yscale',f'{sy*ratio:.5f}')
         # Engine reads head/mid/draw anchors as world coordinates; unlike AIR
         # collision boxes it does not multiply these by CNS sprite scale.
@@ -6306,7 +6350,7 @@ def bop50_scale(d,refs,target,exact=False):
             if new is not None:body=_bop25_set(body,field,new)
         p.write_bytes((raw[:sec[0]]+body+raw[sec[1]:]).encode('latin1'))
     # Re-read the actual serialized CNS scale, including rounding and defaults.
-    after=bop50_measure(d,refs)[5] if ratio!=1 else h
+    after=bop50_measure(d,refs)[5] if ratio!=1 or repaired_scale else h
     if exact and abs(after-target)>target*.0201:
         raise ValueError(f'{d.name}: written height {after:.3f} misses reference {target:.3f}')
     return {**details,'idleHeight320':round(h,2),'target':round(target,2),'after':round(after,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
@@ -8540,7 +8584,98 @@ def bop_legends_selftest():
     print('Legends native route static regression passed',flush=True)
 
 
-def bop50_discover(files,catalog):
+# Source-reviewed native entries for mega-expansion fighters. Still require a
+# unique local destination and genuine attack or meter evidence.
+BOP_MEGA_REVIEWED_ROUTES = {
+    'brook_inseph': {'super': (1400,1500,3000), 'special': (1000,1100,1200,1300)},
+    'sado_inseph': {'super': (1200,1400,3000), 'special': (1000,1100,1300,1500)},
+    'kaguya_babydesu': {'super': (3000,3100), 'special': (1000,1200,1300,1400,1500), 'charge': (9500,)},
+    'tsunade_babydesu': {'super': (3000,), 'special': (1000,1200,1300,1400,1500)},
+    'sasuke_fms': {'super': (3000,3030,3100), 'special': (1000,1100,1200,1300,1500,1600), 'charge': (9500,)},
+    'sakura_damaylor': {'super': (1500,1600,3000), 'special': (1000,1200,1400)},
+    'neji_gabrieldra': {'special': (1500,)},
+}
+
+
+def bop_mega_entry_body(body, common, groups, destination):
+    out = '\ntype = '+_bop25_field(body,'type')+'\n'
+    out += ''.join('triggerall = '+value+'\n' for value in common)
+    out += ''.join(''.join(f'trigger{i} = {value}\n' for value in group)
+                   for i, group in enumerate(groups, 1))
+    out += 'value = '+str(destination)+'\n'
+    for field in ('ctrl','anim','persistent'):
+        value = _bop25_field(body,field)
+        if value:
+            if ':=' in value:return None
+            out += field+' = '+value+'\n'
+    return out
+
+
+def bop_mega_cpu_body(body, destination):
+    common=[]; groups={}
+    for field, value in bop28_triggers(body):
+        if field=='triggerall':common.append(value)
+        else:groups.setdefault(field,[]).append(value)
+    forbidden=r'(?i)\b(?:command|partner|debug|cheat|testmode)\b|:='
+    if any(re.search(forbidden,value) for value in common):return None
+    keep=[]
+    for group in groups.values():
+        conditions=' '.join(group)
+        # Drop entire human/team/side-effect branches. Keep every predicate
+        # from each eligible original CPU branch, including its randomness.
+        if re.search(forbidden,conditions) or re.search(r'(?i)!\s*ailevel|\bailevel\s*(?:=|<=)\s*0\b',conditions):continue
+        if re.search(r'(?i)\(\s*ailevel\s*\)|\bailevel\s*>\s*0\b',conditions):
+            keep.append(group)
+    return bop_mega_entry_body(body,common,keep,destination) if keep else None
+
+
+def bop_mega_sakura_routes(key, files):
+    if key!='sakura_damaylor':return []
+    # Var(54) is a scratch destination, not a persistent form flag. Model
+    # literal CPU branches without altering the original dispatcher.
+    var54=r'(?i)\bvar\s*\(\s*54\s*\)'
+    raw_files=[(path,path.read_text(encoding='latin1')) for path in files]
+    total=sum(len(re.findall(var54,raw)) for _,raw in raw_files)
+    dispatchers=[(path,h,b) for path,raw in raw_files
+                 for _,_,n,k,h,b in _bop25_blocks(raw)
+                 if k=='state' and n in (-1,-2,-3)
+                 and _bop25_field(b,'type').lower()=='changestate'
+                 and re.fullmatch(var54,_bop25_field(b,'value'))]
+    if len(dispatchers)!=1:return []
+    path,header,body=dispatchers[0]
+    if total!=len(re.findall(var54,body)):return []
+    common=[];groups={}
+    for field,value in bop28_triggers(body):
+        if field=='triggerall':common.append(value)
+        else:groups.setdefault(field,[]).append(value)
+    if any(re.search(var54,v) for v in common):return []
+    reviewed={n for seq in BOP_MEGA_REVIEWED_ROUTES[key].values() for n in seq}
+    split=re.compile(r'(?i)^\(\s*(\(\s*\(\s*ailevel\s*\).*?\))\s*\|\|\s*\(\s*\(\s*!\s*ailevel\s*\)\s*&&\s*\(\s*command\s*=\s*"[^"]+"\s*\)\s*\)\s*\)$')
+    out=[]
+    for conditions in groups.values():
+        if len(conditions)<3:continue
+        assignment=re.fullmatch(var54+r'\s*:=\s*(\d+)',conditions[-1])
+        if not assignment or int(assignment[1]) not in reviewed:continue
+        n=int(assignment[1])
+        ai=split.fullmatch(conditions[0])
+        if not ai or any(re.search(var54,v) for v in conditions[:-1]):continue
+        virtual=bop_mega_entry_body(body,common,[[ai[1],*conditions[1:-1]]],n)
+        if virtual and bop_mega_cpu_body(virtual,n):
+            out.append((n,path,header,virtual))
+    return out
+
+
+def bop_mega_catalog(key,catalog):
+    for kind,numbers in BOP_MEGA_REVIEWED_ROUTES.get(key,{}).items():
+        for n in numbers:
+            item=catalog.get(n,{})
+            ev=item.get('universalEvidence',{})
+            evidence=ev.get('positiveMeter') if kind=='charge' else ev.get('attack')
+            if evidence:
+                item.update(kind=kind,candidate=True,reviewedMegaRoute=True)
+
+
+def bop50_discover(files,catalog,extra_routes=()):
     defs={};blocks={};entries={};command_names=set()
     for p in files:
         if p.suffix.lower()=='.cmd':
@@ -8554,6 +8689,8 @@ def bop50_discover(files,catalog):
             if k=='statedef' and n>=0:defs.setdefault(n,[]).append(b)
             elif k=='state' and n>=0:blocks.setdefault(n,[]).append(b)
             elif k=='state' and n in (-1,-2,-3) and typ in ('changestate','selfstate') and v.isdigit():entries.setdefault(int(v),[]).append((h,b))
+    for n,path,h,b in extra_routes:
+        entries.setdefault(n,[]).append((h,b))
     def evidence(n):
         visited={n};todo=[n];found=set();writes=set();paid=0;gain=False;attrs=set()
         for depth in range(4):
@@ -8601,6 +8738,9 @@ def bop50_discover(files,catalog):
 def bop50_clone(key,kind,num,body,item):
     if key=='ben_master_control' and num==10000:return None # manual Omnitrix menu is not a CPU route
     if key=='ben_ultimate_alien' and num==301:return None # stale selector, native 300 is authoritative
+    if item.get('reviewedMegaRoute') and key!='neji_gabrieldra':
+        body=bop_mega_cpu_body(body,num)
+        if body is None:return None
     tr=' '.join(x for _,x in bop28_triggers(body));manual=bool(re.search(r'(?i)\bcommand\b',tr))
     if re.search(r'(?i):=|\b(?:debug|cheat|testmode|partner)\b',tr) or not re.search(r'(?i)\b(?:command|ailevel)\b',tr):return None
     if item.get('reviewedLegendsRoute'):

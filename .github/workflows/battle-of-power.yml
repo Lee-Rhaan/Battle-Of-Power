@@ -217,8 +217,16 @@ jobs:
           key: bop-release-sources-v1-${{ runner.os }}-${{ hashFiles('tools/release-character-sources.json') }}
           restore-keys: |
             bop-release-sources-v1-${{ runner.os }}-
+      - name: Reserve disk for expanded roster on hosted runner
+        if: steps.native_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        run: |
+          # Fixed SDK directories on the ephemeral hosted runner only.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h .
       - name: Fetch and verify public GitHub release character sources
         if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true'
+        env:
+          BOP_STREAM_MEGA_RELEASES: '1'
         run: python3 tools/release-character-sources.py materialize
       # The release ZIPs alone are over 2 GiB. Avoid evicting shared
       # conversion results to save a copy that only this PR could restore.
@@ -232,6 +240,13 @@ jobs:
       - name: Prepare roster (Git and verified release archives)
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: python3 tools/prepare-native.py _fiiight mugen-packs
+      - name: Reclaim release parts after verified roster installation
+        if: steps.native_cache.outputs.cache-hit != 'true'
+        run: |
+          # Git excludes tracked source files from cleanup. Use fixed pathspecs
+          # instead of deleting paths discovered by a script.
+          git clean -f -- 'mugen-packs/*.part' 'mugen-packs/universal-*.json'
+          df -h .
       - name: Optimize character assets and patch native loaders
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         env:
