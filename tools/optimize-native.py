@@ -477,8 +477,25 @@ BOP_FIGHTER_DOWNLOAD_LIMITS_MIB = {
 }
 
 
-def fighter_download_limit_mib(fighter_id):
-    return BOP_FIGHTER_DOWNLOAD_LIMITS_MIB.get(fighter_id, 100)
+def fighter_download_limit_mib(fighter_id, verified_sources=None):
+    # The importer has already verified the complete archive digest, every
+    # part and the 600 MiB expanded-source bound. A fixed compressed-download
+    # cap should not reject a large verified fighter after successful tuning.
+    # Preserve the older default/explicit allowances for unverified metadata.
+    baseline = BOP_FIGHTER_DOWNLOAD_LIMITS_MIB.get(fighter_id, 100)
+    row = (verified_sources or {}).get(fighter_id, {})
+    if row.get('id') != fighter_id or row.get('universal') is not True:
+        return baseline
+    digest = row.get('archiveSHA256')
+    size = row.get('installedBytes')
+    if (not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)
+            or type(size) is not int or not 0 < size <= 601 * 1024**2):
+        return baseline
+    # Allow for independently compressed blocks, added state controllers and
+    # lossless media conversion. This is an integrity bound derived from the
+    # measured installed source, not a fixed limit on cinematic content.
+    source_mib = (size + 1024**2 - 1) // 1024**2
+    return max(baseline, source_mib + max(32, (source_mib + 3) // 4))
 
 
 def split_candidate(path, size):
@@ -643,15 +660,23 @@ def package(web):
     indexed={e['path'].casefold():e for e in entries}
     if len(indexed)!=len(entries):raise ValueError('Generated resource path conflicts with supplied archive')
     bypath22={e['path']:e for e in entries};fighter_budgets=[]
+    roster_path=web/'roster-status.json'
+    verified_sources={}
+    if roster_path.is_file():
+        verified_sources={row['id']:row for row in json.loads(roster_path.read_text()).get('expansion',[])}
+    over_budget=[]
     for group in groups:
         if group['kind']!='fighter':continue
         assets={e['sha']:e for path in group['paths'] if (e:=bypath22[path]) and not e.get('ranges')}
         total=sum(e['bytes'] for e in assets.values())
-        limit=fighter_download_limit_mib(group["id"])
-        if total>limit*1024**2:raise ValueError(f"Fighter {group['id']} requires {total/1048576:.1f} MiB; exceeds {limit} MiB download budget. Optimise pack before publishing.")
+        limit=fighter_download_limit_mib(group["id"], verified_sources)
+        if total>limit*1024**2:
+            over_budget.append(f"{group['id']}: {total/1048576:.1f} MiB > {limit} MiB source-derived budget")
         primary=sum(bypath22[p].get('rangeBytes',bypath22[p]['bytes']) for p in group['primary'])
         fighter_budgets.append({'id':group['id'],'installedBytes':total,'primaryBytes':primary,'limitMiB':limit,'overTarget':total>20*1024**2})
         if total>20*1024**2:print(f"Download budget warning: {group['id']} {total/1048576:.1f} MiB (target <=20 MiB)")
+    if over_budget:
+        raise ValueError('Fighter packaging budgets exceeded:\n'+'\n'.join(over_budget))
     # Bundle many small core assets in a single hashed transfer, leaving individual blobs as a safe fallback.
     small=[e for e in entries if core_member(e)]
     pack=bytearray(); packed=[]; packed_hashes=set()

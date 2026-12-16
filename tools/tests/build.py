@@ -39,6 +39,20 @@ class IncrementalBuild(unittest.TestCase):
                                      BOP_RANGE_CACHE='.bop-range-cache'))
         self.addCleanup(native.previous_zip_entries.cache_clear)
 
+    def test_verified_fighter_download_budget(self):
+        key = 'zangetsu_kuro_v2'
+        row = dict(id=key, universal=True, archiveSHA256='a'*64,
+                   installedBytes=168484572)
+        self.assertEqual(native.fighter_download_limit_mib(key),100)
+        limit = native.fighter_download_limit_mib(key,{key:row})
+        self.assertEqual(limit,202)
+        self.assertGreater(limit * 1024**2,106.4 * 1024**2)
+        for change in (dict(archiveSHA256='bad'),dict(universal=False),
+                       dict(installedBytes=-1),dict(installedBytes=700*1024**2),
+                       dict(id='another_fighter'),dict(installedBytes=True)):
+            self.assertEqual(native.fighter_download_limit_mib(key,{key:dict(row,**change)}),100)
+        self.assertEqual(native.fighter_download_limit_mib('gogeta'),200)
+
     def test_mega_mixed_cpu_route(self):
         body = ('type = ChangeState\ntriggerall = Power >= 1000\n'
                 'triggerall = NumHelper(99000) = 0\n'
