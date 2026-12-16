@@ -6262,6 +6262,20 @@ def bop_idle_measurements(keys,sizes,visible_heights,visible):
     return frames,canvases,sources,disagreements
 
 
+def bop50_scalar_scale(key, field, value):
+    # Reviewed source typo in The Last Sasuke: both scalar fields contain
+    # an extra comma-separated 7. Retain the authored leading 0.7 scale.
+    if key == 'sasuke_the_last_vegetto' and field in ('xscale', 'yscale') and value == '.7,7':
+        value = '0.7'
+    try:
+        scale = float(value)
+    except ValueError as exc:
+        raise ValueError(f'{key}: invalid {field}={value!r}') from exc
+    if not 0.01 <= scale <= 10:
+        raise ValueError(f'{key}: unsafe {field}={value!r}')
+    return scale
+
+
 def bop50_measure(d,refs,visible=True,details=None):
     import statistics
     data=bop27_path(d,refs['sprite']).read_bytes();sizes=bop50_sprite_sizes(data)
@@ -6275,9 +6289,7 @@ def bop50_measure(d,refs,visible=True,details=None):
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
     if not sec:raise ValueError('No CNS Size section')
     def scale(k):
-        v=_bop25_field(sec[2],k) or '1';x=float(v)
-        if not 0.01<=x<=10:raise ValueError('Unsafe scale '+v)
-        return x
+        return bop50_scalar_scale(d.name, k, _bop25_field(sec[2],k) or '1')
     sx,sy=scale('xscale'),scale('yscale')
     definition=(d/(d.name+'.def')).read_text(encoding='latin1');info=bop50_section(definition,'info')
     coord=_bop25_field(info[2],'localcoord') if info else ''
@@ -6297,7 +6309,8 @@ def bop50_scale(d,refs,target,exact=False):
     # extreme outliers are flagged for review rather than arbitrarily multiplied.
     ratio=1.0 if (target*.98<=h<=target*1.02 if exact else target*.85<=h<=target*1.15) else target/h
     if not .20<=ratio<=3.:raise ValueError(f'{d.name}: idle height {h:.1f} requires unsupported {ratio:.2f}x scale')
-    if ratio!=1:
+    repaired_scale = d.name == 'sasuke_the_last_vegetto' and any(_bop25_field(sec[2], field) == '.7,7' for field in ('xscale', 'yscale'))
+    if ratio!=1 or repaired_scale:
         body=_bop25_set(_bop25_set(sec[2],'xscale',f'{sx*ratio:.5f}'),'yscale',f'{sy*ratio:.5f}')
         # Engine reads head/mid/draw anchors as world coordinates; unlike AIR
         # collision boxes it does not multiply these by CNS sprite scale.
@@ -6306,7 +6319,7 @@ def bop50_scale(d,refs,target,exact=False):
             if new is not None:body=_bop25_set(body,field,new)
         p.write_bytes((raw[:sec[0]]+body+raw[sec[1]:]).encode('latin1'))
     # Re-read the actual serialized CNS scale, including rounding and defaults.
-    after=bop50_measure(d,refs)[5] if ratio!=1 else h
+    after=bop50_measure(d,refs)[5] if ratio!=1 or repaired_scale else h
     if exact and abs(after-target)>target*.0201:
         raise ValueError(f'{d.name}: written height {after:.3f} misses reference {target:.3f}')
     return {**details,'idleHeight320':round(h,2),'target':round(target,2),'after':round(after,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
