@@ -3085,7 +3085,7 @@ def bop27_portrait(data,wanted=None):
 def bop27_layout(roster):
     keys=bop27_roster(roster);slots=len(keys)
     if slots<1:raise ValueError('No roster')
-    cols=5 if slots<=25 else 8 if slots<=64 else 10;rows=math.ceil(slots/cols);gap=9 if slots<=25 else 5
+    cols=5 if slots<=25 else 8 if slots<=64 else 10 if slots<=170 else 20;rows=math.ceil(slots/cols);gap=9 if slots<=25 else 5
     cellw=min(136,(730-(cols-1)*gap)//cols);cellh=min(130,(475-(rows-1)*gap)//rows)
     if min(cellw,cellh)<22:raise ValueError('Roster requires paging')
     width=cols*cellw+(cols-1)*gap;height=rows*cellh+(rows-1)*gap
