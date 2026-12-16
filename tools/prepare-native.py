@@ -370,7 +370,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
     match=re.search(r'(?im)^\s*randomselect\s*(?:;[^\n]*)?$', original)
     if not match: raise ValueError('Expected existing randomselect entry')
     # Stage everything in temporary storage before changing the native roster.
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=content) as tmp:
         tmp=Path(tmp); staged=tmp/'chars'; staged.mkdir(); new={}; audit=[]
         for row in fighters:
             key=row['id']
@@ -393,6 +393,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
                         if hashlib.sha256(data).hexdigest()!=part['sha256']: raise ValueError(f'{name}: hash mismatch')
                         out.write(data);h.update(data)
                 if h.hexdigest()!=expected: raise ValueError(f'{key}: archive hash mismatch')
+            archive_bytes=archive.stat().st_size
             ref=install(archive,key,staged); target=staged/key
             if universal:
                 # Native director keys and the portrait loader use the DEF stem.
@@ -425,7 +426,8 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             if universal and key == 'saitama':stabilize_saitama(target,files)
             if universal and key == 'garou':balance_garou(target)
             if universal and key == 'ichigo':repair_ichigo_actions(target,files)
-            new[key]=ref; audit.append({'id':key,'archiveBytes':archive.stat().st_size,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
+            new[key]=ref; audit.append({'id':key,'archiveBytes':archive_bytes,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
+            if archive.parent==tmp: archive.unlink()
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
         if motif.is_file() and not universal:
@@ -434,10 +436,10 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             if 'rows' in info and 'columns' in info:
                 if int(info['rows'])*int(info['columns']) < len(status['roster'])+len(new)+1:
                     raise ValueError('Character selection grid too small')
-        if universal and len(status['roster'])+len(new)+1>170:raise ValueError('Native selection grid capacity reached; paging upgrade required')
+        if universal and len(status['roster'])+len(new)+1>320:raise ValueError('Native selection grid capacity reached (320 slots)')
         for key in new:
             if (dest/key).exists(): raise ValueError(f'{key}: destination already exists')
-        for key in new: shutil.copytree(staged/key,dest/key)
+        for key in new: (staged/key).rename(dest/key)
         entries=''.join(f'{ref}, stages/stage0-720.def\n' for ref in new.values())
         # Retain stages, training dummy, options and existing fighter order.
         start=match.start(); insert=start
