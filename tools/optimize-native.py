@@ -8713,6 +8713,9 @@ def bop50_discover(files,catalog,extra_routes=()):
 def bop50_clone(key,kind,num,body,item):
     if key=='ben_master_control' and num==10000:return None # manual Omnitrix menu is not a CPU route
     if key=='ben_ultimate_alien' and num==301:return None # stale selector, native 300 is authoritative
+    if item.get('reviewedMegaRoute') and key!='neji_gabrieldra':
+        body=bop_mega_cpu_body(body,num)
+        if body is None:return None
     tr=' '.join(x for _,x in bop28_triggers(body));manual=bool(re.search(r'(?i)\bcommand\b',tr))
     if re.search(r'(?i):=|\b(?:debug|cheat|testmode|partner)\b',tr) or not re.search(r'(?i)\b(?:command|ailevel)\b',tr):return None
     if item.get('reviewedLegendsRoute'):
