@@ -25,6 +25,7 @@ def tool(name):
 
 
 native = tool('optimize-native')
+build_cache = tool('build-cache-v3')
 promotion = tool('build-promotion-v4')
 cloud = tool('cloudflare-assets')
 prepare = tool('prepare-native')
@@ -38,6 +39,76 @@ class IncrementalBuild(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, BOP_MEDIA_CACHE='.bop-media-cache',
                                      BOP_RANGE_CACHE='.bop-range-cache'))
         self.addCleanup(native.previous_zip_entries.cache_clear)
+
+    def test_ogg_page_crc_and_stable_audio_conversion(self):
+        self.assertEqual(native.ogg_crc(b'123456789'),0x89a1897f)
+        if os.getenv('BOP_FAST_DEFLATE')!='1':return
+        import wave
+        data=io.BytesIO()
+        with wave.open(data,'wb') as clip:
+            clip.setparams((2,2,44100,0,'NONE','NONE'))
+            clip.writeframes(bytes(44100*4))
+        source=data.getvalue()
+        snd=bytearray(24)
+        snd[:11]=b'ElecbyteSnd'
+        struct.pack_into('<II',snd,16,1,24)
+        snd.extend(struct.pack('<IIii',40+len(source),len(source),2,4)+source)
+        path=Path('voice.snd')
+        encodings=[]
+        for _ in range(2):
+            path.write_bytes(snd)
+            self.assertEqual(native.modern_snd(path)['ogg'],1)
+            encodings.append(path.read_bytes())
+        self.assertEqual(*encodings)
+        payload=next(native.snd_entries(encodings[0]))[2]
+        self.assertEqual(native.ogg_duration(payload,24000),1)
+        subprocess.run(['ffmpeg','-v','error','-xerror','-i','pipe:0','-f','null','-'],input=payload,check=True)
+
+    def test_menu_definition_carries_native_selection_metadata(self):
+        folder=Path('content/chars/hero')
+        folder.mkdir(parents=True)
+        definition=folder/'hero.def'
+        definition.write_text('[Files]\nsprite = hero.sff\ncns = hero.cns')
+        (folder/'hero.cns').write_text('[Size]\nxscale = .7\nyscale = .75\n')
+        header=bytearray(68)
+        header[15]=2
+        struct.pack_into('<II',header,44,68,3)
+        for group,index in [(1,3),(2,4),(1,1)]:
+            header.extend(struct.pack('<HH12x',group,index))
+        (folder/'hero.sff').write_bytes(header)
+        native.write_menu_profiles(Path('.'))
+        info=prepare.read_def(definition)['bopmenu']
+        self.assertEqual(info,dict(palettes='1,3',xscale='.7',yscale='.75'))
+
+    def test_navigation_handoff_keeps_recovery_and_selected_archives(self):
+        web=Path('_site/native')
+        web.mkdir(parents=True)
+        entries=[]
+        for i,key in enumerate(['first','second','pain','other']):
+            path='chars/'+key+'/test.sff'
+            parts=[dict(parent=path,sha=h*64) for h in ['a',str(i)]]
+            entries.extend([dict(path=path,sha='b'*64,rangeBytes=i+1,ranges=parts),*parts])
+        groups=[dict(id=key,kind='fighter',paths=['chars/'+key+'/test.sff'])
+                for key in ['first','second','pain','other']]
+        manifest=dict(entries=entries,groups=groups,engine={'gzipSha':'c'*64})
+        (web/'bop-manifest.json').write_text(json.dumps(manifest))
+        out=Path('exclude')
+        build_cache.navigation_assets(web.parent,out)
+        self.assertEqual(out.read_text(),'_site/native/asset-blobs/'+'3'*64+'.bin\n')
+
+    def test_retention_runs_only_on_publish_and_verifies_old_payloads(self):
+        web=Path('site/native')
+        web.mkdir(parents=True)
+        dest=Path('stage/public/assets')
+        dest.mkdir(parents=True)
+        sha=hashlib.sha256(b'old').hexdigest()
+        (web/'bop-manifest.json').write_text(json.dumps(dict(remoteAssets=dict(schema=1,base=cloud.HOST,blobs={}))))
+        (dest.parent/'manifest.json').write_text(json.dumps(dict(parts={sha:3})))
+        with patch.object(cloud,'fetch',return_value=b'bad'):
+            with self.assertRaises(ValueError):cloud.retain(web.parent,Path('stage'))
+        with patch.object(cloud,'fetch',return_value=b'old'):
+            cloud.retain(web.parent,Path('stage'))
+        self.assertEqual((dest/(sha+'.bin')).read_bytes(),b'old')
 
     def test_verified_fighter_download_budget(self):
         key = 'zangetsu_kuro_v2'
@@ -256,7 +327,7 @@ class IncrementalBuild(unittest.TestCase):
         native.save_zip_entries(entries)
         return methods, entries
 
-    def test_zip_skips_unchanged_large_assets_only(self):
+    def test_zip_stores_only_large_virtual_archives(self):
         name = 'chars/demo/Demo A.sff'
         path = Path('content') / name
         path.parent.mkdir(parents=True)
@@ -264,13 +335,13 @@ class IncrementalBuild(unittest.TestCase):
         path.with_name('small.snd').write_bytes(b'b' * 8192)
         cold, expected = self.package()
         warm, actual = self.package()
-        self.assertEqual(cold[name], zipfile.ZIP_DEFLATED)
+        self.assertEqual(cold[name], zipfile.ZIP_STORED)
         self.assertEqual(warm[name], zipfile.ZIP_STORED)
         self.assertEqual(warm['chars/demo/small.snd'], zipfile.ZIP_DEFLATED)
         self.assertEqual(actual, expected)
         path.write_bytes(b'c' * native.BOP_SPLIT_MIN)
         changed, current = self.package()
-        self.assertEqual(changed[name], zipfile.ZIP_DEFLATED)
+        self.assertEqual(changed[name], zipfile.ZIP_STORED)
         self.assertNotEqual(current, expected)
         native.zip_index_path().write_text('truncated')
         self.assertEqual(self.package(), (changed, current))

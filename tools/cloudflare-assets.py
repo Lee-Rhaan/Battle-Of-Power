@@ -61,6 +61,11 @@ def remote_parts(remote):
             out[ph]=size
     return out
 
+def link_blob(source, target):
+    # Immutable blobs can be shared across staging directories on one volume.
+    try: os.link(source,target)
+    except OSError: shutil.copyfile(source,target)
+
 def prepare(site,stage,previous=None):
     m=readjson(manifest(site)); assert m['version']==2 and 'buildId' not in m,'Expected unfinalized native manifest'
     public=stage/'public'; dest=public/'assets'; dest.mkdir(parents=True,exist_ok=False)
@@ -81,8 +86,10 @@ def prepare(site,stage,previous=None):
         if len(b)!=n or digest(b)!=h: raise ValueError('Local asset integrity: '+h)
         parts=[]
         for start in range(0,n,CHUNK):
-            part=b[start:start+CHUNK]; ph=digest(part); p=dest/(ph+'.bin')
-            if not p.exists(): p.write_bytes(part)
+            part=b[start:start+CHUNK]; ph=h if n<=CHUNK else digest(part); p=dest/(ph+'.bin')
+            if not p.exists():
+                if n<=CHUNK: link_blob(blobs/(h+'.bin'),p)
+                else: p.write_bytes(part)
             parts.append({'sha':ph,'bytes':len(part)})
         routes[h]={'bytes':n,'parts':parts}
     remote={'schema':1,'base':HOST,'blobs':routes}; current=remote_parts(remote)
@@ -95,13 +102,6 @@ def prepare(site,stage,previous=None):
         if h in combined and combined[h]!=n: raise ValueError('Conflicting prior asset size')
         combined[h]=n
     if len(combined)+3>20000: raise ValueError('Cloudflare free asset-file limit; no deployment made')
-    def retain(item):
-        h,n=item; p=dest/(h+'.bin')
-        if p.exists(): return
-        b=fetch(HOST+'/assets/'+h+'.bin',cors=True)
-        if len(b)!=n or digest(b)!=h: raise ValueError('Prior live asset unavailable: '+h)
-        p.write_bytes(b)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool: list(pool.map(retain,prior.items()))
     index={'schema':1,'run':os.getenv('GITHUB_RUN_ID','local')+'-'+os.getenv('GITHUB_RUN_ATTEMPT','1'),'parts':combined,'previousBuild':old['buildId']}
     reuse=False
     # A failed publisher may already have uploaded a matching remote index.
@@ -110,8 +110,14 @@ def prepare(site,stage,previous=None):
     if prior and set(current).issubset(prior) and os.getenv('BOP_FORCE_ASSET_DEPLOY','').lower()!='true':
         try:
             deployed=json.loads(fetch(HOST+'/manifest.json?reuse='+str(time.time_ns()),cors=True))
-            if deployed.get('schema')==1 and isinstance(deployed.get('run'),str) and deployed.get('parts')==combined:
-                index=deployed; reuse=True
+            # The worker may still retain chunks from the preceding release.
+            # Reuse only when it also serves every current and live chunk.
+            parts=deployed.get('parts')
+            if (deployed.get('schema')==1 and isinstance(deployed.get('run'),str)
+                    and isinstance(parts,dict) and len(parts)+3<=20000
+                    and all(HEX.fullmatch(h) and type(n)==int and 0<n<=CHUNK for h,n in parts.items())
+                    and all(parts.get(h)==n for h,n in combined.items())):
+                index=deployed; combined=parts; reuse=True
         except Exception as e: print('Remote manifest not reusable; will deploy:',type(e).__name__)
     writejson(public/'manifest.json',index)
     (stage/'deploy-required').write_text('false' if reuse else 'true')
@@ -120,8 +126,27 @@ def prepare(site,stage,previous=None):
     (public/'index.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Battle of Power assets</title><h1>Battle of Power asset service</h1><p>Static character and stage resources. Play on the original GitHub Pages site.</p></html>')
     writejson(stage/'wrangler.jsonc',{'name':'battle-of-power-assets','compatibility_date':'2026-12-09','workers_dev':True,'assets':{'directory':'./public','html_handling':'auto-trailing-slash','not_found_handling':'none'}})
     m['remoteAssets']=remote; writejson(manifest(site),m)
-    writejson(stage/'report.json',{'currentBytes':sum(selected.values()),'currentBlobs':len(selected),'currentParts':len(current),'retainedParts':len(set(prior)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values()),'reusedDeployment':int(reuse)})
+    writejson(stage/'report.json',{'currentBytes':sum(selected.values()),'currentBlobs':len(selected),'currentParts':len(current),'retainedParts':len(set(combined)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values()),'reusedDeployment':int(reuse)})
     print('Cloudflare asset plan:',readjson(stage/'report.json'))
+
+def retain(site,stage):
+    # PRs never deploy. Retrieve superseded production chunks on the publisher
+    # only, validating against the same immutable promotion receipt.
+    index=readjson(stage/'public/manifest.json')
+    current=remote_parts(readjson(manifest(site))['remoteAssets'])
+    dest=stage/'public/assets'
+    def restore_prior(item):
+        h,n=item
+        path=dest/(valid(h)+'.bin')
+        if h in current:
+            if current[h]!=n or path.stat().st_size!=n:raise ValueError('Invalid staged asset: '+h)
+            return
+        if type(n)!=int or not 0<n<=CHUNK:raise ValueError('Invalid retained size')
+        b=fetch(HOST+'/assets/'+h+'.bin',cors=True)
+        if len(b)!=n or digest(b)!=h:raise ValueError('Prior live asset unavailable: '+h)
+        path.write_bytes(b)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        list(pool.map(restore_prior,index['parts'].items()))
 
 def prune(site):
     m=readjson(manifest(site)); remote_parts(m['remoteAssets'])
@@ -131,7 +156,7 @@ def restore(site,cache):
     m=readjson(manifest(site)); remote_parts(m['remoteAssets'])
     for h in m['remoteAssets']['blobs']:
         name=h+'.bin'; p=site/'native/asset-blobs'/name
-        if not p.exists(): shutil.copyfile(cache/'asset-blobs'/name,p)
+        if not p.exists(): link_blob(cache/'asset-blobs'/name,p)
 
 def verify(site,stage):
     index=readjson(stage/'public/manifest.json')
@@ -205,6 +230,6 @@ def report(site,stage):
     print(r)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['prepare','prune','restore','verify','report']);p.add_argument('site',type=Path);p.add_argument('other',type=Path,nargs='?');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['prepare','retain','prune','restore','verify','report']);p.add_argument('site',type=Path);p.add_argument('other',type=Path,nargs='?');a=p.parse_args()
     if a.action=='prune':prune(a.site)
     else:globals()[a.action](a.site,a.other)

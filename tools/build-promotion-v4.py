@@ -80,7 +80,9 @@ def record():
         "index_sha": canonical_sha(index), "previous_build": index["previousBuild"],
     }
     receipt["native"] = os.environ["BOP_NATIVE_ID"]
-    receipt["site_sha"] = Path("_handoff/site.tar.sha256").read_text().split()[0]
+    # A cache hit with unchanged assets publishes only the small Pages tar.
+    full = Path("_handoff/site.tar.sha256")
+    receipt["site_sha"] = full.read_text().split()[0] if full.exists() else checksum
     if os.environ.get("BOP_CACHE_UPLOADED") == "true":
         receipt["cache"] = {"media": os.environ["BOP_MEDIA_ID"], "codec": os.environ["BOP_CODEC_ID"],
                             "sha": file_sha(Path("_handoff/cache.tar"))}
