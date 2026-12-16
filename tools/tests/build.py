@@ -39,6 +39,59 @@ class IncrementalBuild(unittest.TestCase):
                                      BOP_RANGE_CACHE='.bop-range-cache'))
         self.addCleanup(native.previous_zip_entries.cache_clear)
 
+    def test_mega_mixed_cpu_route(self):
+        body = ('type = ChangeState\ntriggerall = Power >= 1000\n'
+                'triggerall = NumHelper(99000) = 0\n'
+                'trigger1 = ((!AILevel) && (command = "skill_1"))\n'
+                'trigger2 = ((AILevel) && (P2BodyDist X <= 80))\n'
+                'trigger2 = P2BodyDist Y = [-45,5]\n'
+                'trigger3 = ((AILevel) && (partner, Ctrl))\nvalue = 1000\n')
+        item = {'reviewedMegaRoute': True, 'universalEvidence': {'attack': True, 'literalCost': 1000}}
+        clone = native.bop50_clone('brook_inseph', 'special', 1000, body, item)
+        self.assertIsNotNone(clone)
+        for gate in ('Power >= 1000','NumHelper(99000) = 0','P2BodyDist X <= 80','P2BodyDist Y = [-45,5]'):
+            self.assertIn(gate,clone)
+        self.assertNotIn('command',clone)
+        self.assertNotIn('partner',clone)
+        self.assertIsNone(native.bop_mega_cpu_body(body.replace('Power >= 1000','var(1) := 1'),1000))
+
+    def test_mega_sakura_dispatch_isolated_scratch_variable(self):
+        path = Path('main.cns')
+        raw = ('[Statedef -1]\n[State 0]\ntype = ChangeState\n'
+               'triggerall = NumHelper(30990)\n'
+               'trigger1 = (((ailevel) && (P2BodyDist X <= 45)) || ((!ailevel) && (command = "skill_1")))\n'
+               'trigger1 = Power >= 1000\ntrigger1 = var(54) := 1000\n'
+               'value = var(54)\n'
+               '[Statedef 1000]\nmovetype = A\n[State 0]\ntype = HitDef\nattr = S, SA\n')
+        path.write_text(raw)
+        routes = native.bop_mega_sakura_routes('sakura_damaylor',[path])
+        self.assertEqual([n for n,_,_,_ in routes],[1000])
+        catalog = native.bop30_discover(Path('.'),[path],{},routes)
+        catalog = native.bop50_discover([path],catalog,routes)
+        native.bop_mega_catalog('sakura_damaylor',catalog)
+        self.assertTrue(catalog[1000]['reviewedMegaRoute'])
+        clone = native.bop50_clone('sakura_damaylor','special',1000,routes[0][3],catalog[1000])
+        self.assertIsNotNone(clone)
+        self.assertIn('Power >= 1000',clone)
+        self.assertIn('NumHelper(30990)',clone)
+        self.assertNotIn(':=',clone)
+        self.assertEqual(path.read_text(),raw)
+        path.write_text(raw+'\n[State 0]\ntype = Null\ntrigger1 = var(54) = 1000\n')
+        self.assertEqual(native.bop_mega_sakura_routes('sakura_damaylor',[path]),[])
+
+    def test_mega_neji_review_requires_actual_attack(self):
+        catalog = {1500: {'universalEvidence': {'attack': False}}}
+        native.bop_mega_catalog('neji_gabrieldra',catalog)
+        self.assertNotIn('reviewedMegaRoute',catalog[1500])
+        catalog[1500]['universalEvidence']['attack'] = True
+        native.bop_mega_catalog('neji_gabrieldra',catalog)
+        body = ('type = ChangeState\ntriggerall = command = "b" && power >= 400\n'
+                'trigger1 = statetype = C\ntrigger1 = ctrl\nvalue = 1500\n')
+        clone = native.bop50_clone('neji_gabrieldra','special',1500,body,catalog[1500])
+        self.assertIsNotNone(clone)
+        self.assertIn('power >= 400',clone)
+        self.assertIn('statetype = C',clone)
+
     def test_reviewed_sasuke_scalar_scale(self):
         key = 'sasuke_the_last_vegetto'
         for field in ('xscale', 'yscale'):
