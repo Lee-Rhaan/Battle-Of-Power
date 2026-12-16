@@ -218,13 +218,10 @@ jobs:
           restore-keys: |
             bop-release-sources-v1-${{ runner.os }}-
       - name: Reserve disk for expanded roster on hosted runner
-        if: steps.native_cache.outputs.cache-hit != 'true'
+        if: steps.native_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
         run: |
-          # These hosted-runner SDKs are unrelated to the pinned Go/Python build.
-          # Only reclaim them on an ephemeral GitHub-hosted runner.
-          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
-          fi
+          # Fixed SDK directories on the ephemeral hosted runner only.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
           df -h .
       - name: Fetch and verify public GitHub release character sources
         if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true'
@@ -246,14 +243,9 @@ jobs:
       - name: Reclaim release parts after verified roster installation
         if: steps.native_cache.outputs.cache-hit != 'true'
         run: |
-          python3 - <<'PY'
-          import subprocess
-          from pathlib import Path
-          tracked = set(subprocess.check_output(['git', 'ls-files', '-z', '--', 'mugen-packs']).decode().split('\0'))
-          for path in Path('mugen-packs').iterdir():
-              if path.is_file() and not path.is_symlink() and path.as_posix() not in tracked and (path.suffix == '.part' or path.name.startswith('universal-') and path.suffix == '.json'):
-                  path.unlink()
-          PY
+          # Git excludes tracked source files from cleanup. Use fixed pathspecs
+          # instead of deleting paths discovered by a script.
+          git clean -f -- 'mugen-packs/*.part' 'mugen-packs/universal-*.json'
           df -h .
       - name: Optimize character assets and patch native loaders
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
