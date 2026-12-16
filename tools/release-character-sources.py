@@ -205,13 +205,13 @@ def materialize(rows, packs, cache, fetch=download):
     with tempfile.TemporaryDirectory(dir=packs.parent) as tmp:
         staging = Path(tmp)
         for row in rows:
-            archive = cached_bundle(cache, row, fetch)
-            extract_bundle(archive, staging)
-            # Mega expansion bundles would duplicate over 6 GB of source data.
-            # CI may discard these verified containers once their parts are staged.
-            # Keep the prior release cache and default local behavior unchanged.
+            # Stream large expansion containers through a private temporary cache.
+            # Its context owns cleanup; never unlink a manifest-derived path.
             if os.environ.get("BOP_STREAM_MEGA_RELEASES") == "1" and re.fullmatch(r"bop-wave[1-4]-v1", row["tag"]):
-                archive.unlink()
+                with tempfile.TemporaryDirectory(dir=cache) as transient:
+                    extract_bundle(cached_bundle(Path(transient), row, fetch), staging)
+            else:
+                extract_bundle(cached_bundle(cache, row, fetch), staging)
         files = sorted(staging.iterdir())
         for source in files:
             check_destination(source, packs / source.name)
