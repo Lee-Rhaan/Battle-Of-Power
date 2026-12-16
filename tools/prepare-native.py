@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install user-supplied, complete MUGEN archives without running their contents."""
-import hashlib, json, re, shutil, stat, sys, tempfile, zipfile
+import hashlib, json, os, re, shutil, stat, sys, tempfile, zipfile
 from pathlib import Path, PurePosixPath
 
 def extract(zippath, dst):
@@ -381,7 +381,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             else:
                 key=row['id']; parts=row['parts']; expected=row['sha256']
                 if not isinstance(parts,list) or not 1<=len(parts)<=50: raise ValueError(f'{key}: invalid part count')
-                archive=tmp/(key+'.zip'); h=hashlib.sha256()
+                archive=tmp/'fighter.zip'; h=hashlib.sha256()
                 with archive.open('wb') as out:
                     for i, part in enumerate(parts,1):
                         name=f'{key}-{i:03d}.part'; path=packs/name
@@ -427,7 +427,6 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             if universal and key == 'garou':balance_garou(target)
             if universal and key == 'ichigo':repair_ichigo_actions(target,files)
             new[key]=ref; audit.append({'id':key,'archiveBytes':archive_bytes,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
-            if archive.parent==tmp: archive.unlink()
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
         if motif.is_file() and not universal:
@@ -439,7 +438,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
         if universal and len(status['roster'])+len(new)+1>320:raise ValueError('Native selection grid capacity reached (320 slots)')
         for key in new:
             if (dest/key).exists(): raise ValueError(f'{key}: destination already exists')
-        for key in new: (staged/key).rename(dest/key)
+        for key in new: shutil.copytree(staged/key,dest/key,copy_function=os.link)
         entries=''.join(f'{ref}, stages/stage0-720.def\n' for ref in new.values())
         # Retain stages, training dummy, options and existing fighter order.
         start=match.start(); insert=start
