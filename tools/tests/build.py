@@ -39,6 +39,31 @@ class IncrementalBuild(unittest.TestCase):
                                      BOP_RANGE_CACHE='.bop-range-cache'))
         self.addCleanup(native.previous_zip_entries.cache_clear)
 
+    def test_reviewed_sasuke_scalar_scale(self):
+        key = 'sasuke_the_last_vegetto'
+        for field in ('xscale', 'yscale'):
+            self.assertEqual(native.bop50_scalar_scale(key, field, '.7,7'), 0.7)
+            self.assertEqual(native.bop50_scalar_scale('other', field, '0.8'), 0.8)
+            with self.assertRaisesRegex(ValueError, 'invalid'):
+                native.bop50_scalar_scale('other', field, '.7,7')
+            with self.assertRaisesRegex(ValueError, 'unsafe'):
+                native.bop50_scalar_scale(key, field, '0')
+        folder = Path(key)
+        folder.mkdir()
+        cns = folder / 'Sasuke.cns'
+        raw = '[Size]\nxscale = .7,7\nyscale = .7,7\n'
+        cns.write_text(raw)
+        def measure(d, refs, **kwargs):
+            data = cns.read_text()
+            sec = native.bop50_section(data, 'size')
+            return cns, data, sec, 0.7, 0.7, 60.0, 1
+        with patch.object(native, 'bop50_measure', side_effect=measure):
+            report = native.bop50_scale(folder, {}, 60.0, exact=True)
+        self.assertEqual(report['factor'], 1.0)
+        self.assertNotIn('.7,7', cns.read_text())
+        self.assertEqual(native._bop25_field(cns.read_text(), 'xscale'), '0.70000')
+        self.assertEqual(native._bop25_field(cns.read_text(), 'yscale'), '0.70000')
+
     def test_reviewed_mugen_aliases_fail_closed(self):
         folder = Path('fighter')
         folder.mkdir()
