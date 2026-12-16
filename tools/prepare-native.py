@@ -458,6 +458,27 @@ def normalize_mega_aliases(key, target, definition):
     definition.write_text('\n'.join(lines) + '\n', encoding='latin-1')
 
 
+def apply_mega_display_name(key, definition, row):
+    # Preserve authored internal name, stable fighter ID and release hashes.
+    if key != 'sonic_2017x':
+        return
+    label = 'Sonic.EXE (2017X)'
+    lines = definition.read_text(encoding='latin-1').splitlines()
+    info_start = next((i for i, line in enumerate(lines)
+                       if line.split(';', 1)[0].strip().casefold() == '[info]'), None)
+    if info_start is None:
+        raise ValueError('sonic_2017x: missing Info section')
+    end = next((i for i in range(info_start + 1, len(lines))
+                if lines[i].split(';', 1)[0].strip().startswith('[')), len(lines))
+    lines[info_start + 1:end] = [
+        line for line in lines[info_start + 1:end]
+        if line.split(';', 1)[0].partition('=')[0].strip().casefold() != 'displayname'
+    ]
+    lines.insert(info_start + 1, 'displayname = "' + label + '"')
+    definition.write_text('\n'.join(lines) + '\n', encoding='latin-1')
+    row['label'] = label
+
+
 def install_expansion(upstream, packs, manifest_name='expansion.json', universal=False, manifest=None):
     manifest_path = packs / manifest_name
     if manifest is None:
@@ -521,6 +542,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
                 ref=f'{key}/{key}.def'
                 normalize_street_fighter_script(key, target, staged/ref)
                 normalize_mega_aliases(key, target, staged/ref)
+                apply_mega_display_name(key, staged/ref, row)
             if not ref.isascii() or any(c in ref for c in ',;\r\n'): raise ValueError(f'{key}: invalid roster reference')
             # Character packs are data, not native programs. Reject unexpected executables.
             banned={'.exe','.dll','.so','.dylib','.bat','.cmd.exe','.msi','.apk','.com','.scr','.ps1','.sh','.jar'}
