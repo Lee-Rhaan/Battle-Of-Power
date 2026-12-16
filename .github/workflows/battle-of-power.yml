@@ -217,8 +217,19 @@ jobs:
           key: bop-release-sources-v1-${{ runner.os }}-${{ hashFiles('tools/release-character-sources.json') }}
           restore-keys: |
             bop-release-sources-v1-${{ runner.os }}-
+      - name: Reserve disk for expanded roster on hosted runner
+        if: steps.native_cache.outputs.cache-hit != 'true'
+        run: |
+          # These hosted-runner SDKs are unrelated to the pinned Go/Python build.
+          # Only reclaim them on an ephemeral GitHub-hosted runner.
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          fi
+          df -h .
       - name: Fetch and verify public GitHub release character sources
         if: steps.native_cache.outputs.cache-hit != 'true' && steps.keys.outputs.release_sources == 'true'
+        env:
+          BOP_STREAM_MEGA_RELEASES: '1'
         run: python3 tools/release-character-sources.py materialize
       # The release ZIPs alone are over 2 GiB. Avoid evicting shared
       # conversion results to save a copy that only this PR could restore.
@@ -232,6 +243,18 @@ jobs:
       - name: Prepare roster (Git and verified release archives)
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: python3 tools/prepare-native.py _fiiight mugen-packs
+      - name: Reclaim release parts after verified roster installation
+        if: steps.native_cache.outputs.cache-hit != 'true'
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+          tracked = set(subprocess.check_output(['git', 'ls-files', '-z', '--', 'mugen-packs']).decode().split('\0'))
+          for path in Path('mugen-packs').iterdir():
+              if path.is_file() and not path.is_symlink() and path.as_posix() not in tracked and (path.suffix == '.part' or path.name.startswith('universal-') and path.suffix == '.json'):
+                  path.unlink()
+          PY
+          df -h .
       - name: Optimize character assets and patch native loaders
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         env:
