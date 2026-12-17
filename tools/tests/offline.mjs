@@ -293,3 +293,47 @@ test('roster fills a tall viewport, reaches the last card and works without obse
  for(let i=0;i<3;i++)intersect([{target:grid.lastElementChild,isIntersecting:true}]);
  assert.deepEqual(visible,rows);
 });
+
+test('cancelling a stalled CDN transfer aborts the request and allows immediate retry', {timeout:2000}, async()=>{
+ const host='https://battle-of-power-assets.rhaanking.workers.dev';
+ const index={...manifest,groups:[{id:'a',kind:'fighter',paths:[entry.path]}],
+  remoteAssets:{schema:1,base:host,blobs:{[entry.sha]:{bytes:6,parts:[{sha:entry.sha,bytes:6}]}}}};
+ const {api}=await launcher(index);
+ const plan=await api.fighterPlan(['a']);
+ const original=globalThis.fetch;
+ let attempts=0;
+ let markStarted;
+ const started=new Promise(resolve=>{markStarted=resolve;});
+ try{
+  globalThis.fetch=(u,{signal})=>{
+   attempts++;
+   assert.equal(u,host+'/assets/'+entry.sha+'.bin');
+   markStarted(signal);
+   return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+  };
+  const pending=api.saveOffline(plan,()=>assert.fail('Unexpected save'));
+  const signal=await started;
+  api.cancelOffline();
+  assert.equal((await pending).cancelled,true);
+  assert.equal(signal.aborted,true);
+  assert.equal(attempts,1);
+  globalThis.fetch=async()=>new Response(asset);
+  assert.equal((await api.saveOffline(plan,()=>{})).files,1);
+  assert.equal((await api.fighterPlan(['a'])).total,0);
+ }finally{globalThis.fetch=original;}
+});
+
+test('an unresponsive cache cannot hold the install lock after cancel', {timeout:2000},async()=>{
+ const {api,cache}=await launcher();
+ const plan=await api.offlinePlan();
+ const put=cache.put;
+ let markStarted;
+ const started=new Promise(resolve=>{markStarted=resolve;});
+ cache.put=()=>{markStarted();return new Promise(()=>{});};
+ const pending=api.saveOffline(plan,()=>assert.fail('Unexpected save'));
+ await started;
+ api.cancelOffline();
+ assert.equal((await pending).cancelled,true);
+ cache.put=put;
+ assert.equal((await api.saveOffline(plan,()=>{})).saved,plan.total);
+});

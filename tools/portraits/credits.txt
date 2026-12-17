@@ -3,8 +3,8 @@ Battle of Power • Fighter selection art
 Custom illustrations were generated using the existing roster portraits as
 visual references. The original fighter packs retain their own credits.
 
-The following comic illustrations were selected from Yoann Cribier's
-SuperHero API, release 0.3.0, and framed and encoded for the selection grid.
+Earlier selection art referenced the following comic illustrations from
+Yoann Cribier's SuperHero API, release 0.3.0. Attribution is retained below.
 Source directory: https://cdn.jsdelivr.net/gh/akabab/superhero-api@0.3.0/api/images/lg/
 
 blue_beetle               126-blue-beetle-iii.jpg
