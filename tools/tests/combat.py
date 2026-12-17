@@ -15,6 +15,55 @@ class CombatTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.script = self.root / "moves.cns"
 
+    def test_wave_pressure_and_damage(self):
+        profile = dict(charge=[500], form=[700], super=[3000], special=[], counter=[], mobility=[],
+                       catalog=[{'state':200, 'universalEvidence':{'attack':True}}])
+        self.script.write_text(
+            '[Statedef -1]\n[State -1, opener]\ntype = ChangeState\ntriggerall = AILevel\n'
+            'trigger1 = Ctrl\nvalue = 200\n[Statedef 200]\nmovetype = A\n'
+            '[State 200, hit]\ntype = HitDef\nattr = S, NA\ndamage = 999999, 99\nground.hittime = 999\n')
+        bop['bop_wave_balance']('furnace_sonic',[self.script],profile)
+        out = self.script.read_text()
+        self.assertIn('bop_wave_cd_200',out)
+        self.assertIn('!AILevel || IsHelper',out)
+        self.assertIn('Map(bop297_rest) <= 0',out)
+        self.assertEqual(bop['_bop25_field'](out,'damage'),'240, 40')
+        self.assertEqual(bop['_bop25_field'](out,'ground.hittime'),'22')
+        for value in ('0, 0','10, 1','ceil(100 * fvar(1)), 0','-20'):
+            source = 'damage = '+value+'\n'
+            self.assertEqual(bop['bop_wave_damage'](source),source)
+
+    def test_wave_form_requires_expected_flag(self):
+        catalog = {500:{'universalEvidence':{'positiveMeter':False}},
+                   700:{'universalEvidence':{'stateWrites':[(3,1)]}},
+                   701:{'universalEvidence':{'stateWrites':[(3,0)]}}}
+        bop['bop_wave_catalog']('furnace_sonic',catalog)
+        self.assertEqual(catalog[500]['kind'],'charge')
+        self.assertEqual(catalog[700]['universalForm'],(3,1))
+        self.assertNotIn('universalForm',catalog[701])
+
+    def test_furnace_palette_preserves_form_slots(self):
+        d = self.root/'furnace_sonic'
+        d.mkdir()
+        header = bytearray(80)
+        struct.pack_into('<III',header,44,64,1,80)
+        struct.pack_into('<4HII',header,64,1,1,256,0,0,1024)
+        (d/'base.sff').write_bytes(header+b''.join(bytes([i,1,2,255]) for i in range(256)))
+        (d/'1.act').write_bytes(bytes([0,255,0])*256)
+        path = d/'furnace_sonic.def'
+        path.write_text('[Files]\nsprite = base.sff\npal1 = 1.act\npal2 = 1.act\npal3 = 1.act\n')
+        bop['bop_wave_palette'](d,bop['bop27_def'](d))
+        self.assertEqual(bop['bop27_def'](d),{'sprite':'base.sff','pal3':'1.act'})
+        self.assertEqual((d/'1.act').read_bytes(),b''.join(bytes([i,1,2]) for i in reversed(range(256))))
+
+    def test_rugal_command_and_reference_share_one_name(self):
+        name = bytes.fromhex('82 66 81 45 83 74 83 8a 83 85 3f 83 51 83 8b')
+        self.script.write_bytes(b'[Command]\nname = "'+name.replace(b'\x85',b'\n')+
+                                b'"\ncommand = x\n[Statedef -1]\n[State -1]\ntrigger1 = command = "'+name+b'"\n')
+        profile = dict(charge=[], form=[], super=[], special=[], counter=[], mobility=[], catalog=[])
+        bop['bop_wave_balance']('abyss_rugal',[self.script],profile)
+        self.assertEqual(self.script.read_bytes().count(b'"bop_rugal_fluegel"'),2)
+
     def test_legends_charge_covers_bar_boundaries(self):
         body = ('type = ChangeState\nvalue = 500\ntriggerall = RoundState = 2 && AILevel > 0\n'
                 'triggerall = Power < 3000\ntriggerall = Ctrl\ntriggerall = P2BodyDist X >= 100\n'
@@ -107,7 +156,7 @@ class CombatTests(unittest.TestCase):
         install = importer['install_universal']
         spy = Mock()
         install.__globals__['install_expansion'] = spy
-        rows = [{'id':'tanjiro'}, {'id':'yoriichi'}]
+        rows = [{'id':'tanjiro'}, {'id':'yoriichi'}, {'id':'parallax'}]
         (self.root/'universal-shared.json').write_text(json.dumps({'version':1,'fighters':rows}))
         install(self.root, self.root)
         self.assertEqual(spy.call_args.args[-1]['fighters'], rows[:1])
