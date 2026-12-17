@@ -32,8 +32,12 @@ def install(site, source=SOURCE):
             raise ValueError(f'No matching fighter for {path.name}')
         validate(path)
 
-    # Write only to the fresh shell. Removing an override on a later build
-    # restores the corresponding archive portrait, even on a native cache hit.
+    missing = fighters.difference(path.stem for path in portraits)
+    if missing:
+        raise ValueError('Missing selection portraits in tools/portraits: ' +
+                         ', '.join(f'{key}.webp' for key in sorted(missing)))
+
+    # Apply after native cache restoration, before hashing the offline shell.
     for path in portraits:
         shutil.copyfile(path, ui / path.name)
     shutil.copyfile(source / CREDITS, ui / CREDITS)

@@ -38,11 +38,11 @@ function configureRemote(m){
 function remoteFor(u){const name=new URL(u).pathname.split('/').pop();return remoteBlobs.get(name?.replace(/\.bin$/,''));}
 // Loopback CI keeps the established local corruption/retry smoke tests unchanged.
 const localAssetTest=['127.0.0.1','localhost','[::1]'].includes(base.hostname);
-async function transferRemote(e,path,attempt,completed){
+async function transferRemote(e,path,attempt,completed,controller){
  const all=e.parts.length===1?null:completed.buffer;let off=0;
  for(const part of e.parts){
   if(all&&completed.offset>off){off+=part.bytes;continue;}
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
+  const timer=setTimeout(()=>controller.abort(),20000);
   try{counters.requests++;const res=await fetch(assetHost+'/assets/'+part.sha+'.bin',{mode:'cors',credentials:'omit',signal:controller.signal,cache:attempt?'reload':'default'});clearTimeout(timer);const b=await body(res,part.bytes,path,'network',controller,off,e.bytes);if(!all){return b;}await checkDigest(b,part.sha);all.set(b,off);off+=b.length;completed.offset=off;update(path,'Downloading character resources',off,e.bytes,'network');}
   finally{clearTimeout(timer);}
  }return all;
@@ -64,7 +64,7 @@ let running=0,background=0;const queue=[];
 function slot(fn,priority=1,key=''){return new Promise((resolve,reject)=>{const q={fn,resolve,reject,priority,key};queue.push(q);pump();});}
 function promote(key){const q=queue.find(x=>x.key===key);if(q){q.priority=1;pump();}}
 function pump(){while(running<3&&queue.length){let i=queue.findIndex(x=>x.priority);if(i<0){if(background>=1||running>0){break;}i=0;}const q=queue.splice(i,1)[0],bg=!q.priority;running++;if(bg){background++;}void Promise.resolve().then(q.fn).then(q.resolve,q.reject).finally(()=>{running--;if(bg){background--;}pump();});}}
-async function body(response,size,path,source,controller,baseOffset=0,total=size){if(!response.ok){throw new Error('HTTP '+response.status+' — '+(response.url||path));}const result=new Uint8Array(size);let off=0,timer,lastProgress=0;const reset=()=>{if(controller){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),45000);}};try{if(!response.body){const b=new Uint8Array(await response.arrayBuffer());if(b.length!==size){throw new Error('Incorrect length');}result.set(b);off=b.length;}else{const reader=response.body.getReader();try{for(;;){reset();const {done:end,value}=await reader.read();if(end){break;}if(off+value.length>size){throw new Error('Asset too large');}result.set(value,off);off+=value.length;const now=performance.now();if(off===size||now-lastProgress>=100){update(path,source==='disk'?'Reading saved asset':'Downloading',baseOffset+off,total,source);lastProgress=now;}}}catch(e){try{await reader.cancel();}catch{}throw e;}}if(off!==size){throw new Error('Incomplete asset '+off+'/'+size);}return result;}finally{clearTimeout(timer);counters[source]+=off;}}
+async function body(response,size,path,source,controller,baseOffset=0,total=size){if(!response.ok){throw new Error('HTTP '+response.status+' — '+(response.url||path));}const result=new Uint8Array(size);let off=0,timer,lastProgress=0;const reset=()=>{if(controller){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),45000);}};try{if(!response.body){reset();const b=new Uint8Array(await response.arrayBuffer());if(b.length!==size){throw new Error('Incorrect length');}result.set(b);off=b.length;}else{const reader=response.body.getReader();try{for(;;){reset();const {done:end,value}=await reader.read();if(end){break;}if(off+value.length>size){throw new Error('Asset too large');}result.set(value,off);off+=value.length;const now=performance.now();if(off===size||now-lastProgress>=100){update(path,source==='disk'?'Reading saved asset':'Downloading',baseOffset+off,total,source);lastProgress=now;}}}catch(e){try{await reader.cancel();}catch{}throw e;}}if(off!==size){throw new Error('Incomplete asset '+off+'/'+size);}return result;}finally{clearTimeout(timer);counters[source]+=off;}}
 async function stored(u,size,path,expected=null){
  if(expected&&!globalThis.crypto?.subtle)throw new Error('Secure asset verification unavailable');
  const c=await cache();
@@ -97,16 +97,26 @@ async function save(u,bytes,mime){const c=await cache();if(c){try{await c.put(u,
  const ok=await idbPut(u,new Blob([bytes],{type:mime}));if(ok!==null){persisted.add(u);return true;}cacheWarning='Device could not save this asset; future visits may need it again.';return false;}
 async function checkDigest(bytes,expected){if(!expected){return;} if(!globalThis.crypto?.subtle){throw new Error('Secure asset verification unavailable');}const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(hash!==expected){throw new Error('Asset SHA-256 mismatch');}}
 async function removeSaved(u){persisted.delete(u);discardWarm(u);const c=await cache();if(c){await c.delete(u).catch(()=>{});}await idbDelete(u);}
-async function download(u,size,path,mime='application/octet-stream',existing=true,expected=null){
+async function download(u,size,path,mime='application/octet-stream',existing=true,expected=null,signal){
  const remote=remoteFor(u);if(remote){if(remote.bytes!==size){throw new Error('Remote asset size mismatch');}expected=new URL(u).pathname.split('/').pop().replace(/\.bin$/,'');}
  if(existing){const b=await stored(u,size,path,expected);if(b)return b;}
  if(size===0){return new Uint8Array();}let last;const completed=remote&&!localAssetTest&&remote.parts.length>1?{buffer:new Uint8Array(size),offset:0}:null;
  for(let attempt=0;attempt<3;attempt++){
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
+  signal?.throwIfAborted();
+  const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(abort,20000);
+  signal?.addEventListener('abort',abort,{once:true});
   try{update(path,attempt?'Retrying connection':'Loading resources',completed?.offset||0,size);
-   let bytes;if(remote&&!localAssetTest){clearTimeout(timer);bytes=await transferRemote(remote,path,attempt,completed);}else{counters.requests++;const res=await fetch(u,{signal:controller.signal,cache:attempt?'reload':'default'});clearTimeout(timer);bytes=await body(res,size,path,'network',controller);}try{await checkDigest(bytes,expected);}catch(err){if(completed){completed.offset=0;}throw err;}
-   phase(path,'Saving resources');await save(u,bytes,mime);return bytes;
-  }catch(e){last=e;}finally{clearTimeout(timer);}
+   let bytes;if(remote&&!localAssetTest){clearTimeout(timer);bytes=await transferRemote(remote,path,attempt,completed,controller);}else{counters.requests++;const res=await fetch(u,{signal:controller.signal,cache:attempt?'reload':'default'});clearTimeout(timer);bytes=await body(res,size,path,'network',controller);}try{await checkDigest(bytes,expected);}catch(err){if(completed){completed.offset=0;}throw err;}
+   signal?.throwIfAborted();
+   phase(path,'Saving resources');
+   const saved=await storageWait(save(u,bytes,mime),signal);
+   if(signal&&!saved)throw new DOMException('Device storage write failed verification','StorageError');
+   return bytes;
+  }catch(e){
+   if(controller.signal.aborted&&signal&&!signal.aborted)throw new Error('Connection timed out');
+   if(signal&&(signal.aborted||['StorageError','TimeoutError'].includes(e.name)))throw e;
+   last=e;
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
  }
  throw last;
 }
@@ -296,7 +306,26 @@ async function selected(name){try{
  for(const e of list){if(!still()||budget.left<=0){break;}await prepareArchive(e,still,budget);}}catch(e){console.warn('Battle prefetch deferred:',e.message);}finally{selectedWork.delete(key);}});
  }catch(e){console.warn('Battle selection hint deferred:',e.message);}}
 // Entire offline roster is opt-in, never performed on first startup or menu.
-let offlineRunning=false,offlineCancel=false;
+let offlineRunning=false,offlineController;
+function cancelOffline(){offlineController?.abort();}
+// Cache Storage and IndexedDB do not take an AbortSignal. Stop waiting for a
+// stalled operation without discarding any content-addressed writes in flight.
+async function interruptible(work,signal,limit=0){
+ if(!signal)return work;
+ let abort,timer;
+ const interrupted=new Promise((_,reject)=>{
+  abort=()=>reject(signal.reason);
+  if(signal.aborted)abort();
+  else signal.addEventListener('abort',abort,{once:true});
+  if(limit)timer=setTimeout(()=>reject(new DOMException('Timed out waiting for game files','TimeoutError')),limit);
+ });
+ try{return await Promise.race([work,interrupted]);}
+ finally{
+  clearTimeout(timer);
+  signal.removeEventListener('abort',abort);
+ }
+}
+function storageWait(work,signal){return interruptible(work,signal,20000);}
 // Background warming can use savedPresent's hints. An explicit offline check
 // must re-open physical storage, including after another tab evicts an asset.
 async function verifiedSaved(e){
@@ -338,8 +367,8 @@ async function installedFighters(){
  for(const k of await dbOp('files','readonly',s=>s.getAllKeys())||[])saved.add(k);
  return new Set([...groups].filter(([,files])=>files.every(e=>saved.has(url(e)))).map(([key])=>key));
 }
-async function fighterPlan(keys,cancelled=()=>false){
- const groups=await fighterFiles(),files=new Map();
+async function fighterPlan(keys,cancelled=()=>false,signal){
+ const groups=await interruptible(fighterFiles(),signal,30000),files=new Map();
  for(const key of keys){
   const entries=groups.get(key);
   if(!entries)throw new Error('Unknown fighter '+key);
@@ -348,7 +377,7 @@ async function fighterPlan(keys,cancelled=()=>false){
  const missing=[];let total=0;
  for(const e of files.values()){
   if(cancelled())break;
-  if(!await verifiedSaved(e)){missing.push(e);total+=e.bytes;}
+  if(!await storageWait(verifiedSaved(e),signal)){missing.push(e);total+=e.bytes;}
  }
  return {missing,total,files:files.size,fighter:true};
 }
@@ -370,30 +399,51 @@ async function offlinePlan(onProgress){
  }
  return {missing,total,files:unique.size};
 }
-async function saveOffline(plan,onProgress,cancelled=()=>false){
+// Join an engine request if one already exists. A new install owns its own
+// fetch so cancelling it never poisons the engine's shared promise on retry.
+function installFile(e,label,priority,signal){
+ const u=url(e);
+ if(downloads.has(u)){
+  if(priority)promote(u);
+  return interruptible(downloads.get(u),signal);
+ }
+ // The plan already checked local storage. Do not read every missing file twice.
+ return interruptible(slot(()=>{
+  signal.throwIfAborted();
+  return interruptible(download(u,e.bytes,label,undefined,false,e.sha,signal),signal);
+ },priority,u),signal);
+}
+async function saveOffline(plan,onProgress,cancelled=()=>false,controller=new AbortController()){
  if(offlineRunning)throw new Error('Offline download already running');
- offlineRunning=true;offlineCancel=false;recentSelections.clear();
+ offlineRunning=true;offlineController=controller;recentSelections.clear();
+ const {signal}=controller;
  let saved=0,files=0,next=0,failure;
- async function transfer(i){
-  const label='Offline installation '+i;
+ const count=plan.fighter&&!constrained()?2:1;
+ const labels=Array.from({length:count},(_,i)=>'Offline installation '+i);
+ // Show streamed bytes even on slow connections, but count a file as saved
+ // only after reading it back and verifying its digest.
+ const progress=plan.fighter&&setInterval(()=>{
+  const pending=labels.reduce((sum,label)=>sum+(active.get(label)?.loaded||0),0);
+  onProgress(saved,plan.total,files,plan.missing.length,pending);
+ },250);
+ async function transfer(label){
   while(next<plan.missing.length){
-   if(offlineCancel||cancelled()||failure)break;
+   if(signal.aborted||cancelled()||failure)break;
    const e=plan.missing[next++];
    try{
-    await shared(url(e),e.bytes,label,undefined,plan.fighter?1:0,e.sha);
-    if(!await verifiedSaved(e))throw new Error('Device storage write failed verification');
+    await installFile(e,label,plan.fighter?1:0,signal);
+    if(!await storageWait(verifiedSaved(e),signal))throw new Error('Device storage write failed verification');
     saved+=e.bytes;files++;onProgress(saved,plan.total,files,plan.missing.length);
-   }catch(e){failure??=e;}
+   }catch(e){if(!signal.aborted){failure=e;controller.abort();}}
    finally{done(label);}
   }
  }
  try{
   // Drain both workers before releasing the single installation lock.
-  const count=plan.fighter&&!constrained()?2:1;
-  await Promise.all(Array.from({length:count},(_,i)=>transfer(i)));
+  await Promise.all(labels.map(transfer));
   if(failure)throw failure;
-  return {saved,files,cancelled:offlineCancel||cancelled()};
- }finally{offlineRunning=false;}
+  return {saved,files,cancelled:signal.aborted||cancelled()};
+ }finally{clearInterval(progress);offlineController=null;offlineRunning=false;}
 }
 const nativeLoads=new Map();function nativePhase(name,begin){const p=String(name).replace(/\\/g,'/');if(!/(^|\/)(chars|stages)\//i.test(p)){return;}if(begin){const intro=document.getElementById('bop-load');if(started&&intro&&document.getElementById('bop-tools')?.hidden){intro.hidden=false;}const prev=nativeLoads.get(p);nativeLoads.set(p,{since:prev?.since||performance.now(),count:(prev?.count||0)+1});}else{const prev=nativeLoads.get(p);if(prev&&prev.count>1){prev.count--;}else {nativeLoads.delete(p);}if(!nativeLoads.size){ahead.clear();const intro=document.getElementById('bop-load');if(intro){intro.hidden=true;}}}}
 let decodeBusy=false;const decodeQueue=[];
@@ -507,7 +557,7 @@ function ready(instance){started=true;wasmMemory=instance?.exports?.mem||instanc
 function diagnostics(){return {release:'6.1.0',started,display:{...display,stats:lastDisplayStats},blocksAhead:ahead.size,gpuState:{...gpuStats},bufferBudget:bufferBudget(),counters:{...counters},frameStats,nativeLoads:[...nativeLoads.keys()],canvas:document.getElementById('ikemen-canvas')?{width:document.getElementById('ikemen-canvas').width,height:document.getElementById('ikemen-canvas').height}:null,engineFps:Number.isFinite(globalThis.__ikemenFPS)?Math.round(globalThis.__ikemenFPS):null,wasmAllocatedBytes:wasmMemory?.buffer?.byteLength||null,fs:globalThis.__fsLazyStats||null,vfs:globalThis.__bopVfsStats?.()||null,cacheWarning,lastError,errors:[...errors],active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-60),userAgent:navigator.userAgent};}
 window.addEventListener('pointerdown',()=>{navigator.storage?.persist?.().catch(()=>{});},{once:true});
 function releaseBattleTransient(){ahead.clear();recentSelections.clear();clearLegacy();warm.clear();warmBytes=0;clearTimeout(warmTimer);scriptResident.clear();try{globalThis.__bopTrimVfs?.(Math.min(bufferBudget(),12*1024**2));}catch{}}
-window.BOPAssets={displayProfile,displayStats,display,releaseBattleTransient,manifest,read,decode,readDecoded,canReuse,engine,warmEngine,instantiate,selected,nativePhase,phase,done,report,evict,ready,diagnostics,active,mib,bufferBudget,installGpuStateCache,installedFighters,fighterPlan,offlinePlan,saveOffline,cancelOffline:()=>{offlineCancel=true;}};
+window.BOPAssets={displayProfile,displayStats,display,releaseBattleTransient,manifest,read,decode,readDecoded,canReuse,engine,warmEngine,instantiate,selected,nativePhase,phase,done,report,evict,ready,diagnostics,active,mib,bufferBudget,installGpuStateCache,installedFighters,fighterPlan,offlinePlan,saveOffline,cancelOffline};
 window.addEventListener('error',e=>{if(e.message)report('Browser',e.message);});window.addEventListener('unhandledrejection',e=>report('Runtime',e.reason));
 if(document.documentElement.dataset.bopLauncher!==undefined)return;
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearLegacy();recentSelections.clear();warm.clear();warmBytes=0;clearTimeout(warmTimer);scriptResident.clear();globalThis.__bopTrimVfs?.();}});
@@ -524,7 +574,7 @@ const loading=el('div'),head=el('strong'),detail=el('small'),meter=el('progress'
 // Registration and verified activation are managed by the version startup gate.
 const quality=el('select');for(const [v,n] of [['auto','Automatic · '+display.height+'p'],['low','Performance · 486p'],['balanced','Balanced · 540p'],['high','Original · 720p']]){const o=el('option',n);o.value=v;quality.append(o);}quality.value=renderPreset||'balanced';quality.setAttribute('aria-label','Rendering quality');quality.onchange=async()=>{if(await BOPConfirm('Restart game to apply graphics setting?','Graphics settings','Restart')){const u=new URL(location.href);u.searchParams.set('render',quality.value);try{localStorage.setItem('bop-render',quality.value);}catch{}location.href=u.href;}else {quality.value=renderPreset||'balanced';quality.bopSyncOption?.();}};panel.append(quality);BOPOptionPicker(quality,'Rendering quality');
 const offlineButton=el('button','Save game for offline use');const stopOffline=el('button','Stop after current file');stopOffline.hidden=true;
-offlineButton.onclick=async()=>{offlineButton.disabled=true;msg.textContent='Checking saved game resources…';try{const plan=await offlinePlan((n,total)=>{msg.textContent='Checking saved game resources… '+n+'/'+total;});if(!plan.missing.length){msg.textContent='All indexed game assets are saved on this device.';return;}const est=await navigator.storage?.estimate?.();if(est&&est.quota-est.usage<plan.total){msg.textContent='Not enough available browser storage for '+mib(plan.total)+'.';return;}if(!await BOPConfirm('Optional download: '+mib(plan.total)+' of missing game resources. Continue on Wi-Fi? Normal play does not require this.')){msg.textContent='Download cancelled.';return;}stopOffline.hidden=false;const r=await saveOffline(plan,(n,t,f,all)=>{msg.textContent='Saved '+mib(n)+' / '+mib(t)+' · '+f+'/'+all+' files';});msg.textContent=r.cancelled?'Paused. Saved files will be reused next time.':'Game assets saved. Offline availability still depends on browser storage and the installed game shell.';}catch(e){msg.textContent=e.message;}finally{stopOffline.hidden=true;offlineButton.disabled=false;window.dispatchEvent(new Event('bop-offline-saved'));}};stopOffline.onclick=()=>{offlineCancel=true;msg.textContent='Stopping after the current resource…';};panel.append(offlineButton,stopOffline);
+offlineButton.onclick=async()=>{offlineButton.disabled=true;msg.textContent='Checking saved game resources…';try{const plan=await offlinePlan((n,total)=>{msg.textContent='Checking saved game resources… '+n+'/'+total;});if(!plan.missing.length){msg.textContent='All indexed game assets are saved on this device.';return;}const est=await navigator.storage?.estimate?.();if(est&&est.quota-est.usage<plan.total){msg.textContent='Not enough available browser storage for '+mib(plan.total)+'.';return;}if(!await BOPConfirm('Optional download: '+mib(plan.total)+' of missing game resources. Continue on Wi-Fi? Normal play does not require this.')){msg.textContent='Download cancelled.';return;}stopOffline.hidden=false;const r=await saveOffline(plan,(n,t,f,all)=>{msg.textContent='Saved '+mib(n)+' / '+mib(t)+' · '+f+'/'+all+' files';});msg.textContent=r.cancelled?'Paused. Saved files will be reused next time.':'Game assets saved. Offline availability still depends on browser storage and the installed game shell.';}catch(e){msg.textContent=e.message;}finally{stopOffline.hidden=true;offlineButton.disabled=false;window.dispatchEvent(new Event('bop-offline-saved'));}};stopOffline.onclick=()=>{cancelOffline();};panel.append(offlineButton,stopOffline);
 btn('Close',()=>panel.hidden=true);const link=el('a','Restart game');link.href='./';link.onclick=async e=>{e.preventDefault();if(await BOPConfirm('End this game session and restart?','Restart game','Restart')){location.href=link.href;}};if(isDev){panel.append(link);}const credits=el('a','Credits');credits.href='https://github.com/Nawaf-AlHussain/FightingGameEngine-Fiiight';credits.target='_blank';credits.rel='noopener';panel.append(credits);toggle.onclick=()=>panel.hidden=!panel.hidden;document.body.append(loading,toggle,panel,hud);
 // Display actual work, including cache reads, decompression and native sprite parsing.
 // No full-screen blocking overlay and no artificial loading delay.
@@ -666,7 +716,7 @@ function uncover(){if(curtain)curtain.hidden=true;}
 const presentationCSS=node('style');presentationCSS.textContent=`
 #bop-transition{position:fixed;inset:0;z-index:2147482999;background:radial-gradient(ellipse at top right,#23364c,#0b1018 65%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#f6d39a;font:800 18px system-ui;text-align:center;padding:20px}#bop-transition small{font-size:10px;letter-spacing:.22em}#bop-transition strong{font-size:clamp(20px,5vw,32px)}#bop-transition i{width:96px;height:2px;background:#e9bd77}#bop-load:not([hidden]){z-index:2147483000}#bop-transition[hidden],#bop-battle-recovery[hidden],#bop-battle-rotate[hidden]{display:none!important}
 #stage #ikemen-canvas{width:min(100vw,calc(100dvh * 16 / 9));height:min(100dvh,calc(100vw * 9 / 16));object-fit:contain}
-body:has(#bop-touch-pad:not([hidden])) :is(#touch-controls,#touchControls,#touch-pad,#virtual-gamepad){display:none!important}#bop-battle-exit{position:fixed;top:calc(env(safe-area-inset-top,0px) + 22px);left:10px;z-index:2147482997;color:#f6d39a;background:#141e2bf2;border:1px solid #776348;border-radius:20px;font:700 12px system-ui;padding:10px 14px;touch-action:manipulation}#bop-battle-exit[hidden]{display:none!important}
+body:has(#bop-battle-exit:not([hidden])) :is(#touch-controls,#touchControls,#touch-pad,#virtual-gamepad){display:none!important}#bop-controls-toggle,#bop-battle-exit{position:fixed;top:calc(env(safe-area-inset-top,0px) + 22px);left:10px;z-index:2147482997;color:#f6d39a;background:#141e2bf2;border:1px solid #776348;border-radius:20px;font:700 12px system-ui;padding:10px 14px;touch-action:manipulation}#bop-controls-toggle{left:145px}#bop-controls-toggle[hidden],#bop-battle-exit[hidden]{display:none!important}
 #bop-battle-rotate{position:fixed;top:calc(env(safe-area-inset-top,0px) + 95px);right:10px;z-index:130;color:#f6d39a;background:#141e2be8;border:1px solid #776348;border-radius:20px;font:700 11px system-ui;padding:8px 12px;touch-action:manipulation}
 #bop-battle-recovery{position:fixed;z-index:2147482998;top:50%;left:50%;transform:translate(-50%,-50%);width:min(90vw,440px);max-height:90dvh;overflow:auto;background:#142032;border:1px solid #d9ad68;border-radius:12px;padding:18px;color:#f4f4f6;font:14px system-ui;box-shadow:0 10px 70px #000a}#bop-battle-recovery p{color:#c6d1df}#bop-battle-recovery button{margin:5px 5px 0 0;background:#26394f;border:1px solid #70839d;color:white;border-radius:6px;padding:10px;touch-action:manipulation}
 `;document.head.append(presentationCSS);
@@ -677,7 +727,29 @@ function releaseTouch(){touchPointers.clear();window.BOP422TouchMask=0;skipTapUn
 function syncTouch(){window.BOP422TouchMask=[...touchPointers.values()].reduce((a,b)=>a|b,0);}
 function makeTouchPad(){const p=node('div');p.id='bop-touch-pad';p.hidden=true;const style=node('style');style.textContent=`#bop-touch-pad[hidden]{display:none!important}#bop-touch-pad{position:fixed;inset:0;pointer-events:none;z-index:2147482996;--pad:min(36vw,158px)}#bop-touch-pad button,#bop-touch-pad .bop-dpad{touch-action:none;user-select:none;-webkit-user-select:none;pointer-events:auto;color:#efedf1;background:#14151dc0;border:1px solid #85879465;font:750 15px system-ui;box-shadow:0 2px 12px #0007}#bop-touch-pad .bop-dpad{position:absolute;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 34px);left:12px;width:var(--pad);height:var(--pad);border-radius:50%;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);place-items:center;font-size:22px}#bop-touch-pad .bop-actions{position:absolute;right:12px;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 34px);display:grid;grid-template-columns:repeat(3,min(13vw,54px));gap:4px;transform:rotate(-12deg)}#bop-touch-pad button{border-radius:50%;aspect-ratio:1;transform:rotate(12deg)}#bop-touch-pad button.pressed{background:#bd9259;color:#121923}#bop-touch-pad .bop-start{position:absolute;top:calc(env(safe-area-inset-top,0px) + 22px);left:50%;transform:translateX(-50%);aspect-ratio:auto;border-radius:22px;padding:10px 20px;font-size:12px}@media(orientation:landscape){#bop-touch-pad{--pad:min(25vh,130px)}#bop-touch-pad .bop-actions{grid-template-columns:repeat(3,min(12vh,48px))}}`;document.head.append(style);
 const d=node('div',undefined,'bop-dpad');d.setAttribute('aria-label','Movement pad');for(const [txt,row,col] of [['▲',1,2],['◀',2,1],['○',2,2],['▶',2,3],['▼',3,2]]){const a=node('span',txt);a.style.gridArea=`${row}/${col}`;d.append(a);}const pos=e=>{const r=d.getBoundingClientRect(),x=(e.clientX-r.left-r.width/2)/(r.width/2),y=(e.clientY-r.top-r.height/2)/(r.height/2);return (y<-.2?1:0)|(y>.2?2:0)|(x<-.2?4:0)|(x>.2?8:0);};const release=e=>{touchPointers.delete(e.pointerId);syncTouch();};d.onpointerdown=e=>{e.preventDefault();d.setPointerCapture(e.pointerId);touchPointers.set(e.pointerId,pos(e));syncTouch();};d.onpointermove=e=>{if(touchPointers.has(e.pointerId)){e.preventDefault();touchPointers.set(e.pointerId,pos(e));syncTouch();}};d.onpointerup=d.onpointercancel=d.onlostpointercapture=release;p.append(d);const cluster=node('div',undefined,'bop-actions');const key=(label,bit,cls='')=>{const b=button(label,()=>{},cls);b.setAttribute('aria-label',label);b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);touchPointers.set(e.pointerId,1<<bit);if(bit>=4&&bit<=10){skipTapUntil=performance.now()+500;}b.classList.add('pressed');syncTouch();};b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{release(e);b.classList.remove('pressed');};return b;};for(const [label,bit] of [['X',7],['Y',8],['Z',9],['A',4],['B',5],['C',6]]){cluster.append(key(label,bit));}p.append(cluster,key('START',10,'bop-start'));document.body.append(p);return p;}
-function updateTouch(){const visible=battleVisible&&!battleExitPending;if(visible&&!touchPad){touchPad=makeTouchPad();}if(touchPad){touchPad.hidden=!visible;}if(!visible){releaseTouch();}}
+let controlsToggle,hideSpectatorControls=false;
+function updateTouch(){
+ const playing=battleVisible&&!battleExitPending;
+ const watching=playing&&(competitionActive||matchMode==='watch');
+ if(watching&&!controlsToggle){
+  controlsToggle=button('',()=>{
+   hideSpectatorControls=!hideSpectatorControls;
+   updateTouch();
+  });
+  controlsToggle.id='bop-controls-toggle';
+  controlsToggle.setAttribute('aria-controls','bop-touch-pad');
+  document.body.append(controlsToggle);
+ }
+ if(controlsToggle){
+  controlsToggle.hidden=!watching;
+  controlsToggle.textContent=hideSpectatorControls?'Show controls':'Hide controls';
+  controlsToggle.setAttribute('aria-expanded',String(!hideSpectatorControls));
+ }
+ const visible=playing&&!(watching&&hideSpectatorControls);
+ if(visible&&!touchPad)touchPad=makeTouchPad();
+ if(touchPad)touchPad.hidden=!visible;
+ if(!visible)releaseTouch();
+}
 window.addEventListener('blur',releaseTouch);document.addEventListener('visibilitychange',releaseTouch);document.addEventListener('pointerdown',e=>{if(window.BOPModalOpen?.())releaseTouch();},true);
 async function requestBattleExit(){if(!battleVisible||battleExitPending){return;}releaseTouch();if(!await BOPConfirm(competitionActive?'Leave this match? You can retry it or end the competition.':'Exit this match and return to the arena?','Exit match','Exit match')){return;}if(!battleVisible||battleExitPending){return;}battleExitPending=true;battleExitSent=false;flightEvent('userExitRequested',0,0);persistFlight(true);battleExitButton.textContent='Exiting…';battleExitButton.disabled=true;updateTouch();cover('Returning to arena');clearTimeout(battleExitTimer);battleExitTimer=setTimeout(()=>{if(!battleExitPending){return;}flightFinish('interrupted');persistCheckpoint();location.reload();},4500);}
 function battleControls(on){const was=battleVisible;battleVisible=on;if(on&&!was){battleArmedAt=performance.now();firstHeartbeat=false;lastBeat=lastProgress=lastResourceProgress=battleArmedAt;lastTick=NaN;lastRoundState=-1;}if(!on){clearTimeout(battleExitTimer);battleExitPending=false;battleExitSent=false;matchMode='';updateTouch();if(battleExitButton){battleExitButton.hidden=true;battleExitButton.disabled=false;battleExitButton.textContent="ESC · Exit match";}battleArmedAt=0;lastResourceProgress=0;firstHeartbeat=false;lastBeat=0;lastTick=NaN;lastProgress=0;lastRoundState=-1;if(recovery){recovery.hidden=true;}if(rotate){rotate.hidden=true;}return;}
@@ -1033,7 +1105,7 @@ function competitionSelection(ids,universes,mode,repeats){
 function setup(payload,restore=null){
  void refreshInstalled();
  panel?.classList.remove('arena-home','arena-select');competitionActive=false;universe.clear();portraitKeys.clear();extraMode='cup';extraRows=[];extraTelemetry=null;
- roster=new Map(payload.split('\n').filter(Boolean).map(row=>{const [id,label,u,key]=row.split('\t');universe.set(Number(id),u||'Unassigned');if(key){portraitKeys.set(Number(id),key);}return[Number(id),label];}));
+ roster=new Map(payload.split('\n').filter(Boolean).map(row=>{const [id,label,u,key]=row.split('\t');universe.set(Number(id),u||'Unassigned');if(key){portraitKeys.set(Number(id),key);}return[Number(id),fighterLabel(key,label)];}));
  checkpoint=remapCup(checkpoint);
  chosen=new Set((restore?.ids||[]).filter(id=>roster.has(id)));history=[];rounds=[];tree=[];seeds=[];current=null;command='';recorded=new Set();crowned=false;
  show('Choose your competition','Build your roster. Let Legendary intelligence decide the winner.');
@@ -1131,7 +1203,26 @@ function homeShow(title,sub){show(title,sub);panel.classList.add('arena-home');p
 function homeHide(){panel?.classList.remove('arena-home','arena-select');panel?.setAttribute('aria-label','Battle of Power Cup');const tools=document.getElementById('bop-tools');if(tools){tools.classList.remove('bop-full-tools');tools.hidden=true;}hide();}
 // The build embeds only display data. Native references are assigned by
 // Ikemen at startup and must be resolved again by key before dispatch.
-const preview=window.BOPRoster;
+// Keep the preview, native roster and competition bracket on the same labels.
+// Pack IDs are stable and are also used by saved brackets and asset URLs.
+const fighterNames=new Map(Object.entries({
+ as_nodt:'Äs Nödt',baki_hanma:'Baki Hanma',bonney_v2:'Jewelry Bonney',
+ gaara_stardust:'Gaara (Stardust)',garou:'Monster Garou',garou_cosmic:'Cosmic Garou',
+ genos:'Genos',guy:'Might Guy (Eight Gates)',halibel_mounir:'Tier Harribel',
+ hulk_world_breaker:'World Breaker Hulk',ichigo:'Ichigo (TYBW)',kid:'Eustass Kid',ken:'Ken Masters',
+ m_bison:'M. Bison',miles_morales:'Miles Morales',
+ neji_babydesu:'Neji (Baby Desu)',renji:'Renji Abarai',rock_lee_stardust:'Rock Lee (Stardust)',
+ sado_inseph:'Sado (InSeph)',sagat:'Sagat',shinji:'Shinji Hirako',spiderman_mvc:'Spider-Man',
+ superman_elhuesos:'Superman (ElHuesos)',superman_planeptune:'Superman (Planeptune)',
+ tatsumaki_kuro:'Tatsumaki',tenjiro:'Tenjiro Kirinji',thor_knightmare:'Thor',
+ toshiro:'Toshiro Hitsugaya',uryu:'Uryu Ishida',whitebeard_prime:'Whitebeard (Prime)'
+}));
+function fighterLabel(key,label){
+ // Only the Egghead pack carries this variant. Keep the base fighter's name.
+ if(key==='luffy'&&label==='Luffy Egg Head')return 'Luffy (Egghead)';
+ return fighterNames.get(key)||label.replaceAll('_',' ');
+}
+const preview=window.BOPRoster?.map(f=>({...f,label:fighterLabel(f.key,f.label)}));
 let installed=new Set(),installBusy=false,awaitingEngine=null,engineReady=false;
 function paintLocks(){
  for(const card of document.querySelectorAll('[data-fighter-key]')){
@@ -1159,15 +1250,11 @@ async function refreshInstalled(){
 function progressDialog(){
  const dialog=node('dialog',undefined,'download-dialog');
  const title=node('strong','Checking saved files…'),bar=node('progress'),stop=button('Cancel',cancelInstall);
- let cancelled=false;
- function cancelInstall(){
-  cancelled=true;
-  stop.disabled=true;
-  stop.textContent='Stopping…';
- }
+ const controller=new AbortController();
+ function cancelInstall(){controller.abort();}
  dialog.addEventListener('cancel',e=>{e.preventDefault();cancelInstall();});
  dialog.append(title,bar,stop);document.body.append(dialog);dialog.showModal();
- return {dialog,title,bar,get cancelled(){return cancelled;}};
+ return {dialog,title,bar,controller,get cancelled(){return controller.signal.aborted;}};
 }
 async function ensureFighters(list){
  if(!preview)return true;
@@ -1176,7 +1263,7 @@ async function ensureFighters(list){
  installBusy=true;
  const ui=progressDialog();
  try{
-  const plan=await BOPAssets.fighterPlan(keys,()=>ui.cancelled);
+  const plan=await BOPAssets.fighterPlan(keys,()=>ui.cancelled,ui.controller.signal);
   if(ui.cancelled)return false;
   if(plan.total){
    for(const key of keys)installed.delete(key);
@@ -1184,15 +1271,17 @@ async function ensureFighters(list){
    const label=keys.length===1?preview.find(f=>f.key===keys[0])?.label:keys.length+' fighters';
    if(!await BOPConfirm('Save '+BOPAssets.mib(plan.total)+' on this device to play. Existing files are reused.','Download '+label+'?','Download'))return false;
    ui.dialog.showModal();ui.title.textContent='Downloading…';ui.bar.max=plan.total;ui.bar.value=0;
-   const result=await BOPAssets.saveOffline(plan,saved=>{
-    ui.bar.value=saved;
-    ui.title.textContent=BOPAssets.mib(saved)+' of '+BOPAssets.mib(plan.total);
-   },()=>ui.cancelled);
+   const result=await BOPAssets.saveOffline(plan,(saved,total,files,count,pending=0)=>{
+    ui.bar.value=saved+pending;
+    const status=pending&&saved+pending>=total?'Verifying… ':BOPAssets.mib(saved+pending)+' of '+BOPAssets.mib(total);
+    ui.title.textContent=status+' · '+files+'/'+count+' saved';
+   },()=>ui.cancelled,ui.controller);
    if(result.cancelled)return false;
   }
   for(const key of keys)installed.add(key);
   return true;
  }catch(e){
+  if(ui.cancelled)return false;
   ui.dialog.close();
   await BOPConfirm(e.message+'. Check your connection and free space, then tap the fighter to retry.','Download incomplete','OK');
   return false;
@@ -1342,7 +1431,7 @@ function readHomeRoster(payload){
   const ref=Number(id);
   if(!Number.isInteger(ref)||ref<0||!label)continue;
   const palettes=(pals||'').split(',').map(Number).filter(x=>Number.isInteger(x)&&x>0);
-  homeRoster.push({id:ref,label,universe:universe||'Unassigned',key,pals:palettes});
+  homeRoster.push({id:ref,label:fighterLabel(key,label),universe:universe||'Unassigned',key,pals:palettes});
  }
 }
 function homeOpen(payload){

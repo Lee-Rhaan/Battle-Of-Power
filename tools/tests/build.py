@@ -322,6 +322,10 @@ class IncrementalBuild(unittest.TestCase):
                 members[Path(path).name] = data[start:start + size]
         self.assertEqual(members, {p.name: p.read_bytes() for p in images})
 
+        groups.append(dict(kind='fighter', id='new_fighter'))
+        index.write_text(json.dumps(dict(groups=groups)))
+        with self.assertRaisesRegex(ValueError, 'new_fighter.webp'):
+            portraits.install(Path('.'))
         index.write_text(json.dumps(dict(groups=[])))
         with self.assertRaisesRegex(ValueError, 'No matching fighter'):
             portraits.install(Path('.'))
