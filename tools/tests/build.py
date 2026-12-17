@@ -328,6 +328,10 @@ class IncrementalBuild(unittest.TestCase):
         for asset in ('cover.webp', 'scenes.webp', 'cup.webp', *(f'duel-{n}.webp' for n in range(1, 7))):
             path = Path('glacier') / asset
             expected[path] = (portraits.SOURCE / path).read_bytes()
+        marks = list((portraits.SOURCE / 'glacier/logos').glob('*.webp'))
+        self.assertEqual(len(marks), 13)
+        for asset in marks:
+            expected[asset.relative_to(portraits.SOURCE)] = asset.read_bytes()
         self.assertEqual(members, expected)
 
         groups.append(dict(kind='fighter', id='new_fighter'))

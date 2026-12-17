@@ -142,7 +142,9 @@ body #bop-cup-ui.glacier-home .mode-dock [data-mode=freebattle]:after {
 }
 #bop-dialog .universe-list button {
   background:linear-gradient(110deg,color-mix(in srgb,var(--accent) 23%,white),white);
-  border-color:color-mix(in srgb,var(--accent) 65%,white);padding:10px 7px;font-size:13px;
+  border-color:color-mix(in srgb,var(--accent) 65%,white);
+  position:relative;display:flex;flex-direction:column;justify-content:center;gap:5px;
+  padding:7px 4px;text-align:center;font-size:12px;line-height:1.1;min-height:82px;
 }
 #bop-dialog .bop-option[aria-selected=true] {background:#d3efff;box-shadow:0 0 0 2px #209aed;color:#0e4977}
 #bop-dialog .bop-option[aria-selected=true]:after {content:'';width:8px;height:8px;flex:none;border-radius:50%;background:#0783d3;margin-left:auto}
@@ -161,11 +163,31 @@ body #bop-cup-ui .bop-option-trigger,body #bop-tools .bop-option-trigger {
   content:'';flex:none;width:6px;height:6px;transform:rotate(45deg);margin:0 3px 4px;
   border:solid currentColor;border-width:0 2px 2px 0;
 }
+.universe-mark.series-logo {background:none;box-shadow:none;width:44px;border-radius:0;grid-template:100% / 100%}
+#bop-dialog .universe-list .original-crest {
+  width:55px;height:46px;position:relative;isolation:isolate;box-shadow:none;
+  background:linear-gradient(145deg,var(--accent),var(--secondary));color:white;
+  border-radius:0;clip-path:polygon(50% 0,95% 15%,86% 72%,50% 100%,14% 72%,5% 15%);
+}
+#bop-dialog .original-crest:before {
+  content:'';position:absolute;inset:4px;z-index:-1;clip-path:inherit;
+  background:linear-gradient(120deg,#122b4e 48%,#183e67 48%);
+}
+#bop-dialog .original-crest svg {width:52%;height:55%}
+.universe-mark.series-logo svg {display:none}
+.universe-mark.series-logo img {width:100%;height:100%;object-fit:contain;min-height:0;min-width:0}
+#bop-dialog .universe-list .series-logo {width:80%;height:46px}
+#bop-dialog .universe-list button[aria-selected=true]:after {position:absolute;right:7px;top:7px}
+@media(min-width:600px),(orientation:landscape) {
+  #bop-dialog .bop-dialog-card:has(.universe-list) {width:min(100%,710px)}
+  #bop-dialog .universe-list {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
 body #bop-cup-ui .roster-search .bop-option-trigger {width:min(46%,225px);flex:none;font-size:14px;padding:5px 8px}
 body #bop-cup-ui .roster-search .universe-mark {height:25px;width:25px}
+body #bop-cup-ui .roster-search .series-logo {width:34px}
 @media(max-width:370px) {
   #bop-dialog .bop-dialog-card {padding:14px}
-  #bop-dialog .universe-list button {gap:5px;font-size:12px}
+  body #bop-cup-ui .roster-search .series-logo {width:26px}
   .universe-mark {width:29px;height:29px}
   body #bop-cup-ui .roster-search .bop-option-trigger {width:49%;font-size:12px;gap:4px}
 }
@@ -174,21 +196,27 @@ body #bop-cup-ui .roster-search .universe-mark {height:25px;width:25px}
 body #bop-cup-ui .arena-roster .arena-fighter {
   display:flex;flex-direction:column;justify-content:flex-start;gap:0;
   min-width:0;min-height:0;aspect-ratio:auto;padding:0;border-radius:12px;
-  background:color-mix(in srgb,var(--accent) 12%,white);
-  border:2px solid var(--accent);box-shadow:0 3px 7px #12365a14;contain-intrinsic-size:auto 152px;
+  background:linear-gradient(130deg,var(--accent) 35%,var(--secondary) 90%) border-box;
+  border:2px solid transparent;box-shadow:0 4px 8px color-mix(in srgb,var(--accent) 22%,transparent);contain-intrinsic-size:auto 152px;
 }
 body #bop-cup-ui .arena-roster .arena-fighter .arena-portrait {
   position:static;display:block;width:100%;height:auto;aspect-ratio:1;object-fit:cover;border-radius:9px;filter:none;
 }
 body #bop-cup-ui .arena-roster .arena-fighter .arena-info {
   min-width:0;position:static;display:grid;align-content:center;flex:1;width:100%;
-  background:none;min-height:32px;text-align:center;padding:4px 2px;color:var(--navy);
+  background:linear-gradient(112deg,transparent 7%,#ffffffb0 7% 10%,transparent 10% 12%,#fff9 12% 14%,transparent 14%),
+    linear-gradient(115deg,color-mix(in srgb,var(--accent) 42%,white),white 58%,color-mix(in srgb,var(--secondary) 24%,white));
+  min-height:33px;text-align:center;padding:4px 2px;color:var(--navy);border-radius:0 0 8px 8px;border-top:3px solid transparent;
+  background-clip:padding-box;
 }
 body #bop-cup-ui .arena-roster .arena-info strong {font:clamp(15px,1.35vw,21px)/1 var(--display);letter-spacing:.01em}
 body #bop-cup-ui .arena-roster .arena-info small,
 body #bop-cup-ui .arena-fighter:has(input:not(:checked)) .arena-check {display:none}
 body #bop-cup-ui .arena-roster .arena-fighter:is(.picked,:has(input:checked)) {
-  border-color:#1389dd;box-shadow:0 0 0 1px #1389dd,0 4px 12px #1688e54d;background:#d6efff;
+  box-shadow:0 0 0 1px #1389dd,0 4px 12px #1688e54d;
+}
+body #bop-cup-ui .arena-roster .arena-fighter:is(.picked,:has(input:checked)) .arena-info {
+  background:linear-gradient(110deg,#103157,color-mix(in srgb,var(--accent) 35%,#082c53));background-clip:padding-box;color:white;
 }
 body #bop-cup-ui .arena-roster .arena-fighter:has(input:checked) .arena-check {
   display:grid;place-items:center;background:#137ecc;color:white;border:2px solid white;
@@ -202,12 +230,56 @@ body #bop-cup-ui .arena-roster .needs-download .download-lock {
 }
 
 /* Competition selection, bracket and results. */
+body #bop-cup-ui.competition-setup {--rail-height:clamp(72px,10dvh,112px);padding-top:0}
+body #bop-cup-ui.competition-setup .arena-top {padding-top:max(12px,env(safe-area-inset-top))}
 body #bop-cup-ui.competition-setup h1 {
+  height:var(--rail-height);display:flex;align-items:center;
   background:linear-gradient(103deg,#c1eaff 12%,transparent 55%),#c1eaff url('cup.webp') right 40%/auto 136% no-repeat;
   border:1px solid #9fdafe;box-shadow:var(--rise);border-radius:17px;
-  font-size:clamp(30px,6vw,64px);padding:clamp(16px,3vh,36px) 4%;
+  font-size:clamp(30px,6vw,64px);padding:0 4%;
   text-shadow:1px 2px #fff9;
 }
+body #bop-cup-ui.competition-setup.has-lineup h1 {
+  position:absolute;width:1px;height:1px;clip-path:inset(50%);margin:0;padding:0;
+}
+body #bop-cup-ui .lineup-banner {
+  height:var(--rail-height);margin:10px 0;display:flex;align-items:stretch;position:sticky;
+  top:env(safe-area-inset-top,0px);z-index:4;overflow:hidden;isolation:isolate;
+  background:var(--action);border:2px solid #fff;border-radius:15px;box-shadow:0 4px 14px #17477038;
+}
+body #bop-cup-ui .lineup-banner:after {
+  content:'';position:absolute;inset:0 0 0 auto;width:12px;pointer-events:none;
+  background:linear-gradient(90deg,transparent,#68bfff99);
+}
+body #bop-cup-ui .lineup-title {
+  display:grid;place-content:center;min-width:clamp(65px,16vw,112px);
+  text-align:center;line-height:1;background:linear-gradient(110deg,#dbf6ff,#74caff);color:#092d53;
+}
+body #bop-cup-ui .lineup-title small {font:900 10px system-ui;letter-spacing:.08em;text-transform:uppercase}
+body #bop-cup-ui .lineup-title strong {font:clamp(29px,4.5vh,44px)/1 var(--display)}
+body #bop-cup-ui .lineup-rail {
+  display:flex;overflow-x:auto;scroll-snap-type:x proximity;overscroll-behavior-x:contain;
+  gap:3px;padding:0 4px;scrollbar-width:thin;scrollbar-color:#2c73aa #dbf3ff;touch-action:pan-x pan-y;
+}
+body #bop-cup-ui .lineup-entry {
+  position:relative;flex:none;height:100%;aspect-ratio:1;min-width:44px;overflow:hidden;
+  padding:0;border:0;border-radius:0;scroll-snap-align:start;
+  transform:skewX(-8deg);background:linear-gradient(120deg,var(--accent),var(--secondary));
+}
+body #bop-cup-ui .lineup-entry .arena-portrait {
+  position:absolute;inset:0 0 4px;width:100%;height:calc(100% - 4px);object-fit:cover;
+  transform:skewX(8deg) scaleX(1.15);
+}
+body #bop-cup-ui .lineup-entry :is(b,span) {position:absolute;color:white;background:#0a264ee6}
+body #bop-cup-ui .lineup-entry b {bottom:0;left:0;font:16px var(--display);padding:1px 6px}
+body #bop-cup-ui .lineup-entry span {top:2px;right:3px;border-radius:50%;width:18px;line-height:18px}
+body #bop-cup-ui.competition-setup.has-lineup .roster-search {top:calc(var(--rail-height) + env(safe-area-inset-top,0px))}
+body #bop-cup-ui .competition-arena {
+  display:flex;align-items:center;gap:12px;padding:0 0 0 13px;color:var(--ocean);
+  text-transform:uppercase;font:800 13px system-ui;letter-spacing:.05em;border:1px solid var(--line);
+  border-radius:12px;background:white;
+}
+body #bop-cup-ui .competition-arena .bop-option-trigger {flex:1;text-transform:none;text-align:right;background:transparent;border:none;box-shadow:none}
 body #bop-cup-ui .arena-mode {
   position:relative;isolation:isolate;
   background:#fff;border:2px solid white;border-radius:14px;padding:0;
@@ -268,7 +340,7 @@ body #bop-cup-ui.competition-setup .arena-roster {grid-template-columns:repeat(a
   body #bop-cup-ui.competition-setup .arena-modes {grid-template-columns:repeat(4,minmax(0,1fr))}
   body #bop-cup-ui .arena-mode .arena-mode-art {height:64px}
   body #bop-cup-ui .arena-mode strong {font-size:16px}
-  body #bop-cup-ui.competition-setup h1 {padding-block:10px}
+  body #bop-cup-ui.competition-setup {--rail-height:56px}
 }
 body #bop-cup-ui :is(.cup-grid .cup-fighter,.cup-bracket-scroll,.cup-tile) {color:var(--navy);background:white;border-color:var(--line)}
 body #bop-cup-ui .cup-bracket-scroll {scrollbar-color:#79b9e5 #fff;background:var(--paper)}
@@ -310,7 +382,7 @@ body #bop-tools.bop-full-tools>strong,body .download-dialog strong,body #bop-bat
   font:28px/1 var(--display);text-transform:uppercase;display:block;
 }
 body #bop-tools.bop-full-tools :is(button,select,a) {background:white;border-color:var(--edge-blue);color:var(--navy)}
-body :is(#bop-toggle,#bop-battle-exit,#bop-controls-toggle,#bop-battle-rotate) {
+body #bop-toggle {
   color:var(--navy);background:#ffffffe8;border-color:#afd6f3;box-shadow:0 3px 10px #0b2d4c35;
 }
 body .download-dialog::backdrop {background:#08274e75;backdrop-filter:blur(5px)}
@@ -344,4 +416,47 @@ body #bop-version-start {background:white!important;color:var(--navy)!important;
   body #bop-transition i {animation:arena-sweep 1s ease-in-out infinite alternate}
   @keyframes arena-arrive {from{opacity:0;transform:translateY(10px)}}
   @keyframes arena-sweep {from{transform:scaleX(.45);opacity:.6}}
+}
+
+/* Keep the on-screen pad independent of the live match menu. */
+#bop-match-menu,#bop-match-drawer button {
+  border:1px solid var(--edge-blue);border-radius:14px;background:#fff;color:var(--navy);
+  min-width:44px;min-height:44px;touch-action:manipulation;cursor:pointer;font:750 15px system-ui;
+}
+#bop-match-menu {
+  position:fixed;top:max(8px,env(safe-area-inset-top));right:max(9px,env(safe-area-inset-right));
+  z-index:2147482997;padding:9px;border-radius:50%;background:#e9f6ffdf;box-shadow:0 2px 12px #08193255;
+}
+body:has(#bop-match-menu:not([hidden])) #bop-tools {z-index:2147482998}
+@media(orientation:landscape) {
+  #bop-match-menu {top:calc(42% - 22px)}
+}
+#bop-match-menu svg {display:block;width:23px;height:23px}
+#bop-match-drawer {
+  position:fixed;inset:0 0 auto auto;box-sizing:border-box;width:min(77vw,292px);
+  max-width:100%;height:fit-content;max-height:100dvh;margin:0;border:0;overflow-y:auto;
+  border-bottom-left-radius:22px;
+  padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) 16px;
+  color:var(--navy);background:var(--paper);box-shadow:-12px 0 32px #0d25464d;touch-action:pan-y;
+}
+#bop-match-drawer::backdrop {background:#00193355}
+#bop-match-drawer header {display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+#bop-match-drawer header strong {font:30px var(--display);text-transform:uppercase}
+#bop-match-drawer header button {font-size:22px;border-radius:50%}
+#bop-match-drawer>button {width:100%;box-shadow:var(--rise);margin-bottom:10px;padding:10px}
+#bop-match-drawer #bop-battle-exit {background:var(--action);box-shadow:inset 0 -3px #329fe6}
+#bop-match-drawer button[hidden],#bop-match-menu[hidden] {display:none!important}
+@media(prefers-reduced-motion:no-preference){
+  #bop-match-drawer[open] {animation:slide-menu .18s ease-out}
+  @keyframes slide-menu {from{transform:translateX(100%)}}
+}
+body #bop-cup-ui .paused-bracket {max-height:42dvh}
+body #bop-cup-ui .recovery-actions {display:grid;grid-template-columns:1fr;gap:10px;position:sticky;bottom:0}
+body #bop-cup-ui .recovery-actions button {width:100%}
+@media(max-width:650px){
+  body #bop-cup-ui.arena-select .select-tools button {min-width:clamp(44px,13.5vw,65px);padding-inline:3px}
+  body #bop-cup-ui.arena-select .select-footer .primary {font-size:clamp(16px,4.9vw,22px);padding-inline:2px}
+}
+@media(orientation:landscape),(min-width:651px){
+  body #bop-cup-ui .recovery-actions {grid-template-columns:1fr 1fr}
 }

@@ -43,6 +43,10 @@ def install(site, source=SOURCE):
     for asset in ('cover.webp', 'scenes.webp', 'cup.webp', 'arena.css', 'BarlowCondensed-BlackItalic.woff', 'OFL.txt',
                   *(f'duel-{n}.webp' for n in range(1, 7))):
         shutil.copyfile(source / 'glacier' / asset, theme / asset)
+    logos = theme / 'logos'
+    logos.mkdir(exist_ok=True)
+    for path in (source / 'glacier' / 'logos').glob('*.webp'):
+        shutil.copyfile(path, logos / path.name)
     for path in portraits:
         shutil.copyfile(path, ui / path.name)
     shutil.copyfile(source / CREDITS, ui / CREDITS)

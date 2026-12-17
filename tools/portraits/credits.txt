@@ -44,3 +44,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Universe picker • Series titles and publisher marks
+
+These marks identify the series represented in the roster. All rights remain
+with the respective owners. Asset sources for the offline display copies
+
+Baki
+https://baki-anime.jp/assets/s4/images/common/logo.png
+Ben 10
+https://upload.wikimedia.org/wikipedia/commons/6/6f/Ben_10_reboot_logo.png
+Bleach
+https://upload.wikimedia.org/wikipedia/en/1/1a/Bleach_%28anime%29_logo.png
+DC
+https://upload.wikimedia.org/wikipedia/commons/7/71/DC_Comics_2024.svg
+Demon Slayer
+https://upload.wikimedia.org/wikipedia/commons/e/ec/Kimetsu_no_Yaiba_logo.svg
+Dragon Ball
+https://upload.wikimedia.org/wikipedia/commons/0/0b/Dragon_Ball_Z_logo.svg
+Fullmetal Alchemist
+https://upload.wikimedia.org/wikipedia/commons/f/f1/Fullmetal_Alchemist_Brotherhood_logo.svg
+Jujutsu Kaisen
+https://upload.wikimedia.org/wikipedia/commons/1/1a/Jujutsu_Kaisen_%28Japanese%29_logo.svg
+Marvel
+https://upload.wikimedia.org/wikipedia/commons/b/b9/Marvel_Logo.svg
+Naruto
+https://upload.wikimedia.org/wikipedia/commons/c/c9/Naruto_logo.svg
+One Piece
+https://upload.wikimedia.org/wikipedia/en/1/13/One_Piece_Anime_Logo_International.png
+One Punch Man
+https://upload.wikimedia.org/wikipedia/commons/0/09/One_Punch_Man_logo.svg
+Solo Leveling
+https://upload.wikimedia.org/wikipedia/commons/5/54/Solo_Leveling_English_logo.svg

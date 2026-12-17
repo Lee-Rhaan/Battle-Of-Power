@@ -72,7 +72,8 @@ def check_menu(page):
     assert universe.locator('option').all_text_contents() == ['All universes', 'Naruto', 'Other']
     dialog = page.locator('#bop-dialog')
     button('Filter by universe').tap()
-    assert dialog.locator('.universe-mark svg').count() == 3
+    assert dialog.locator('.universe-mark').count() == 3
+    assert dialog.locator('img').get_attribute('src') == 'bop-ui/glacier/logos/naruto.webp'
     dialog.get_by_role('button', name='Naruto', exact=True).tap()
     assert universe.input_value() == 'Naruto'
     search.fill('shanks')
@@ -117,10 +118,13 @@ def check_menu(page):
     assert page.locator('#bop-transition').is_visible()
     page.evaluate('BOPStartEngine()')
     button('Fight').tap()
-    button('More options').tap()
+    button('Arena').tap()
+    dialog.get_by_role('button', name='Mountain').tap()
+    assert button('Arena').inner_text() == 'Mountain'
     button('Team mode').tap()
     dialog.get_by_role('button', name='Cancel').tap()
     button('Apply options').tap()
+    assert 'Mountain' in page.locator('.match-summary').inner_text()
     button('Back').tap()
     button('Competitions').tap()
     assert page.evaluate("BOPCupUI('homePoll')") == 'randomtest'
@@ -134,6 +138,14 @@ def check_menu(page):
     assert button('Lab history').is_visible()
     button('Random selection').tap()
     assert page.locator('.arena-count').inner_text().startswith('8 / ')
+    strip = page.locator('.lineup-rail')
+    assert strip.locator('button').count() == 8
+    button('Select all').tap()
+    assert strip.locator('button').count() == total
+    assert strip.locator('b').all_text_contents() == list(map(str, range(1, total + 1)))
+    assert strip.evaluate('el => el.scrollWidth > el.clientWidth')
+    strip.locator('button').last.tap()
+    assert strip.locator('button').count() == total - 1
     button('Clear').tap()
     page.locator('#bop-cup-ui').evaluate('el => el.scrollTop = el.scrollHeight')
     button('Filter by universe').tap()
@@ -145,6 +157,47 @@ def check_menu(page):
     assert fighter.count() == 1
     fighter.tap()
     assert fighter.locator('input').is_checked()
+    assert strip.locator('button').first.get_attribute('aria-label') == 'Remove Pain'
+    modes.first.tap()
+    button('Arena').tap()
+    dialog.get_by_role('button', name='Mountain').tap()
+    button('Filter by universe').tap()
+    dialog.get_by_role('button', name='All universes', exact=True).tap()
+    fighter.nth(1).tap()
+    button('Start Battle of Power Cup').tap()
+    assert page.evaluate("BOPCupUI('poll')") == 'start|1|240|8|random|0,1|arena=4'
+    page.evaluate('''() => {
+        const ui=BOPCupUI;
+        ui('begin','0,1');ui('round','1|M,0,1');ui('match','1,1,1,0,1,1');
+        ui('fight');ui('nativeMatchReady');
+    }''')
+    for width, height in [(390, 844), (568, 320)]:
+        page.set_viewport_size(dict(width=width,height=height))
+        fits('#bop-match-menu')
+        assert not page.locator('#bop-battle-exit').is_visible()
+        button('Match menu').tap()
+        button('Hide controls').tap()
+        assert not page.locator('#bop-touch-pad').is_visible()
+        button('Match menu').tap()
+        button('Show controls').tap()
+        assert page.locator('#bop-touch-pad').is_visible()
+    button('Match menu').tap()
+    page.keyboard.press('Escape')
+    assert not page.locator('#bop-match-drawer').is_visible()
+    button('Match menu').tap()
+    button('Exit current match').tap()
+    dialog.locator('[data-dialog-confirm]').tap()
+    assert page.evaluate("BOPCupUI('battleExitPoll')") == 'exit'
+    page.evaluate("BOPCupUI('recover','Match interrupted')")
+    assert page.locator('.cup-tile.active').is_visible()
+    assert page.locator('#bop-cup-ui button:visible').all_text_contents() == [
+        'Retry same match', 'End competition']
+    button('Retry same match').tap()
+    assert page.evaluate("BOPCupUI('poll')") == 'retry'
+    page.evaluate(r"""BOPCupUI('setup', BOPRoster.map((f, id) =>
+        [id, f.label, f.universe, f.key].join('\t')).join('\n'))""")
+    page.get_by_role('button', name='Resume saved Cup', exact=False).tap()
+    assert page.evaluate("BOPCupUI('poll')") == 'start|1|240|8|manual|0,1|arena=4'
 
 
 def main():
@@ -170,7 +223,7 @@ def main():
                 plan.keys.forEach(key => saved.add(key));
                 return {cancelled:false};
             };
-            window.BOPStartEngine = () => BOPCupUI('homeOpen', BOPRoster.map((f, id) =>
+            window.BOPStartEngine = () => BOPCupUI('homeOpen', '@stage\\t4\\tMountain\\n' + BOPRoster.map((f, id) =>
                 [id, f.label, f.universe, f.key].join('\\t')).join('\\n'));
             BOPShowHome();
         }""")
