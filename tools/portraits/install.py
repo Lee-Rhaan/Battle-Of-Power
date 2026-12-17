@@ -38,8 +38,22 @@ def install(site, source=SOURCE):
                          ', '.join(f'{key}.webp' for key in sorted(missing)))
 
     # Apply after native cache restoration, before hashing the offline shell.
+    # The native build extracted pack art before the curated grid overrides.
+    # Keep it under separate URLs so a pick never changes the grid or Cup art.
+    banners = ui / 'banners'
+    banners.mkdir(exist_ok=True)
+    theme = ui / 'glacier'
+    theme.mkdir(exist_ok=True)
+    for asset in ('cover.webp', 'scenes.webp'):
+        shutil.copyfile(source / 'glacier' / asset, theme / asset)
     for path in portraits:
-        shutil.copyfile(path, ui / path.name)
+        original = ui / path.name
+        banner = banners / path.name
+        if original.is_file() and original.read_bytes() != path.read_bytes():
+            shutil.copyfile(original, banner)
+        elif not banner.exists():
+            shutil.copyfile(path, banner)
+        shutil.copyfile(path, original)
     shutil.copyfile(source / CREDITS, ui / CREDITS)
     return len(portraits)
 

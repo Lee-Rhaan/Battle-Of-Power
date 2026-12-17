@@ -312,15 +312,26 @@ class IncrementalBuild(unittest.TestCase):
         index.write_text(json.dumps(dict(groups=groups)))
         original = ui / 'unchanged.webp'
         original.write_bytes(b'original')
-        self.assertEqual(portraits.install(Path('.')), len(images))
+        (ui / images[0].name).write_bytes(b'pack-art')
+        # Retrying the release step must not replace banner art with the AI grid.
+        for _ in range(2):
+            self.assertEqual(portraits.install(Path('.')), len(images))
+            self.assertEqual((ui / 'banners' / images[0].name).read_bytes(), b'pack-art')
         self.assertEqual(original.read_bytes(), b'original')
-        packs = native.portrait_transfers(Path('.'), [str(ui / p.name) for p in images])
+        paths = [str(p) for p in ui.rglob('*.webp') if p != original]
+        packs = native.portrait_transfers(Path('.'), paths)
         members = {}
         for pack in packs:
             data = Path(pack['path']).read_bytes()
             for path, start, size in pack['members']:
-                members[Path(path).name] = data[start:start + size]
-        self.assertEqual(members, {p.name: p.read_bytes() for p in images})
+                members[Path(path).relative_to(ui)] = data[start:start + size]
+        expected = {Path(p.name): p.read_bytes() for p in images}
+        expected.update({Path('banners') / p.name: p.read_bytes() for p in images[1:]})
+        expected[Path('banners') / images[0].name] = b'pack-art'
+        for asset in ('cover.webp', 'scenes.webp'):
+            path = Path('glacier') / asset
+            expected[path] = (portraits.SOURCE / path).read_bytes()
+        self.assertEqual(members, expected)
 
         groups.append(dict(kind='fighter', id='new_fighter'))
         index.write_text(json.dumps(dict(groups=groups)))

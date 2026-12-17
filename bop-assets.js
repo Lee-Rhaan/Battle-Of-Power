@@ -771,10 +771,10 @@ function fillFighterCard(card,art,label,group){card.dataset.universe=group;const
 // Append small batches as the viewport approaches the end. Searching
 // always covers the entire roster, including cards not mounted yet.
 let rosterObserver;
-function rosterList(rows,grid,draw,refresh){
+function rosterList(rows,grid,draw,refresh,universe){
  rosterObserver?.disconnect();
  const bar=node('div',undefined,'cup-row roster-search'),search=node('input'),status=node('span',undefined,'cup-muted');
- search.type='search';search.placeholder='Search fighters or universe';search.setAttribute('aria-label','Search fighters');search.style.minWidth='0';search.style.flex='1';
+ search.type='search';search.placeholder=universe?'Search fighters':'Search fighters or universe';search.setAttribute('aria-label','Search fighters');search.style.minWidth='0';search.style.flex='1';
  status.setAttribute('aria-live','polite');
  let matches=[],shown=0;
  const batchSize=48;
@@ -794,10 +794,11 @@ function rosterList(rows,grid,draw,refresh){
  }
  function render(){
   const q=search.value.trim().toLowerCase();
-  matches=rows.filter(r=>!q||r.search.toLowerCase().includes(q));
+  matches=rows.filter(r=>(!universe?.value||r.universe===universe.value)&&(!q||r.search.toLowerCase().includes(q)));
   shown=0;
   grid.replaceChildren();
   draw([],true);
+  if(universe)status.classList.toggle('no-results',rows.length>0&&!matches.length);
   status.textContent=matches.length?matches.length+' fighters':'No matching fighters';
   const viewport=grid.parentElement;
   const scrollable=viewport?.classList.contains('select-scroll');
@@ -811,7 +812,9 @@ function rosterList(rows,grid,draw,refresh){
    append();
   }
  }
- search.oninput=render;bar.append(search,status);return {bar,render};
+ search.oninput=render;bar.append(search,status);
+ if(universe){universe.onchange=render;bar.append(universe);}
+ return {bar,render};
 }
 function portraitFor(id){const label=name(id);return portrait(portraitKeys.get(Number(id))||label.toLowerCase().replace(/[^a-z0-9_-]/g,''),label);}
 function teamArt(ids){const art=node('div',undefined,'arena-team-art'+(ids.length>1?' duo':''));for(const id of ids){if(id!==null&&id!==undefined){art.append(portraitFor(id));}}return art;}
@@ -917,54 +920,177 @@ function mount(){if(panel){return;}const css=node('style');css.textContent=`
 /* Full-viewport Arena home, matching the competition design. No combat canvas scaling. */
 #bop-cup-ui.arena-home{padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));background:linear-gradient(135deg,#070c18fa,#101b2eea),url('bop-ui/arena.webp') center/cover fixed}
 #bop-cup-ui.arena-home .cup-shell{width:100%;max-width:1440px;margin:auto;min-height:100%;display:flex;flex-direction:column}
-#bop-cup-ui .home-hero{position:relative;isolation:isolate;overflow:hidden;min-height:clamp(155px,28vh,300px);display:flex;flex-direction:column;justify-content:flex-end;padding:clamp(14px,3vw,32px);margin:9px 0 13px;border:1px solid #53647e;border-radius:8px;background:#141c30 url('bop-ui/home-hero.webp') center right/cover no-repeat}
-#bop-cup-ui .home-hero:before{content:'';position:absolute;inset:0;background:linear-gradient(90deg,#080e1bee 0%,#10192eb8 35%,transparent 85%),linear-gradient(0deg,#080e1beb,transparent 60%);z-index:-1}
-#bop-cup-ui .home-hero strong{white-space:pre-line;font-size:clamp(32px,6vw,65px);line-height:.89;font-weight:950;letter-spacing:-.075em;font-style:italic;color:#f8faff;text-shadow:0 4px 12px #000}
-#bop-cup-ui .home-hero small{margin-top:12px;color:#d5e0f2;font-weight:650}#bop-cup-ui .home-eyebrow{font-size:10px;font-weight:900;letter-spacing:.18em;color:#ffcc79;margin-bottom:9px}
 #bop-cup-ui .home-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;flex:1;align-content:stretch}
-#bop-cup-ui .home-tile{position:relative;isolation:isolate;overflow:hidden;min-height:clamp(112px,17vh,210px);padding:15px;text-align:left;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;gap:4px;background:linear-gradient(135deg,#132c46,#141d2c 70%);border:1px solid #586b84;border-radius:8px;cursor:pointer;--tile-accent:#91d2ff}
-#bop-cup-ui .home-tile[data-mode=training]{background:linear-gradient(135deg,#3e2530,#1c202e);--tile-accent:#ff9c84}#bop-cup-ui .home-tile[data-mode=watch]{background:linear-gradient(135deg,#153e40,#131c2c);--tile-accent:#7de8de}#bop-cup-ui .home-tile[data-mode=randomtest]{background:linear-gradient(135deg,#583b26,#201c2a);--tile-accent:#ffd079}#bop-cup-ui .home-tile[data-mode=options]{background:linear-gradient(135deg,#29364c,#172130);--tile-accent:#b0c6e7}
-#bop-cup-ui .home-tile:before{content:'';position:absolute;inset:0;background:linear-gradient(0deg,#080e1bea,transparent 92%),repeating-linear-gradient(130deg,transparent 0 14px,#ffffff08 15px 16px);z-index:-1}#bop-cup-ui .home-tile:after{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--tile-accent);opacity:.9}
+#bop-cup-ui .home-grid .home-tile{position:relative;isolation:isolate;overflow:hidden;min-height:clamp(112px,17vh,210px);padding:15px;text-align:left;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;gap:4px;background:linear-gradient(135deg,#132c46,#141d2c 70%);border:1px solid #586b84;border-radius:8px;cursor:pointer;--tile-accent:#91d2ff}
+#bop-cup-ui .home-grid .home-tile[data-mode=options]{background:linear-gradient(135deg,#29364c,#172130);--tile-accent:#b0c6e7}
+#bop-cup-ui .home-grid .home-tile:before{content:'';position:absolute;inset:0;background:linear-gradient(0deg,#080e1bea,transparent 92%),repeating-linear-gradient(130deg,transparent 0 14px,#ffffff08 15px 16px);z-index:-1}#bop-cup-ui .home-grid .home-tile:after{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--tile-accent);opacity:.9}
 #bop-cup-ui .home-symbol{position:absolute;width:48%;height:85%;right:-4%;top:-5%;display:grid;place-items:center;color:var(--tile-accent);z-index:-2;opacity:.68;filter:drop-shadow(0 0 12px currentColor);transform:rotate(-9deg)}#bop-cup-ui .home-symbol svg{width:100%;height:100%;max-height:165px}
-#bop-cup-ui .home-tile strong{font-weight:950;font-style:italic;letter-spacing:-.04em;font-size:clamp(20px,3.5vw,34px);line-height:.97;text-transform:uppercase;max-width:95%;text-shadow:0 2px 10px #000}#bop-cup-ui .home-tile small{color:#c1cfe3;font-size:clamp(10px,1.7vw,14px);line-height:1.25;max-width:90%}
-#bop-cup-ui .home-num{position:absolute;top:10px;left:14px;color:var(--tile-accent);font-size:10px;font-weight:850;letter-spacing:.15em}#bop-cup-ui .home-arrow{position:absolute;right:13px;bottom:12px;font-size:26px;font-weight:400;color:var(--tile-accent)}#bop-cup-ui .home-tile:hover,#bop-cup-ui .home-tile:focus-visible{border-color:var(--tile-accent);box-shadow:0 0 16px #ffffff15}
-#bop-cup-ui .home-foot{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:12px}#bop-cup-ui .home-foot span{margin-right:auto}#bop-cup-ui .home-foot button{font-size:11px;min-height:35px;padding:7px 10px}
-#bop-cup-ui .home-lineup{display:grid;grid-template-columns:minmax(0,1fr) 35px minmax(0,1fr);gap:6px;align-items:center;margin:7px 0 0}#bop-cup-ui .home-slot{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;text-align:left;gap:3px;min-height:clamp(106px,19vh,210px);background:linear-gradient(130deg,#1c3754,#111929);border:1px solid #546887}#bop-cup-ui .home-slot:last-child{background:linear-gradient(130deg,#512b32,#15192a)}#bop-cup-ui .home-slot.active{border:2px solid #ffca71;box-shadow:0 0 14px #ffca7130}#bop-cup-ui .home-slot .arena-portrait{position:absolute;inset:0;z-index:-2;object-position:top center;object-fit:contain}#bop-cup-ui .home-slot:after{content:'';position:absolute;inset:0;background:linear-gradient(0deg,#080e1bf2 4%,#080e1b5e 50%,transparent);z-index:-1}#bop-cup-ui .home-slot small{color:#f1d292;font-size:10px;text-transform:uppercase;letter-spacing:.09em}#bop-cup-ui .home-slot strong{font-weight:900;font-size:clamp(13px,2vw,24px);text-transform:uppercase;line-height:1.05;overflow-wrap:anywhere}
-#bop-cup-ui .home-roster{flex:1;align-content:start}#bop-cup-ui .home-pick{padding:0;min-height:110px}#bop-cup-ui .home-pick.picked{border:2px solid #ffca71;box-shadow:0 0 12px #ffca7135}#bop-cup-ui .home-pick.picked:after{content:'✓';position:absolute;top:6px;right:7px;background:#ffca71;color:#121723;padding:2px 5px;border-radius:3px;font-weight:900}
+#bop-cup-ui .home-grid .home-tile strong{font-weight:950;font-style:italic;letter-spacing:-.04em;font-size:clamp(20px,3.5vw,34px);line-height:.97;text-transform:uppercase;max-width:95%;text-shadow:0 2px 10px #000}#bop-cup-ui .home-grid .home-tile small{color:#c1cfe3;font-size:clamp(10px,1.7vw,14px);line-height:1.25;max-width:90%}
 #bop-tools.bop-full-tools{position:fixed;inset:0;transform:none;width:100%;max-height:none;overflow:auto;z-index:2147483100;background:linear-gradient(120deg,#0c1525,#192538);border:0;border-radius:0;padding:clamp(16px,4vw,40px);font:16px/1.5 system-ui;touch-action:pan-y}#bop-tools.bop-full-tools>strong{display:block;font-size:clamp(25px,5vw,45px);font-style:italic;text-transform:uppercase;margin-bottom:16px}#bop-tools.bop-full-tools button,#bop-tools.bop-full-tools select{min-height:46px;font-size:15px;max-width:100%;padding:12px;margin:5px;border:1px solid #627894;border-radius:6px;background:#22334b;color:#fff}
-@media (max-width:650px){#bop-cup-ui .home-tile[data-mode=options]:last-child{grid-column:1/-1;min-height:90px}#bop-cup-ui .home-hero{background-position:65% center}#bop-cup-ui .home-roster{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(min-width:651px){#bop-cup-ui .home-grid{grid-template-columns:repeat(3,minmax(0,1fr))}#bop-cup-ui .home-tile[data-mode=randomtest]{grid-column:span 2}#bop-cup-ui .home-roster{grid-template-columns:repeat(6,minmax(0,1fr))}}
-@media(max-height:480px) and (min-width:651px){#bop-cup-ui .home-hero{min-height:105px;padding:12px 20px;margin:5px 0 8px}#bop-cup-ui .home-hero strong{font-size:32px}#bop-cup-ui .home-hero small{margin-top:4px}#bop-cup-ui .home-tile{min-height:88px;padding:10px}#bop-cup-ui .home-tile strong{font-size:20px}#bop-cup-ui .home-lineup .home-slot{min-height:82px}#bop-cup-ui .home-grid{gap:7px}}
-@media(max-height:480px) and (min-width:651px){#bop-cup-ui.arena-home:has(.home-hero) h1{font-size:28px;margin:7px 0 3px}#bop-cup-ui.arena-home:has(.home-hero) p{margin:4px 0 5px}#bop-cup-ui.arena-home:has(.home-hero) .home-hero{min-height:82px;padding:9px 16px}#bop-cup-ui.arena-home:has(.home-hero) .home-eyebrow{margin-bottom:3px}#bop-cup-ui.arena-home:has(.home-hero) .home-hero strong{font-size:26px}#bop-cup-ui.arena-home:has(.home-hero) .home-tile{min-height:75px}#bop-cup-ui.arena-home:has(.home-hero) .home-foot{margin-top:6px}}
-@media(prefers-reduced-motion:reduce){#bop-cup-ui .home-tile{transition:none}}
+@media(max-width:650px){#bop-cup-ui .home-grid .home-tile[data-mode=options]:last-child{grid-column:1/-1;min-height:90px}}
+@media(min-width:651px){#bop-cup-ui .home-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-height:480px){#bop-cup-ui .home-grid .home-tile{min-height:88px;padding:10px}#bop-cup-ui .home-grid .home-tile strong{font-size:20px}}
+/* Light theme only for the launcher and quick picker. Settings and Cup share the original tiles. */
+#bop-cup-ui:is(.glacier-home,.arena-select){
+ --ink:#121d2c;--sky:#80c8ff;--muted:#53647a;--line:#d6e0eb;
+ --edge:clamp(10px,2.2vw,36px);
+ background:#eff2f6;color:var(--ink);color-scheme:light;
+ padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+#bop-cup-ui:is(.glacier-home,.arena-select) .cup-shell{width:100%;height:100%;max-width:1800px;padding:0}
+#bop-cup-ui:is(.glacier-home,.arena-select) h1{margin:0;font-size:clamp(17px,2.4vw,34px);text-shadow:none}
+#bop-cup-ui:is(.glacier-home,.arena-select) button{
+ display:flex;align-items:center;justify-content:center;min-width:0;min-height:44px;
+ padding:0;gap:.45em;background:transparent;color:var(--ink);box-shadow:none;border:0;cursor:pointer
+}
+#bop-cup-ui:is(.glacier-home,.arena-select) :focus-visible{outline:3px solid #0363b5;outline-offset:-3px}
+#bop-cup-ui:is(.glacier-home,.arena-select) .home-symbol{
+ position:static;transform:none;width:1.55em;height:1.55em;filter:none;opacity:1;color:inherit;z-index:auto;flex:none
+}
+#bop-cup-ui .home-header,#bop-cup-ui .picker-header{
+ display:flex;align-items:center;background:white;padding:0 var(--edge);border-bottom:1px solid var(--line);gap:5px
+}
+#bop-cup-ui .home-header h1{display:flex;align-items:center;margin-right:auto;gap:.55em}
+#bop-cup-ui .home-mark{font-size:1.3em;letter-spacing:-.16em;transform:skew(-11deg);padding-right:.55em;border-right:2px solid var(--sky)}
+#bop-cup-ui.glacier-home .home-header button,#bop-cup-ui.arena-select .picker-back{width:44px;flex:none;border-radius:50%}
+#bop-cup-ui.glacier-home .home-tile{flex-direction:row;align-self:center;border-radius:60px}
+#bop-cup-ui.glacier-home .home-header{padding-block:clamp(2px,1vh,12px)}
+#bop-cup-ui.glacier-home .cup-shell{min-height:260px;background:white}
+#bop-cup-ui .home-hero{
+ flex:auto;background:white url('bop-ui/glacier/cover.webp') center 40%/cover no-repeat;
+ mask-image:linear-gradient(transparent,black 8%,black 86%,transparent)
+}
+#bop-cup-ui .mode-dock{
+ display:grid;grid-template-columns:1fr 1fr 1fr 1.25fr;gap:4px;position:relative;align-self:center;
+ width:min(92%,1400px);margin-top:-5vh;padding:clamp(6px,.8vw,12px);border-radius:60px;
+ background:#fffffff5;border:1px solid white;box-shadow:0 10px 32px #21426529,0 0 0 1px #bccddd66
+}
+#bop-cup-ui.glacier-home .mode-dock button{font-size:clamp(14px,1.85vw,27px);height:clamp(48px,8vh,86px)}
+#bop-cup-ui.glacier-home .mode-dock strong{font:900 1em system-ui;text-transform:none;letter-spacing:-.04em;text-shadow:none}
+#bop-cup-ui.glacier-home .mode-dock button:first-child,#bop-cup-ui.arena-select .select-footer .primary{
+ background:linear-gradient(110deg,#9edbff,#69beff);color:#081a2c
+}
+#bop-cup-ui.glacier-home .mode-dock button:first-child:after,#bop-cup-ui.arena-select .select-footer .primary:after{
+ content:'';width:.68em;height:.68em;
+ background:linear-gradient(135deg,transparent 42%,currentColor 43% 57%,transparent 58%);
+ border-top:.12em solid;border-right:.12em solid
+}
+#bop-cup-ui .home-meta{display:flex;justify-content:space-between;padding:clamp(8px,2vh,24px) 5%;color:var(--muted);font-size:11px;font-weight:750;letter-spacing:.06em;text-transform:uppercase}
+@media(orientation:portrait),(max-width:560px){
+ #bop-cup-ui .mode-dock{border-radius:26px;grid-template-columns:1fr 1fr;gap:6px;padding:9px}
+ #bop-cup-ui.glacier-home .mode-dock button{height:clamp(48px,7vh,72px);background:#eff4fa;border-radius:16px;font-size:clamp(15px,4vw,22px)}
+ #bop-cup-ui.glacier-home .mode-dock button:first-child,#bop-cup-ui.glacier-home .mode-dock button:last-child{grid-column:1/-1}
+ #bop-cup-ui.glacier-home .mode-dock button:first-child{font-size:clamp(20px,5vw,28px)}
+ #bop-cup-ui .home-meta{font-size:10px;letter-spacing:.025em}
+}
+@media(max-height:480px) and (orientation:landscape){
+ #bop-cup-ui .mode-dock{grid-template-columns:1fr 1fr 1fr 1.25fr;width:96%;border-radius:40px;padding:4px;gap:0;margin-top:-4vh}
+ #bop-cup-ui.glacier-home .mode-dock button:nth-child(n){grid-column:auto;height:44px;font-size:clamp(12px,2.3vw,17px)}
+ #bop-cup-ui .home-meta{padding:5px 4%;font-size:9px}
+}
 
-/* V2.9.4 — same roster cards as competition, persistent confirmation rail. */
-#bop-cup-ui.arena-select{overflow:hidden;background:linear-gradient(110deg,#070c18f5 0%,#0b1424eb 48%,#101526e8 100%),url('bop-ui/arena.webp') center/cover fixed;padding:clamp(10px,2.4vw,24px);padding-bottom:max(8px,env(safe-area-inset-bottom))}
-#bop-cup-ui.arena-select .cup-shell{max-width:1280px;height:100%;min-height:0;padding:0;display:flex;flex-direction:column;overflow:visible;margin:0 auto}
+/* Only the gallery scrolls. Both slots and the confirmation button remain reachable. */
+#bop-cup-ui.arena-select{overflow:hidden}
+#bop-cup-ui.arena-select .cup-shell{min-height:0}
 #bop-cup-ui.arena-select .cup-shell>*{flex-shrink:0}
-#bop-cup-ui.arena-select .home-lineup{margin:5px 0 0;grid-template-columns:minmax(0,1fr) 42px minmax(0,1fr)}
-#bop-cup-ui.arena-select .home-slot{min-height:clamp(104px,18vh,170px);border-radius:6px}
-#bop-cup-ui.arena-select .select-bar{margin:10px 0 6px;flex-wrap:nowrap;gap:6px}
-#bop-cup-ui.arena-select .select-bar h2{margin:0;font-size:clamp(11px,2vw,15px)}
-#bop-cup-ui.arena-select .arena-count{font-size:12px;white-space:nowrap}
-#bop-cup-ui.arena-select .select-scroll{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-color:#65778c #10192a;padding:3px 3px 8px}
-#bop-cup-ui.arena-select .arena-roster{grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px;margin:0;align-content:start}
-#bop-cup-ui.arena-select .home-pick{min-height:126px;aspect-ratio:.86}
-#bop-cup-ui.arena-select .home-pick.picked:after{content:none}
-#bop-cup-ui.arena-select .home-pick .arena-check{color:#a8b8ce;font-size:11px}
-#bop-cup-ui.arena-select .home-pick.picked .arena-check{width:auto;min-width:26px;padding:0 4px;background:#ffca71;color:#141923;border-color:#ffca71}
-#bop-cup-ui.arena-select .home-pick[data-side=two]{border-color:#ff9d8b;box-shadow:0 0 12px #ff9d8b35}
-#bop-cup-ui.arena-select .home-pick[data-side=two] .arena-check{background:#ff9d8b;border-color:#ff9d8b}
-#bop-cup-ui.arena-select .select-footer{position:relative;bottom:auto;padding:8px 0 0;display:flex;gap:8px;flex-wrap:nowrap;align-items:center}
-#bop-cup-ui.arena-select .select-tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-#bop-cup-ui.arena-select .select-tools>button,#bop-cup-ui.arena-select .select-advanced summary{font-size:12px;padding:7px 9px;min-height:36px;display:flex;align-items:center}
-#bop-cup-ui.arena-select .select-advanced{position:relative;margin:0;padding:0}
-#bop-cup-ui.arena-select .select-advanced[open]{background:#0c1627;position:absolute;bottom:100%;left:0;width:min(340px,100%);padding:8px;box-shadow:0 -8px 30px #000b;z-index:6}
-#bop-cup-ui.arena-select .select-advanced p{margin:5px 8px 10px}
-#bop-cup-ui.arena-select .select-footer .primary{max-width:360px;min-height:46px;flex:1;order:0;margin-left:auto}
-@media(max-width:650px){#bop-cup-ui.arena-select .arena-roster{grid-template-columns:repeat(3,minmax(0,1fr))}#bop-cup-ui.arena-select .home-pick{min-height:110px}#bop-cup-ui.arena-select .select-footer{flex-direction:column;align-items:stretch;gap:6px}#bop-cup-ui.arena-select .select-tools{justify-content:space-between}#bop-cup-ui.arena-select .select-footer .primary{max-width:none;width:100%;margin:0;flex:auto}#bop-cup-ui.arena-select .cup-shell>p{margin:4px 0 7px}}
-@media(max-width:350px){#bop-cup-ui.arena-select .arena-roster{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-height:480px) and (min-width:651px){#bop-cup-ui.arena-select{padding:8px 14px}#bop-cup-ui.arena-select .arena-top{padding-bottom:4px}#bop-cup-ui.arena-select h1{font-size:25px;margin:5px 0 3px}#bop-cup-ui.arena-select .cup-shell>p{font-size:11px;margin:0 0 3px}#bop-cup-ui.arena-select .home-slot{min-height:70px;padding:7px 10px}#bop-cup-ui.arena-select .select-bar{margin:5px 0 3px}#bop-cup-ui.arena-select .arena-roster{grid-template-columns:repeat(6,minmax(0,1fr))}#bop-cup-ui.arena-select .home-pick{min-height:96px;aspect-ratio:1.02}#bop-cup-ui.arena-select .select-footer{padding-top:5px}#bop-cup-ui.arena-select .select-footer .primary{min-height:38px;padding:7px 20px}}
+#bop-cup-ui.arena-select .picker-header{gap:clamp(4px,1vw,16px);padding-left:max(0px,var(--edge) - 10px)}
+#bop-cup-ui.arena-select h2{color:var(--muted);font-size:clamp(11px,1.3vw,17px);text-transform:none;letter-spacing:0;margin:0;line-height:1.1}
+#bop-cup-ui.arena-select .arena-count{color:var(--muted);font-size:12px;margin-left:auto!important;white-space:nowrap}
+#bop-cup-ui .home-lineup{height:clamp(118px,29vh,360px);position:relative;display:flex;background:#fff}
+#bop-cup-ui.arena-select .home-slot{
+ flex:1;position:relative;overflow:hidden;border-radius:0;isolation:isolate;container-type:size;
+ background:linear-gradient(120deg,#d4e9ff,#f6fbff);justify-content:flex-start;align-items:flex-end
+}
+#bop-cup-ui.arena-select .home-slot:last-child{justify-content:flex-end;background:linear-gradient(240deg,#d4e9ff,#f6fbff)}
+#bop-cup-ui .slot-scene,#bop-cup-ui .slot-art{position:absolute;inset:0;z-index:-1;pointer-events:none}
+#bop-cup-ui .slot-scene{
+ background-image:url('bop-ui/glacier/scenes.webp');background-size:200% 300%;
+ min-width:225cqh;min-height:44.45cqw;left:50%;top:50%;width:100%;height:100%;translate:-50% -50%
+}
+#bop-cup-ui .slot-art{
+ width:min(96%,155cqh,var(--art-width,320px));margin:0 auto;top:auto;height:min(100%,var(--art-height,100%));
+ mask-image:linear-gradient(95deg,transparent,black 15% 82%,transparent);
+ filter:drop-shadow(4px 0 2px #10203955)
+}
+#bop-cup-ui .slot-art img{display:block;width:100%;height:100%;object-fit:cover;object-position:center 22%}
+#bop-cup-ui .home-slot:last-child .slot-scene,#bop-cup-ui .home-slot:last-child .slot-art{transform:scaleX(-1)}
+#bop-cup-ui .home-slot.empty:before{
+ content:'+';position:absolute;inset:0;display:grid;place-items:center;color:#7da5c9;
+ font-size:clamp(42px,9vh,96px);font-weight:300;padding-bottom:26px;
+ background:repeating-linear-gradient(120deg,transparent 0 12px,#fff4 13px 14px)
+}
+#bop-cup-ui .home-slot.active:before{color:#1264a1}
+#bop-cup-ui.arena-select .home-slot.active:after{content:'';position:absolute;inset:auto 0 0;height:4px;background:#179dfb}
+#bop-cup-ui .slot-label{
+ display:flex;align-items:center;gap:.45em;max-width:88%;padding:.24em 1em .24em .8em;margin:0 0 .42em -.4em;
+ background:white;transform:skewX(-15deg);font-size:clamp(14px,2.1vw,34px);line-height:1.05;text-transform:uppercase
+}
+#bop-cup-ui .home-slot:last-child .slot-label{margin-right:-.4em;padding-left:1em}
+#bop-cup-ui .slot-label strong{font-weight:950;overflow-wrap:anywhere;letter-spacing:-.035em}
+#bop-cup-ui .slot-label b{font-size:.77em;font-weight:950;background:#dbe5ef;padding:.23em .45em}
+#bop-cup-ui .active .slot-label b{background:var(--sky)}
+#bop-cup-ui .home-lineup .cup-vs{
+ position:absolute;inset:0;pointer-events:none;display:grid;place-items:center;transform:skew(-10deg);
+ width:8%;margin:auto;color:var(--ink);font:italic 1000 clamp(24px,5.5vw,88px)/1 system-ui;letter-spacing:-.12em;
+ background:linear-gradient(90deg,transparent 44%,white 45% 55%,transparent 56%);text-shadow:0 0 4px white,0 0 14px white;
+ -webkit-text-stroke:.08em white;paint-order:stroke fill
+}
+#bop-cup-ui.arena-select .roster-search{margin:0;padding:6px var(--edge);flex-wrap:nowrap;background:white;border-bottom:1px solid var(--line)}
+#bop-cup-ui.arena-select .roster-search :is(input,select){
+ font:600 16px system-ui;letter-spacing:-.025em;padding:0 12px;height:44px;min-width:0;border:1px solid var(--line);
+ border-radius:12px;background:#eff2f6;color:var(--ink)
+}
+#bop-cup-ui.arena-select .roster-search input::placeholder{color:#596b7d}
+#bop-cup-ui.arena-select .roster-search select{max-width:40%}
+#bop-cup-ui.arena-select .match-summary{margin:0;padding:2px var(--edge);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#bop-cup-ui.arena-select .select-scroll{
+ flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;
+ scrollbar-color:#94b7d5 #eff2f6;padding:10px var(--edge)
+}
+#bop-cup-ui.arena-select .arena-roster{grid-template-columns:repeat(auto-fill,minmax(126px,1fr));gap:clamp(6px,.8vw,14px);margin:0;align-content:start}
+#bop-cup-ui.arena-select .home-pick{
+ display:block;aspect-ratio:auto;background:#fff;border-radius:9px;min-height:0;
+ border:2px solid white;box-shadow:0 2px 6px #153a6214;contain-intrinsic-size:auto 152px
+}
+#bop-cup-ui.arena-select .home-pick .arena-portrait{position:static;width:100%;height:auto;aspect-ratio:1;object-fit:cover;filter:none;border-radius:7px}
+#bop-cup-ui.arena-select .home-pick .arena-info{position:static;background:white;text-align:center;padding:4px 2px;min-height:34px;display:grid;align-content:center}
+#bop-cup-ui.arena-select .home-pick .arena-info strong{font-size:clamp(11px,1.05vw,15px);letter-spacing:-.025em}
+#bop-cup-ui.arena-select .arena-info small,#bop-cup-ui.arena-select .arena-check{display:none}
+#bop-cup-ui.arena-select .home-pick.picked{border-color:#1593eb;box-shadow:0 0 0 1px #1593eb}
+#bop-cup-ui.arena-select .home-pick.picked .arena-check{
+ display:grid;right:0;top:0;width:auto;padding:0 7px;background:var(--sky);color:var(--ink);border:0;border-radius:0 0 0 7px
+}
+#bop-cup-ui.arena-select .needs-download .download-lock{color:white;background:#142337df;border-color:#ffffffa0}
+#bop-cup-ui.arena-select .select-footer{padding:7px var(--edge);flex-wrap:nowrap;background:#fff;border-color:var(--line)}
+#bop-cup-ui .select-tools{display:flex;gap:10px}
+#bop-cup-ui.arena-select .select-tools button{flex-direction:row-reverse;padding:0 10px;font-size:14px;font-weight:800}
+#bop-cup-ui.arena-select .select-tools .configured{background:#d5edff}
+#bop-cup-ui.arena-select .select-footer .primary{min-height:46px;border-radius:24px;flex:1;padding:0 10px;letter-spacing:0;font-size:clamp(14px,2vw,20px);font-style:italic}
+@media(max-width:650px){
+ #bop-cup-ui.arena-select .arena-roster{grid-template-columns:repeat(3,minmax(0,1fr))}
+ #bop-cup-ui.arena-select .home-lineup{height:clamp(106px,19vh,185px)}
+ #bop-cup-ui .slot-label{font-size:clamp(11px,3.3vw,16px);padding:.32em .65em;margin-bottom:.6em}
+ #bop-cup-ui.arena-select .arena-count{font-size:10px;white-space:normal;text-align:right}
+ #bop-cup-ui.arena-select .roster-search{gap:6px}
+ #bop-cup-ui.arena-select .roster-search select{padding:0 4px;max-width:44%}
+ #bop-cup-ui.arena-select .roster-search .cup-muted:not(.no-results){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #bop-cup-ui.arena-select .roster-search{position:relative}
+ #bop-cup-ui.arena-select .no-results{position:absolute;top:calc(100% + 10px);left:var(--edge);color:var(--muted)}
+ #bop-cup-ui.arena-select .select-tools{gap:5px}
+ #bop-cup-ui.arena-select .select-tools button{font-size:0;width:46px;padding:0;background:#eaf2fa;border-radius:50%}
+ #bop-cup-ui.arena-select .select-tools .home-symbol{width:22px;height:22px}
+}
+@media(max-height:520px){
+ #bop-cup-ui.arena-select .home-lineup{height:24vh}
+ #bop-cup-ui.arena-select .slot-label{font-size:12px}
+ #bop-cup-ui.arena-select .roster-search,#bop-cup-ui.arena-select .select-footer{padding-block:2px}
+ #bop-cup-ui.arena-select .arena-roster{grid-template-columns:repeat(auto-fill,minmax(91px,1fr))}
+ #bop-cup-ui.arena-select .select-scroll{padding-block:5px}
+}
+@media(hover:hover){
+ #bop-cup-ui.glacier-home button:not(:disabled):hover,#bop-cup-ui.arena-select .select-tools button:hover{background:#d6ecff}
+ #bop-cup-ui.arena-select .home-pick:hover{border-color:#63b8ff}
+}
 
 #bop-cup-ui .match-option-preview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:8px 0 16px}
 #bop-cup-ui .match-option-fighter{display:flex;align-items:center;gap:10px;min-height:82px;padding:8px;background:linear-gradient(135deg,#1c3754,#111929);border:1px solid #546887;border-radius:6px;min-width:0}#bop-cup-ui .match-option-fighter:last-child{background:linear-gradient(135deg,#512b32,#15192a)}
@@ -974,7 +1100,7 @@ function mount(){if(panel){return;}const css=node('style');css.textContent=`
 
 `;document.head.append(css);panel=node('section');panel.id='bop-cup-ui';panel.hidden=true;panel.setAttribute('role','dialog');panel.setAttribute('aria-label','Battle of Power Cup');content=node('div',undefined,'cup-shell');panel.append(content);document.body.append(panel);}
 function hide(){if(panel&&!panel.hidden){panel.hidden=true;document.body.style.touchAction=priorTouch;}}
-function show(title,sub){battleControls(false);uncover();hold=false;mount();panel.classList.remove('arena-select');if(panel.hidden){priorTouch=document.body.style.touchAction;document.body.style.touchAction='auto';}const top=node('div',undefined,'arena-top');top.append(node('div','BATTLE OF POWER / ARENA','cup-kicker'),node('div','LEGENDARY AI','arena-live'));content.replaceChildren(top,node('h1',title),node('p',sub));panel.hidden=false;panel.scrollTop=0;}
+function show(title,sub){battleControls(false);uncover();hold=false;mount();panel.classList.remove('arena-select','glacier-home');if(panel.hidden){priorTouch=document.body.style.touchAction;document.body.style.touchAction='auto';}const top=node('div',undefined,'arena-top');top.append(node('div','BATTLE OF POWER / ARENA','cup-kicker'),node('div','LEGENDARY AI','arena-live'));content.replaceChildren(top,node('h1',title),node('p',sub));panel.hidden=false;panel.scrollTop=0;}
 let competitionActive=false;
 async function cancel(){if(competitionActive&&!await BOPConfirm('End this competition? Completed recorded results are kept, but the current bracket will close.')){return;}if(competitionActive&&extraMode==='cup'){clearCheckpoint();}flightFinish('cancelled');competitionActive=false;command='cancel';cover('Returning to arena');hide();}
 function recoverScreen(reason,extra=false){flightFinish('interrupted');extraTelemetry=null;show('Match paused',reason);if(extra){extraTelemetry=null;extraProgress();renderRecent();}else{progress();bracket();}const row=node('div',undefined,'cup-actions');row.append(button('Retry same match',()=>{command='retry';cover('Preparing rematch');hide();},'primary'),button('Retry with native AI',()=>{safeNext=true;command='retry';cover('Preparing rematch');hide();}),button('Export flight recorder',flightDownload),button('End competition',cancel));content.append(row);return '';}
@@ -1104,7 +1230,7 @@ function competitionSelection(ids,universes,mode,repeats){
 }
 function setup(payload,restore=null){
  void refreshInstalled();
- panel?.classList.remove('arena-home','arena-select');competitionActive=false;universe.clear();portraitKeys.clear();extraMode='cup';extraRows=[];extraTelemetry=null;
+ panel?.classList.remove('arena-home','arena-select','glacier-home');competitionActive=false;universe.clear();portraitKeys.clear();extraMode='cup';extraRows=[];extraTelemetry=null;
  roster=new Map(payload.split('\n').filter(Boolean).map(row=>{const [id,label,u,key]=row.split('\t');universe.set(Number(id),u||'Unassigned');if(key){portraitKeys.set(Number(id),key);}return[Number(id),fighterLabel(key,label)];}));
  checkpoint=remapCup(checkpoint);
  chosen=new Set((restore?.ids||[]).filter(id=>roster.has(id)));history=[];rounds=[];tree=[];seeds=[];current=null;command='';recorded=new Set();crowned=false;
@@ -1173,7 +1299,7 @@ function actions(txt='Cancel cup'){const row=node('div',undefined,'cup-actions')
 let homeCommand='',homeRoster=[],homeMode='',homeA=null,homeB=null,homeStages=[];
 const defaultMatchRules=()=>({team:'single',stage:0,timer:0,wins:0,partners:[null,null],pal:[0,0]});
 let homeRules=defaultMatchRules(),homeScroll=0,fullInitialized=false,fullWanted=true,fullPending=false;
-function updateFullButton(){const b=document.getElementById('bop-home-fullscreen');if(b){b.textContent=document.fullscreenElement?'Exit fullscreen':'Enter fullscreen';b.setAttribute('aria-pressed',String(!!document.fullscreenElement));}}
+function updateFullButton(){const b=document.getElementById('bop-home-fullscreen');if(b){b.setAttribute('aria-label',document.fullscreenElement?'Exit fullscreen':'Enter fullscreen');b.setAttribute('aria-pressed',String(!!document.fullscreenElement));}}
 function stopFullGesture(){document.removeEventListener('click',fullGesture,true);document.removeEventListener('keydown',fullGesture,true);}
 async function enterFull(){if(!fullWanted||fullPending||document.fullscreenElement||!document.documentElement.requestFullscreen){return;}fullPending=true;try{await document.documentElement.requestFullscreen();stopFullGesture();}catch{}finally{fullPending=false;updateFullButton();}}
 function fullGesture(e){if(!e.isTrusted||e.target?.closest?.('#bop-home-fullscreen')){return;}if(fullWanted&&!document.fullscreenElement){void enterFull();}}
@@ -1196,11 +1322,16 @@ function validHomePalette(id,pal){return pal===0||!!findHomeFighter(id)?.pals.in
 function homeMatchReady(){return !!findHomeFighter(homeA)&&!!findHomeFighter(homeB)&&validHomePalette(homeA,homeRules.pal[0])&&validHomePalette(homeB,homeRules.pal[1])&&(homeRules.team==='single'||homeRules.partners.every(id=>!!findHomeFighter(id)));}
 function homeMatchCommand(){const r=homeRules;if(r.team==='single'&&!r.stage&&!r.timer&&!r.wins&&!r.pal.some(Boolean)){return `quick|${homeMode}|${homeA}|${homeB}`;}const a=[homeA],b=[homeB];if(r.team!=='single'){a.push(r.partners[0]);b.push(r.partners[1]);}return `match|${homeMode}|${r.team}|${a.join(',')}|${b.join(',')}|${r.stage}|${r.timer}|${r.wins}|${r.pal[0]}|${r.pal[1]}`;}
 
-const homeModes={freebattle:['Fight','Take control · challenge a fighter','01','swords'],training:['Training','Master your moves','02','target'],watch:['Spectate','Watch Legendary AI battle','03','eye'],randomtest:['Competitions','Tournaments · universe wars','04','trophy'],options:['Settings','Display · controls · game options','05','gear']};
-const homeArt={swords:'<path d="M18 18 75 75m-11 0 11-11M10 10l21 8-13 13zM82 18 25 75m0-11 11 11m54-65-21 8 13 13z"/><path d="M41 44l14 14M45 58l13-13"/>',target:'<circle cx="50" cy="50" r="34"/><circle cx="50" cy="50" r="22"/><circle cx="50" cy="50" r="9"/><path d="M50 5v16m0 58v16M5 50h16m58 0h16"/>',eye:'<path d="M6 50Q50 3 94 50 50 97 6 50Z"/><circle cx="50" cy="50" r="20"/><path d="m46 39 15 11-15 11z"/>',trophy:'<path d="M29 14h42v26q0 24-21 27-21-3-21-27zM29 23H11v8q0 18 22 20m38-28h18v8q0 18-22 20M50 67v17M33 90h34M42 84h16"/><path d="m50 24 4 9 10 1-8 7 2 10-8-5-8 5 2-10-8-7 10-1z"/>',gear:'<path d="m43 9 14 0 3 13 10 6 13-4 7 12-10 9v11l10 9-7 12-13-4-10 6-3 12H43l-3-12-10-6-13 4-7-12 10-9V45l-10-9 7-12 13 4 10-6z"/><circle cx="50" cy="50" r="16"/>'};
-function modeSymbol(kind){const art=node('div',undefined,'home-symbol');art.setAttribute('aria-hidden','true');art.innerHTML='<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">'+homeArt[kind]+'</svg>';return art;}
+const homeModes={freebattle:['Fight','Take control · challenge a fighter','swords'],training:['Training','Master your moves','target'],watch:['Spectate','Watch Legendary AI battle','eye'],randomtest:['Competitions','Tournaments · universe wars','trophy'],options:['Settings','Display · controls · game options','gear']};
+const homeArt={
+ fullscreen:'<path d="M14 38V14h24m24 0h24v24m0 24v24H62m-24 0H14V62"/>',
+ back:'<path d="M45 20 14 50l31 30M14 50h72"/>',
+ random:'<path d="M10 25h12c24 0 27 50 52 50h14L72 59m16 16L72 91M10 75h12q11 0 20-15m16-20q9-15 16-15h14L72 9m16 16L72 41"/>',
+ sliders:'<path d="M8 30h15m27 0h42M8 70h42m27 0h15"/><circle cx="36" cy="30" r="12"/><circle cx="64" cy="70" r="12"/>',
+ swords:'<path d="M18 18 75 75m-11 0 11-11M10 10l21 8-13 13zM82 18 25 75m0-11 11 11m54-65-21 8 13 13z"/><path d="M41 44l14 14M45 58l13-13"/>',target:'<circle cx="50" cy="50" r="34"/><circle cx="50" cy="50" r="22"/><circle cx="50" cy="50" r="9"/><path d="M50 5v16m0 58v16M5 50h16m58 0h16"/>',eye:'<path d="M6 50Q50 3 94 50 50 97 6 50Z"/><circle cx="50" cy="50" r="20"/><path d="m46 39 15 11-15 11z"/>',trophy:'<path d="M29 14h42v26q0 24-21 27-21-3-21-27zM29 23H11v8q0 18 22 20m38-28h18v8q0 18-22 20M50 67v17M33 90h34M42 84h16"/><path d="m50 24 4 9 10 1-8 7 2 10-8-5-8 5 2-10-8-7 10-1z"/>',gear:'<path d="m43 9 14 0 3 13 10 6 13-4 7 12-10 9v11l10 9-7 12-13-4-10 6-3 12H43l-3-12-10-6-13 4-7-12 10-9V45l-10-9 7-12 13 4 10-6z"/><circle cx="50" cy="50" r="16"/>'};
+function modeSymbol(kind){const art=node('div',undefined,'home-symbol');art.setAttribute('aria-hidden','true');art.innerHTML='<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round">'+homeArt[kind]+'</svg>';return art;}
 function homeShow(title,sub){show(title,sub);panel.classList.add('arena-home');panel.setAttribute('aria-label',title);}
-function homeHide(){panel?.classList.remove('arena-home','arena-select');panel?.setAttribute('aria-label','Battle of Power Cup');const tools=document.getElementById('bop-tools');if(tools){tools.classList.remove('bop-full-tools');tools.hidden=true;}hide();}
+function homeHide(){panel?.classList.remove('arena-home','arena-select','glacier-home');panel?.setAttribute('aria-label','Battle of Power Cup');const tools=document.getElementById('bop-tools');if(tools){tools.classList.remove('bop-full-tools');tools.hidden=true;}hide();}
 // The build embeds only display data. Native references are assigned by
 // Ikemen at startup and must be resolved again by key before dispatch.
 // Keep the preview, native roster and competition bracket on the same labels.
@@ -1325,7 +1456,35 @@ function homeSend(value){if(homeCommand)return;
  }
  homeHide();
 }
-function homeDashboard(){homeMode='';homeA=homeB=null;homeRules=defaultMatchRules();homeScroll=0;homeShow('Battle of Power','Choose your arena.');const hero=node('div',undefined,'home-hero');hero.append(node('div','CROSSOVER ARENA','home-eyebrow'),node('strong','THE BATTLE\nSTARTS HERE'),node('small',`${homeRoster.length} fighters · Legendary AI`));content.append(hero);const grid=node('div',undefined,'home-grid');for(const [key,[title,sub,num,art]] of Object.entries(homeModes)){const tile=button('',()=>{if(key==='options'){homeSettings();return;}if(key==='randomtest'){homeSend(key);return;}homeMode=key;homeA=homeB=null;quickPicker();},'home-tile');tile.dataset.mode=key;tile.setAttribute('aria-label',title);tile.append(modeSymbol(art),node('span',num,'home-num'),node('strong',title),node('small',sub),node('span','›','home-arrow'));grid.append(tile);}content.append(grid);const foot=node('div',undefined,'home-foot');const full=button(document.fullscreenElement?'Exit fullscreen':'Enter fullscreen',toggleFull);full.id='bop-home-fullscreen';full.setAttribute('aria-pressed',String(!!document.fullscreenElement));if(!document.fullscreenEnabled){full.disabled=true;full.title='Fullscreen is not supported by this browser';}foot.append(node('span',window.BOPVersion?.snapshot?.().label||'V6.1.0','cup-muted'),full);content.append(foot);}
+function homeDashboard(){
+ homeMode='';homeA=homeB=null;homeRules=defaultMatchRules();homeScroll=0;
+ homeShow('Battle of Power','');
+ panel.classList.add('glacier-home');
+ const header=node('div',undefined,'home-header'),logo=node('h1','Battle of Power');
+ const mark=node('span','BP','home-mark');mark.setAttribute('aria-hidden','true');
+ logo.prepend(mark);header.append(logo);
+ const hero=node('div',undefined,'home-hero'),grid=node('div',undefined,'mode-dock');
+ const full=button('',toggleFull,'full-toggle');
+ full.id='bop-home-fullscreen';
+ full.append(modeSymbol('fullscreen'));full.disabled=!document.fullscreenEnabled;
+ if(full.disabled)full.title='Fullscreen is not supported by this browser';
+ for(const [key,[title,sub,art]] of Object.entries(homeModes)){
+  const tile=button('',()=>{
+   if(key==='options'){homeSettings();return;}
+   if(key==='randomtest'){homeSend(key);return;}
+   homeMode=key;homeA=homeB=null;quickPicker();
+  },'home-tile');
+  tile.dataset.mode=key;tile.setAttribute('aria-label',title);tile.title=sub;
+  tile.append(modeSymbol(art));
+  if(key==='options')header.append(tile);
+  else{tile.append(node('strong',title));grid.append(tile);}
+ }
+ header.append(full);
+ const info=node('div',undefined,'home-meta');
+ info.append(node('span',homeRoster.length+' fighters · Legendary AI'),node('span',window.BOPVersion?.snapshot?.().label||'V6.1.0'));
+ content.replaceChildren(header,hero,grid,info);
+ updateFullButton();
+}
 function homeSettings(){homeShow('Settings','Make the arena yours.');const grid=node('div',undefined,'home-grid');for(const [label,sub,act] of [['Display & storage','Rendering quality · offline assets · refresh version',()=>{const tools=document.getElementById('bop-tools');if(tools){tools.classList.add('bop-full-tools');tools.hidden=false;tools.scrollTop=0;}}],['Native game settings','Controls · audio · gameplay options',()=>homeSend('options')],['Cinematic director','Impact effects · cinematic sound',directorSettings]]){const b=button('',act,'home-tile');b.dataset.mode='options';b.setAttribute('aria-label',label);b.append(modeSymbol('gear'),node('strong',label),node('small',sub));grid.append(b);}content.append(grid,button('Back to home',homeDashboard));}
 function homeAdvanced(){
  if(preview&&!engineReady)return requestEngine({type:'advanced',a:findHomeFighter(homeA)?.key,b:findHomeFighter(homeB)?.key});
@@ -1356,14 +1515,52 @@ function describeRules(r){
  if(r.wins)parts.push(r.wins+' wins');
  return parts.filter(Boolean).join(' · ');
 }
+// The grid always uses the curated square. Load separate pack art only for the two picks.
+function renderMatchSlot(slot,f,index,title){
+ const tag=node('span',undefined,'slot-label');
+ tag.append(node('b','P'+(index+1)),node('strong',f?f.label:title));
+ slot.replaceChildren(tag);
+ slot.classList.toggle('empty',!f);
+ if(!f)return;
+ const scene=node('div',undefined,'slot-scene');
+ // Row-major cells in the two-column scenery sheet. The ruins also suit unassigned fighters.
+ const worlds=[/one piece/i,/naruto|boruto/i,/bleach/i,/dragon ball/i,/jujutsu/i,/one punch/i];
+ const world=worlds.findIndex(pattern=>pattern.test(f.universe));
+ const frame=world<0?worlds.length-1:world;
+ scene.style.backgroundPosition=(frame%2*100)+'% '+(Math.floor(frame/2)*50)+'%';
+ const art=node('div',undefined,'slot-art');
+ const fallback=()=>art.replaceChildren(portrait(f.key,f.label));
+ if(f.key&&/^[a-z0-9_-]+$/.test(f.key)){
+  const img=node('img');
+  img.alt='';img.decoding='async';img.onerror=fallback;
+  img.onload=()=>{
+   art.style.setProperty('--art-width',Math.min(img.naturalWidth*1.5,400)+'px');
+   art.style.setProperty('--art-height',img.naturalHeight*1.5+'px');
+  };
+  img.src='bop-ui/banners/'+f.key+'.webp';
+  art.append(img);
+ }else fallback();
+ slot.prepend(scene,art);
+}
 function quickPicker(){
  void refreshInstalled();
  const mode=homeModes[homeMode],titleOf=i=>homeMode==='watch'?'Fighter 0'+(i+1):i===0?'Your fighter':homeMode==='training'?'Practice opponent':'Opponent';
  homeShow('Select your fighters',mode[0]+' / Tap a fighter to select. Confirm when ready.');panel.classList.add('arena-select');
- let side=homeA===null?0:1;const lineup=node('div',undefined,'home-lineup'),slots=[],slotValues=[undefined,undefined];
+ const back=button('',homeDashboard,'picker-back');
+ back.setAttribute('aria-label','Back');back.append(modeSymbol('back'));
+ const top=node('div',undefined,'picker-header');
+ top.append(back,node('h1',mode[0]));
+ content.replaceChildren(top);
+ let side=homeA===null?0:1;
+ const lineup=node('div',undefined,'home-lineup'),slots=[],slotValues=[undefined,undefined];
  for(let i=0;i<2;i++){const b=button('',()=>{side=i;update();},'home-slot');b.setAttribute('aria-label','Edit '+titleOf(i));slots.push(b);}
  lineup.append(slots[0],node('strong','VS','cup-vs'),slots[1]);content.append(lineup);
- const bar=node('div',undefined,'arena-controlbar select-bar'),heading=node('h2'),count=node('span',undefined,'arena-count');bar.append(heading,count);content.append(bar);
+ const heading=node('h2'),count=node('span',undefined,'arena-count');
+ count.setAttribute('aria-live','polite');top.append(heading,count);
+ const universe=node('select');
+ universe.setAttribute('aria-label','Filter by universe');
+ universe.append(new Option('All universes',''));
+ for(const name of [...new Set(homeRoster.map(f=>f.universe))].sort())universe.append(new Option(name,name));
  const scroller=node('div',undefined,'select-scroll');scroller.tabIndex=0;scroller.setAttribute('role','region');scroller.setAttribute('aria-label','Fighter roster');const grid=node('div',undefined,'arena-roster'),cards=new Map();scroller.append(grid);content.append(scroller);
  const list=rosterList(homeRoster.map(f=>({...f,search:f.label+' '+f.universe+' '+f.key})),grid,(rows,reset)=>{
  if(reset){cards.clear();}
@@ -1378,7 +1575,7 @@ function quickPicker(){
   homeB=f.id;
   if(homeA===null)side=0;
  }
- update();},'arena-fighter home-pick');b.dataset.id=f.id;b.setAttribute('aria-label',f.label);const check=fillFighterCard(b,portrait(f.key,f.label),f.label,f.universe);lockCard(b,f.key);grid.append(b);cards.set(f.id,{b,check});}},update);scroller.before(list.bar);
+ update();},'arena-fighter home-pick');b.dataset.id=f.id;b.setAttribute('aria-label',f.label);const check=fillFighterCard(b,portrait(f.key,f.label),f.label,f.universe);lockCard(b,f.key);grid.append(b);cards.set(f.id,{b,check});}},update,universe);scroller.before(list.bar);
  if(!homeRoster.length)scroller.append(node('p','No playable fighters are available. Return to the home menu.','cup-muted'));
  const footer=node('div',undefined,'arena-footer select-footer'),tools=node('div',undefined,'select-tools');
  const launchText={watch:'Watch battle',training:'Start training'};
@@ -1389,18 +1586,34 @@ function quickPicker(){
   if(preview&&!await ensureFighters(ids.map(id=>findHomeFighter(id).key)))return;
   homeSend(homeMatchCommand());
  },'primary');
- tools.append(button('Back',homeDashboard),button('Random fighters',async()=>{
+ const random=button('Random fighters',async()=>{
   if(!homeRoster.length)return;
   const ready=homeRoster.filter(f=>installed.has(f.key));
   const pool=ready.length>=2?ready:homeRoster;
   const pick=rows=>rows[Math.floor(Math.random()*rows.length)];
   const a=pick(pool),b=pool.length>1?pick(pool.filter(f=>f!==a)):a;
   if(preview&&!await ensureFighters([a.key,b.key]))return;
-  homeA=a.id;homeB=b.id;homeRules.pal=[0,0];side=1;update();}));
- const advanced=button('More options',()=>{homeScroll=scroller.scrollTop;homeAdvanced();});tools.append(advanced);footer.append(tools,launch);content.append(footer);
- const rulesSummary=node('p',undefined,'match-summary cup-muted');bar.before(rulesSummary);
- function update(){const ready=homeMatchReady();heading.textContent='Select '+titleOf(side);count.textContent=(ready?'Ready · ':'')+(Number(!!findHomeFighter(homeA))+Number(!!findHomeFighter(homeB)))+ ' / 2 selected';
-  for(const [i,b] of slots.entries()){const id=i===0?homeA:homeB;const f=homeRoster.find(x=>x.id===id);if(slotValues[i]!==id){slotValues[i]=id;b.replaceChildren();if(f){b.append(portrait(f.key,f.label));}b.append(node('small',titleOf(i)),node('strong',f?f.label:'Choose fighter'));}b.classList.toggle('active',i===side);b.setAttribute('aria-pressed',String(i===side));}
+  homeA=a.id;homeB=b.id;homeRules.pal=[0,0];side=1;update();});
+ const advanced=button('More options',()=>{homeScroll=scroller.scrollTop;homeAdvanced();});
+ for(const [control,icon] of [[random,'random'],[advanced,'sliders']]){
+  control.setAttribute('aria-label',control.textContent);
+  control.append(modeSymbol(icon));tools.append(control);
+ }
+ footer.append(tools,launch);content.append(footer);
+ const rulesSummary=node('p',undefined,'match-summary cup-muted');list.bar.before(rulesSummary);
+ function update(){
+  const ready=homeMatchReady();
+  heading.textContent=ready?'Match ready':'Select '+titleOf(side);
+  count.textContent=[homeA,homeB].filter(id=>findHomeFighter(id)).length+' / 2 selected';
+  for(const [i,b] of slots.entries()){
+   const id=i===0?homeA:homeB;
+   if(slotValues[i]!==id){
+    slotValues[i]=id;
+    renderMatchSlot(b,findHomeFighter(id),i,titleOf(i));
+   }
+   b.classList.toggle('active',i===side);
+   b.setAttribute('aria-pressed',String(i===side));
+  }
   for(const [id,{b,check}] of cards){
    const index=Number(id===homeA)+2*Number(id===homeB);
    b.setAttribute('aria-pressed',String(index>0));
@@ -1412,7 +1625,7 @@ function quickPicker(){
   const configured=hasCustomRules(homeRules);
   rulesSummary.hidden=!configured;
   rulesSummary.textContent=configured?describeRules(homeRules):'';
-  advanced.textContent=configured?'More options •':'More options';
+  advanced.classList.toggle('configured',configured);
  }
  list.render();scroller.scrollTop=homeScroll;
 }
