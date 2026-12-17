@@ -1210,14 +1210,18 @@ const fighterNames=new Map(Object.entries({
  gaara_stardust:'Gaara (Stardust)',garou:'Monster Garou',garou_cosmic:'Cosmic Garou',
  genos:'Genos',guy:'Might Guy (Eight Gates)',halibel_mounir:'Tier Harribel',
  hulk_world_breaker:'World Breaker Hulk',ichigo:'Ichigo (TYBW)',kid:'Eustass Kid',ken:'Ken Masters',
- luffy:'Luffy (Egghead)',m_bison:'M. Bison',miles_morales:'Miles Morales',
+ m_bison:'M. Bison',miles_morales:'Miles Morales',
  neji_babydesu:'Neji (Baby Desu)',renji:'Renji Abarai',rock_lee_stardust:'Rock Lee (Stardust)',
  sado_inseph:'Sado (InSeph)',sagat:'Sagat',shinji:'Shinji Hirako',spiderman_mvc:'Spider-Man',
  superman_elhuesos:'Superman (ElHuesos)',superman_planeptune:'Superman (Planeptune)',
  tatsumaki_kuro:'Tatsumaki',tenjiro:'Tenjiro Kirinji',thor_knightmare:'Thor',
  toshiro:'Toshiro Hitsugaya',uryu:'Uryu Ishida',whitebeard_prime:'Whitebeard (Prime)'
 }));
-function fighterLabel(key,label){return fighterNames.get(key)||label.replaceAll('_',' ');}
+function fighterLabel(key,label){
+ // Only the Egghead pack carries this variant. Keep the base fighter's name.
+ if(key==='luffy'&&label==='Luffy Egg Head')return 'Luffy (Egghead)';
+ return fighterNames.get(key)||label.replaceAll('_',' ');
+}
 const preview=window.BOPRoster?.map(f=>({...f,label:fighterLabel(f.key,f.label)}));
 let installed=new Set(),installBusy=false,awaitingEngine=null,engineReady=false;
 function paintLocks(){
