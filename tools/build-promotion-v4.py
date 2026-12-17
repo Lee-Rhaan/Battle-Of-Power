@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import tarfile
+import tempfile
 import urllib.request
 
 NAVIGATION_JOB = "Qualify / navigation"
@@ -248,13 +249,33 @@ def unpack_native():
     unpack(full_site=True)
 
 
+def verify_archive(archive, receipt, full_site):
+    expected = receipt["site_sha" if full_site else "tar_sha"]
+    if archive.is_file() and file_sha(archive) == expected:
+        return
+    if full_site:
+        # A large artifact download can end early without failing the action.
+        # Recover once from the exact same qualified run using the CLI's ZIP reader.
+        run_id = str(receipt["run"])
+        size = archive.stat().st_size if archive.is_file() else 0
+        print(f"Native archive failed verification ({size} bytes). Retrying run {run_id}.", flush=True)
+        archive.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(dir=archive.parent) as dest:
+            subprocess.run(["gh", "run", "download", run_id, "--repo", os.environ["GITHUB_REPOSITORY"],
+                            "--name", "bop-site-" + run_id, "--dir", dest], check=True, timeout=900)
+            retry = Path(dest) / archive.name
+            if retry.is_file() and file_sha(retry) == expected:
+                retry.replace(archive)
+                return
+    raise ValueError("Qualified artifact digest mismatch")
+
+
 def unpack(full_site=False):
     r = json.loads(os.environ["BOP_PROMOTION_RECEIPT"])
     if not valid_receipt(r) or r["tree"] != git_tree() or not fresh_remote(r):
         raise ValueError("Promotion eligibility changed; rerun using normal build")
     archive = Path("_handoff/site.tar")
-    if file_sha(archive) != r["site_sha" if full_site else "tar_sha"]:
-        raise ValueError("Qualified artifact digest mismatch")
+    verify_archive(archive, r, full_site)
     # The matched workflow ran on the exact merged tree. Still restrict archive
     # paths, links and executable tooling to prevent unexpected extraction.
     with tarfile.open(archive, "r:") as tar:
