@@ -376,21 +376,6 @@ REVIEWED_MEGA_ALIASES = {
         ("common1.dll", ".cns", "f9167f10a01a639114b65e76b0b7551564385adc7cf5d6728c32d01ca2a8fa0b"),
         ("AI.dat", ".cns", "34af37fcdce2db9faaf3610bb820ef314234e1bd09bf1bda67ad8cfa3e3ecc98"),
     ),
-    'thor_knightmare': (
-        ("-/-.jar", ".snd", "9f934647e069729b4bfed12c1526cb24e590de19a853af818c62d73a10d2c53e"),
-        ("-/-.iso", ".air", "dfbf8752e6a462a0a34fb4ac893a3873a0d944568cf5b32129e7046016952878"),
-        ("-/-.ctm", ".cns", "9a95530b0676ddee08f9eb9c99edb22e36dd020306590e2e414d447dddb0771f"),
-        ("-/-.dll", ".cns", "aec3f36864234a35c2c833e61bf9f822b5519b6766c12af21847fd4fa1585ccc"),
-        ("-/-.dat", ".cns", "11de1364b3206f799653f07532779a7b4f5f24f49af199fffbde4d9c39c15f58"),
-    ),
-    'cyborg': (
-        ("common1.dll", ".cns", "7ae801e2c97da4eaae327217a7d0789c407cd74850838d8c7b0913ed46010be8"),
-        ("AI.dat", ".cns", "c7c2334791d240bab9a7c74ab4c41620228ef5add6520c27e9972689b63b81cd"),
-    ),
-    'blue_beetle': (
-        ("common1.dll", ".cns", "3d1854fe75e2ec04fd55d2109fcc60545e61d07bb8343d1d750fcfacd6b53630"),
-        ("AI.dat", ".cns", "a3f0b329ea7905a2ea369e759511f862c63948bf15438ccb6a956d285faef297"),
-    ),
     'sonic_2017x': (
         ("common1.dll", ".cns", "4a08902acf14f1dea3cfb3dba838017968f0871a200c67448cfd56c90a9d4c58"),
         ("AI.dat", ".cns", "f09ac60ec5a9deca5c0bc6a27960153b10cacee3cae2e9bc6dd4cb87f74bca89"),
@@ -627,6 +612,14 @@ def validate_universal_row(row):
         a=PurePosixPath(row['archive'])
         if len(a.parts)!=3 or a.parts[0]!='incoming' or a.suffix!='.zip' or a.stem!=row['id'] or '..' in a.parts or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,47}',a.parts[1]):raise ValueError(f"{row['id']}: invalid archive path")
 
+RETIRED_UNIVERSAL={
+    'goku_tta','black_frieza','oni','yoriichi','parallax',
+    'superboy_prime','superman_red_son','constantine','supergirl_52','joker_society',
+    'superman_elhuesos','spiderman_mvc','miles_morales','cyborg','blue_beetle','general_zod',
+    'superman_planeptune','hulk_dano','hulk_world_breaker','ghost_rider','daredevil',
+    'thor_knightmare','punisher','iron_man_mk50','thanos','toguro_arxhie',
+}
+
 def install_universal(upstream,packs):
     # All future manifest entries are combined and validated in one atomic staged pass.
     rows=[]
@@ -646,7 +639,7 @@ def install_universal(upstream,packs):
                 continue
             rows.append({'id':z.stem,'label':z.stem.replace('_',' ').title(),'universe':z.parent.name.replace('-',' ').replace('_',' ').title(),'wave':'universal','archive':z.relative_to(packs).as_posix(),'sha256':sha256_file(z)})
     # Retire specific fighters without rewriting shared, checksum-locked release bundles.
-    rows=[row for row in rows if row['id'] not in {'goku_tta','black_frieza','oni','yoriichi','parallax'}]
+    rows=[row for row in rows if row['id'] not in RETIRED_UNIVERSAL]
     if rows:install_expansion(upstream,packs,'universal-generated.json',True,{'version':1,'fighters':rows})
 
 def pack_command():

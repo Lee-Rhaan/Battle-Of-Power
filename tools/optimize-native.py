@@ -7815,7 +7815,6 @@ BOP61_REST={'gojo':18,'tanjiro':24,'sukuna_shibuya':16,'sukuna_heian':14,'kratos
 # Leave blank frames, effects, custom victims and existing overrides alone.
 BOP61_BOXES={
     'smoker_kaiser':({0},(-13,-65,12,2)),
-    'superboy_prime':({0},(-26,-112,28,0)),
     'gojo':({503},(-11,-48,11,-3)),
     'sukuna_shibuya':({120,220,310,41300,41301,4800,4501},(-11,-49,10,-2)),
     'sukuna_heian':({3599,21999},(-12,-53,12,-3)),
@@ -8482,6 +8481,41 @@ def bop6_repair_air(d,refs):
     if again!=out or check['missingFrames']:raise ValueError(d.name+': unresolved AIR frame repair')
     return r
 
+def bop_combat_timing(n,t,b,mark,*,form=False):
+    if t=='assertspecial':
+        b,changed=bopben_round_flags(b)
+        if changed:mark('timerFreeze')
+        # Do not leave a dead fighter or a helper preventing the end of
+        # a round. Preserve the other flags and original intro/win art.
+        if any(_bop25_field(b,k).lower()=='roundnotover' for k in ('flag','flag2','flag3')):
+            b=_bop25_gate(b,'RoundState = 2 || (Alive && Time < 180 && !IsHelper)');mark('roundEnd')
+    if t in ('pause','superpause'):
+        # Negative-state global pause is especially hazardous because its
+        # controller persists across root states. For positive states
+        # retain a short cinematic pause, never a repeated global freeze.
+        if n<0:
+            mark('negativePause');return _bop25_set(b,'type','Null')
+        old=_bop25_field(b,'time');move=_bop25_field(b,'movetime')
+        cap=45 if t=='superpause' else 24
+        if old.isdigit():
+            # A timed transformation advances the owner to its form switch
+            # during the pause. Cutting it short strands a vulnerable fighter
+            # in a long startup (Furnace switches at tick 450).
+            if form and t=='superpause' and move==old and int(old)<=700:
+                cap=int(old)
+            duration=min(int(old),cap)
+            if int(old)>duration:b=_bop25_set(b,'time',str(duration));mark('pauseDuration')
+            if move.isdigit() and int(move)>duration:b=_bop25_set(b,'movetime',str(duration))
+        elif old and re.match(r'(?i)(?:cond\(|const\(|\d+\+)',old):
+            # Stardust conditional durations and legacy expression-based pauses.
+            b=_bop25_set(b,'time',f'min({cap},max(0,({old})))')
+            if move==old:b=_bop25_set(b,'movetime',f'min({cap},max(0,({move})))')
+            mark('pauseDuration')
+        # Preserve the original trigger event but fire once per state.
+        # No persistent freeze at Time=[35,50] or Time>=20.
+        b=_bop25_set(b,'persistent','0');b=_bop25_gate(b,'RoundState = 2');mark('pauseLifecycle')
+    return b
+
 def bop6_runtime_source(d,files):
     key=d.name;report={}
     def mark(k):report[k]=report.get(k,0)+1
@@ -8519,28 +8553,7 @@ def bop6_runtime_source(d,files):
         if k!='state':return b
         t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
         tr=' '.join(x for _,x in bop28_triggers(b))
-        if t=='assertspecial':
-            b,changed=bopben_round_flags(b)
-            if changed:mark('timerFreeze')
-            # Do not leave a dead fighter or a helper preventing the end of
-            # a round. Preserve the other flags and original intro/win art.
-            if any(_bop25_field(b,k).lower()=='roundnotover' for k in ('flag','flag2','flag3')):
-                b=_bop25_gate(b,'RoundState = 2 || (Alive && Time < 180 && !IsHelper)');mark('roundEnd')
-        if t in ('pause','superpause'):
-            # Negative-state global pause is especially hazardous because its
-            # controller persists across root states. For positive states
-            # retain a short cinematic pause, never a repeated global freeze.
-            if n<0:
-                mark('negativePause');return _bop25_set(b,'type','Null')
-            old=_bop25_field(b,'time');move=_bop25_field(b,'movetime')
-            if old.isdigit():
-                cap=45 if t=='superpause' else 24
-                duration=min(int(old),cap)
-                if int(old)>duration:b=_bop25_set(b,'time',str(duration));mark('pauseDuration')
-                if move.isdigit() and int(move)>duration:b=_bop25_set(b,'movetime',str(duration))
-            # Preserve the original trigger event but fire once per state.
-            # No persistent freeze at Time=[35,50] or Time>=20.
-            b=_bop25_set(b,'persistent','0');b=_bop25_gate(b,'RoundState = 2');mark('pauseLifecycle')
+        b=bop_combat_timing(n,t,b,mark)
         if key=='gojo' and n==500 and t=='changeanim' and v in ('500','504'):
             b=_bop25_gate(b,'Anim != '+v);mark('animationRestart')
         if key=='tanjiro' and n==1503 and t=='changeanim' and v=='1500':
@@ -8701,30 +8714,28 @@ def bop_wave_catalog(key,catalog):
         catalog[500]['universalEvidence']['positiveMeter']=True
 
 def bop_wave_palette(d,refs):
-    if d.name not in ('furnace_sonic','superman_elhuesos'):return
+    if d.name!='furnace_sonic':return
     # Ikemen loads ACT after SFFv2, overwriting the character's real palette.
     # Use internal palettes for both base and form changes. Furnace's other
     # selectable slots 3..12 contain the same incompatible template, so give
     # those slots the base colours while leaving slots 2 and 31 intact.
     path=d/(d.name+'.def')
     raw=path.read_bytes().decode('latin1')
-    slots=range(1,3) if d.name=='furnace_sonic' else range(1,13)
-    if d.name=='furnace_sonic':
-        with bop27_path(d,refs['sprite']).open('rb') as f:
-            header=f.read(64)
-            table,count,base=struct.unpack_from('<III',header,44)
-            f.seek(table)
-            for _ in range(count):
-                group,num,_,_,off,size=struct.unpack('<4HII',f.read(16))
-                if (group,num)==(1,1) and size==1024:break
-            else:raise ValueError('Furnace base palette missing')
-            f.seek(base+off)
-            rgba=f.read(size)
-        # ACT is RGB, highest index first.
-        act=b''.join(rgba[i:i+3] for i in range(1020,-1,-4))
-        if len(act)!=768:raise ValueError('Truncated Furnace palette')
-        bop27_path(d,refs['pal1']).write_bytes(act)
-    raw=re.sub(r'(?im)^[ \t]*pal('+'|'.join(map(str,slots))+r')[ \t]*=[^\r\n]*','',raw)
+    with bop27_path(d,refs['sprite']).open('rb') as f:
+        header=f.read(64)
+        table,count,base=struct.unpack_from('<III',header,44)
+        f.seek(table)
+        for _ in range(count):
+            group,num,_,_,off,size=struct.unpack('<4HII',f.read(16))
+            if (group,num)==(1,1) and size==1024:break
+        else:raise ValueError('Furnace base palette missing')
+        f.seek(base+off)
+        rgba=f.read(size)
+    # ACT is RGB, highest index first.
+    act=b''.join(rgba[i:i+3] for i in range(1020,-1,-4))
+    if len(act)!=768:raise ValueError('Truncated Furnace palette')
+    bop27_path(d,refs['pal1']).write_bytes(act)
+    raw=re.sub(r'(?im)^[ \t]*pal[12][ \t]*=[^\r\n]*','',raw)
     path.write_bytes(raw.encode('latin1'))
 
 def bop_wave_damage(body):
@@ -8742,6 +8753,73 @@ def bop_wave_damage(body):
     if guard:result.append(min(result[0],scale(guard[0],40)))
     return _bop25_set(body,'damage',', '.join(map(str,result)))
 
+# These two startup animations are missing from the shipped AIRs. Their
+# counterparts in the same kit wind up for 30 ticks and cover the launch.
+BOP_WAVE_STARTUPS={('juugo_kamui',1180):1100,('sasuke_akatsuki_kimisei',1100):1180}
+
+def bop_wave_captures(files):
+    """Find borrowed states that rely on the attacker to release the victim."""
+    defined=set();targets=set();released=set();edges={}
+    for path in files:
+        for _,_,n,kind,_,body in _bop25_blocks(path.read_bytes().decode('latin1')):
+            if n is None:continue
+            if kind=='statedef':
+                defined.add(n)
+                continue
+            t=_bop25_field(body,'type').lower()
+            if t=='selfstate':released.add(n)
+            if t not in ('hitdef','reversaldef','projectile','targetstate','changestate'):continue
+            change=t in ('changestate','targetstate')
+            dest=_bop25_field(body,'value' if change else 'p2stateno')
+            if not dest.isdigit() or int(dest)<100:continue
+            if t=='changestate':edges.setdefault(n,set()).add(int(dest))
+            elif change or _bop25_field(body,'p2getp1state')!='0':targets.add(int(dest))
+    # Leave authored paths to SelfState intact, even through intermediate
+    # animations. Only sequences with no path back need a safety exit.
+    parents={}
+    for n,dests in edges.items():
+        for dest in dests:parents.setdefault(dest,set()).add(n)
+    pending=list(released)
+    while pending:
+        for n in parents.get(pending.pop(),()):
+            if n not in released:
+                released.add(n)
+                pending.append(n)
+    pending=list(targets & defined);seen=set()
+    while pending:
+        n=pending.pop()
+        if n in seen or n in released:continue
+        seen.add(n)
+        pending.extend(edges.get(n,set()) & defined)
+    return seen-{5150},targets-defined
+
+def bop_wave_release(n):
+    # Only a fighter running another player's script may use this exit.
+    # Let valid throws finish normally, including helper-driven sequences.
+    return bop6_controller_text(n,'interrupted capture','SelfState',[
+        ('triggerall','!IsHelper && InCustomState'),
+        ('trigger1','RoundState != 2 || Time >= 360'),
+        ('trigger2','Time >= 2 && (StateOwner, MoveType = H)'),
+        ('trigger3','Time >= 30 && (StateOwner, Ctrl) && (StateOwner, MoveType = I)'),
+        ('value','ifelse(Alive,ifelse(Pos Y < 0,50,0),ifelse(Pos Y < 0,5050,5150))'),
+        ('ctrl','Alive'),('ignorehitpause','1')])
+
+def bop_rugal_counter(n,h,t,b,seen):
+    # Two copies of the same -2 block advance the counter twice per tick.
+    if n==-2 and re.fullmatch(r'(?i)\[State -2, Counter (?:Hit[1-7]|Explod[12])\]',h):
+        if h in seen:return _bop25_set(b,'type','Null')
+        seen.add(h)
+    # 3901 holds the victim for 35 ticks, 3902 finishes 76 ticks later.
+    # Keep 3903 until the real 3425 release, or escape on interruption.
+    if n==3903 and t=='selfstate' and _bop25_field(b,'value')=='5050':
+        return _bop25_set(b,'trigger1','Time >= 120 || RoundState != 2 || (Time >= 2 && (StateOwner, StateNo != [3901,3902]))')
+    if n==-2 and t=='assertspecial':
+        # The fallback charge uses the idle animation without control. It
+        # should not hide both life bars or toggle the shadow every other tick.
+        if _bop25_field(b,'flag').lower() in ('nobardisplay','noshadow'):
+            return _bop25_gate(b,'RoundState != 2')
+    return b
+
 def bop_wave_balance(key,files,profile):
     charges=set(profile['charge'])
     forms=set(profile['form'])
@@ -8751,10 +8829,17 @@ def bop_wave_balance(key,files,profile):
     # Never treat a system recovery, intro or custom hit animation as an opener.
     attacks={n for n in attacks if n>=200 and not 5000<=n<6000}
     result={'states':sorted(attacks),'entries':0,'restTicks':12}
+    captures,missing=bop_wave_captures(files)
+    counter_blocks=set()
     def mark(field):result[field]=result.get(field,0)+1
     def adjust(n,k,h,b):
         if n is None:return b
         if k=='statedef':
+            startup=BOP_WAVE_STARTUPS.get((key,n))
+            if startup and _bop25_field(b,'anim')==str(n):
+                b=_bop25_set(b,'anim',str(startup));mark('startupRepair')
+            if n in captures:
+                b=b.rstrip()+'\n'+bop_wave_release(n);mark('captureExit')
             if n in attacks and n not in ranked:
                 # Unranked basic attacks have no director cooldown. Record
                 # actual entry, never RNG attempts or a rejected command.
@@ -8765,7 +8850,19 @@ def bop_wave_balance(key,files,profile):
             return b
         t=_bop25_field(b,'type').lower()
         v=_bop25_field(b,'value')
+        if t in ('assertspecial','pause','superpause'):
+            b=bop_combat_timing(n,t,b,mark,form=n in forms)
+        if key=='abyss_rugal':b=bop_rugal_counter(n,h,t,b,counter_blocks)
+        if t=='targetstate' and v.isdigit() and int(v) in missing:
+            # Keep the current reaction instead of jumping to a missing state.
+            mark('missingTarget')
+            return _bop25_set(b,'type','Null')
         if t in ('hitdef','projectile','reversaldef'):
+            target=_bop25_field(b,'p2stateno')
+            if target.isdigit() and int(target) in missing and _bop25_field(b,'p2getp1state')!='0':
+                # Keep the hit, velocity and stun with the engine's own reaction.
+                b=re.sub(r'(?im)^[ \t]*p2stateno[ \t]*=[^\r\n]*','',b)
+                mark('missingTarget')
             b=bop_wave_damage(b)
             return bop61_hit(b,mark)
         if t=='targetlifeadd' and re.fullmatch(r'-\d+',v) and int(v)<-40:
@@ -8811,7 +8908,6 @@ def bop_wave_balance(key,files,profile):
     return result
 
 BOP_WAVE_PROTECTION={
-    'thor_knightmare':r'power\s*>=\s*0\b',
     'yhwach_joey':r'var\((?:35|15)\)\s*=\s*1\b',
     'toppo_salah':r'var\(8\)\s*=\s*1\b',
     'itachi_salah':r'var\(16\)\s*=\s*1\b',
@@ -8848,8 +8944,6 @@ def bop50_prepare(upstream):
         if d.name in BOP_WAVE_KEYS:
             bop_wave_palette(d,refs)
             bop61_hurtboxes(d.name,bop27_path(d,refs['anim']))
-            if d.name=='hulk_world_breaker':
-                bop27_data(bop27_path(d,refs['cns']),{'power':3000})
         source6=None
         if d.name in BOP_CROSSOVER_DAMAGE:source6=bop6_prepare_source(d,refs,files)
         if d.name=='uryu':bopuryu_dispatch(files)
