@@ -444,6 +444,20 @@ class IncrementalBuild(unittest.TestCase):
                 cloud.fetch(url,cors=True)
             self.assertEqual(fetch.call_count,8)
 
+    def test_conflict_retries_only_immutable_asset_reads(self):
+        url = cloud.HOST + '/assets/' + 'a' * 64 + '.bin'
+        conflict = urllib.error.HTTPError(url, 409, 'Conflict', None, None)
+        response = io.BytesIO(b'abc')
+        response.headers = {'Access-Control-Allow-Origin': '*'}
+        with patch.object(cloud.urllib.request, 'urlopen', side_effect=[conflict, response]) as fetch, patch.object(cloud.time, 'sleep'):
+            self.assertEqual(cloud.fetch(url, cors=True), b'abc')
+            self.assertTrue(fetch.call_args_list[1].args[0].full_url.startswith(url + '?bop_verify='))
+        for path, attempts in [(url, 8), (cloud.HOST + '/manifest.json', 1)]:
+            with patch.object(cloud.urllib.request, 'urlopen', side_effect=conflict) as fetch, patch.object(cloud.time, 'sleep'):
+                with self.assertRaisesRegex(ValueError, 'Remote HTTP 409'):
+                    cloud.fetch(path, cors=True)
+                self.assertEqual(fetch.call_count, attempts)
+
     def test_publication_waits_for_all_remote_checks(self):
         data = [b'one', b'two']
         chunks = {hashlib.sha256(b).hexdigest(): b for b in data}

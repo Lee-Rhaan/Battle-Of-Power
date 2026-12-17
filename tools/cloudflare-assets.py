@@ -20,8 +20,8 @@ def valid(h):
 
 def fetch(url, cors=False):
     # The manifest can become visible before every immutable chunk has
-    # propagated. Retry a missing asset with a unique query to avoid a
-    # negatively cached 404, but still require its exact bytes and CORS.
+    # propagated. Immutable asset GETs can briefly return 409 or 404.
+    # Retry with a fresh URL and still require the exact bytes and CORS.
     is_asset=url.startswith(HOST+'/assets/')
     attempts=8 if is_asset else 4
     for i in range(attempts):
@@ -36,7 +36,8 @@ def fetch(url, cors=False):
                     raise ValueError('Missing asset CORS: '+url)
                 return r.read()
         except urllib.error.HTTPError as exc:
-            if exc.code not in (404,408,425,429,500,502,503,504) or i==attempts-1:
+            retryable = exc.code in (404,408,425,429,500,502,503,504) or (is_asset and exc.code == 409)
+            if not retryable or i==attempts-1:
                 raise ValueError(f'Remote HTTP {exc.code}: {url}') from exc
             if i==0:
                 print(f'Retrying remote HTTP {exc.code}: {url}',flush=True)
