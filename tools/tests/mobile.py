@@ -22,8 +22,7 @@ def serve(route):
     elif path == 'bop-assets.js':
         route.fulfill(path=ROOT / path)
     elif path.startswith('bop-ui/'):
-        # Reuse small fixtures here. The build test verifies the separate file bytes.
-        asset = ART / path.removeprefix('bop-ui/').removeprefix('banners/')
+        asset = ART / path.removeprefix('bop-ui/')
         if asset.is_file() and ART in asset.resolve().parents:
             route.fulfill(path=asset)
         else:
@@ -69,6 +68,7 @@ def check_menu(page):
 
     search = page.get_by_role('searchbox')
     universe = page.get_by_label('Filter by universe')
+    assert universe.locator('option').all_text_contents() == ['All universes', 'Naruto', 'Other']
     universe.select_option(label='Naruto')
     search.fill('shanks')
     assert cards.count() == 0 and page.locator('.no-results').is_visible()
@@ -80,7 +80,7 @@ def check_menu(page):
     assert page.locator('.home-slot.empty').count() == 2
     button('Pain').tap()
     button('Download').tap()
-    page.locator('.slot-art img').wait_for()
+    page.locator('.slot-painting img').wait_for()
     assert not button('Pain').locator('.download-lock').is_visible()
     assert button('Start fight').is_disabled()
     universe.select_option('')
@@ -88,9 +88,21 @@ def check_menu(page):
     button('Shanks').tap()
     assert button('Start fight').is_enabled()
     assert button('Shanks').locator('img').get_attribute('src') == 'bop-ui/shanks.webp'
-    assert page.locator('.slot-art img').evaluate_all(
-        'els => els.map(el => el.getAttribute("src"))') == [
-            'bop-ui/banners/pain.webp', 'bop-ui/banners/shanks.webp']
+    page.locator('.slot-painting img').nth(1).wait_for()
+    assert page.locator('.slot-painting img').evaluate_all(
+        'els => els.map(el => [el.getAttribute("src"), el.style.left])') == [
+            ['bop-ui/glacier/duel-1.webp', '0%'], ['bop-ui/glacier/duel-1.webp', '-100%']]
+    # A missing wide illustration still leaves a working AI banner.
+    page.route('**/duel-2.webp', lambda route: route.abort())
+    button('Edit Your fighter').tap()
+    search.fill('kakashi')
+    button('Kakashi').tap()
+    assert page.locator('.slot-art .arena-portrait').get_attribute('src') == 'bop-ui/kakashi.webp'
+    search.fill('akuma')
+    button('Akuma').tap()
+    fallback = page.locator('.slot-art .arena-portrait')
+    assert fallback.get_attribute('src') == 'bop-ui/akuma.webp'
+    search.fill('shanks')
     button('Edit Your fighter').tap()
     button('Shanks').tap()
     assert button('Shanks').locator('.arena-check').inner_text() == '1+2'

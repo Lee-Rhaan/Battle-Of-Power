@@ -313,10 +313,9 @@ class IncrementalBuild(unittest.TestCase):
         original = ui / 'unchanged.webp'
         original.write_bytes(b'original')
         (ui / images[0].name).write_bytes(b'pack-art')
-        # Retrying the release step must not replace banner art with the AI grid.
-        for _ in range(2):
-            self.assertEqual(portraits.install(Path('.')), len(images))
-            self.assertEqual((ui / 'banners' / images[0].name).read_bytes(), b'pack-art')
+        self.assertEqual(portraits.install(Path('.')), len(images))
+        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt'):
+            self.assertTrue((ui / 'glacier' / asset).is_file())
         self.assertEqual(original.read_bytes(), b'original')
         paths = [str(p) for p in ui.rglob('*.webp') if p != original]
         packs = native.portrait_transfers(Path('.'), paths)
@@ -326,9 +325,7 @@ class IncrementalBuild(unittest.TestCase):
             for path, start, size in pack['members']:
                 members[Path(path).relative_to(ui)] = data[start:start + size]
         expected = {Path(p.name): p.read_bytes() for p in images}
-        expected.update({Path('banners') / p.name: p.read_bytes() for p in images[1:]})
-        expected[Path('banners') / images[0].name] = b'pack-art'
-        for asset in ('cover.webp', 'scenes.webp'):
+        for asset in ('cover.webp', 'scenes.webp', *(f'duel-{n}.webp' for n in range(1, 7))):
             path = Path('glacier') / asset
             expected[path] = (portraits.SOURCE / path).read_bytes()
         self.assertEqual(members, expected)
