@@ -4260,6 +4260,8 @@ def bop40_rank_block(raw,r):
         if kind=='form':gates=[(g,'('+v+' || (P2MoveType = I && !InGuardDist))' if g=='triggerall' and v.startswith('(P2BodyDist X >= 45 || P2MoveType = H') else v) for g,v in gates]
         # Ben's watch cooldown is also checked at same-pass ranked execution.
         if any('Map(bop_ben_watch_until)' in v for _,v in gates):common+=['GameTime >= Map(bop_ben_watch_until)']
+        if r.get('waveBalance') and kind in ('special','super','counter'):
+            gates.append(('triggerall','(MoveType = A && MoveContact) || (Map(bop297_rest) <= 0 && P2StateType != L)'))
         first=lines([('triggerall',v) for v in common]);base=lines(gates)
         probe=f'\n[State -2, BOP40 eligible {kind} {num}]\ntype = MapSet\n'+first+base+f'map = "bop40_eligible_{num}"\nvalue = {stamp}\n\n'
         choose=f'\n[State -2, BOP40 rank {kind} {num}]\ntype = MapSet\n'+first+f'triggerall = {elig} = {stamp}\ntrigger1 = {rank} > Map(bop33_pick)\nmap = "bop33_pick"\nvalue = {rank}\n\n'
@@ -5265,10 +5267,12 @@ def apply_bop28(upstream):
                 if n in seq:seq.remove(n)
             if kind in BOP30_KINDS:known.setdefault(kind,[]).append(n)
         mega_routes=bop_mega_sakura_routes(key,files) if key in BOP50_KEYS else []
+        if key in BOP_STARDUST:mega_routes.extend(bop_stardust_routes(files))
         catalog=bop30_discover(directory,files,known,mega_routes)
         if key in BOP50_KEYS:
             catalog=bop50_discover(files,catalog,mega_routes)
             bop_mega_catalog(key,catalog)
+            if key in BOP_WAVE_KEYS:bop_wave_catalog(key,catalog)
             bopdb_forms(key,files,catalog)
             bopbleach_hints(key,files,catalog)
         if key in BOP_BEN_FORMS:
@@ -5320,6 +5324,9 @@ def apply_bop28(upstream):
                 r['bleachTuned']=True
                 r['weights'].update(form=40 if key in BOP_BLEACH_FORMS else 8,super=34,charge=18,special=16,counter=14)
             if key=='majin_buu':r['weights'].update(super=32,charge=28,special=12)
+            if key in BOP_WAVE_KEYS:
+                r['waveBalance']=True
+                r['weights'].update(charge=32,form=40,special=18,super=26)
             if key in BOP_STREET_KEYS:r['weights'].update(charge=34,super=27,special=14)
             if key in BOP_CROSSOVER_DAMAGE:r['weights'].update(charge=38,form=40,super=28,special=12)
             if key in BOP_LEGENDS_CHARGE:r['weights'].update(charge=36,form=42 if key in BOP_LEGENDS_FORMS else 0,super=30,special=14)
@@ -5396,6 +5403,15 @@ def apply_bop28(upstream):
                 elif key in BOP43_G6 and num==410 and kind=='counter':
                     r['counter'].append(num);r.setdefault('nativeOnly',[]).append(num)
                 else:r['skipped'].append([kind,num,'no safe neutral entry'])
+        if r.get('waveBalance') and not r['charge']:
+            # No legal neutral native charge. Use the existing interruptible
+            # CPU charge, competing with the rest of the kit in the same scan.
+            state=bopstreet_charge(directory,files,ranked_only=True)
+            body=f'type = ChangeState\ntriggerall = StateType = S\ntrigger1 = Ctrl\nvalue = {state}\n'
+            clone=bop28_clone(key,'charge',state,body,universal=True)
+            new.append(bop30_tune_clone(clone,'charge',state))
+            r['charge'].append(state)
+            r['fallbackCharge']=state
         if key in ('mihawk','rayleigh'):new.extend(bop42_academy(key,files,r))
         # Repair actual charge-state bugs: Guy and Sanji's charge ended whenever an opponent
         # stood upright. Sanji's base charge also immediately jumped to his armoured charge.
@@ -5439,7 +5455,7 @@ def apply_bop28(upstream):
             new.insert(0,'\n[State -2, BOP28 charge exit]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && StateNo = 99605 && Time >= 20\ntrigger1 = Power >= PowerMax\ntrigger2 = P2BodyDist X < 55 || InGuardDist || (enemynear, NumProj) > 0\ntrigger3 = Time >= 240\nvalue = 99606\n\n');r['chargeExit']+=1
         insertion.write_bytes((raw[:m.end()]+''.join(new)+raw[m.end():]).encode('latin1'))
         bop41_character_repairs(key,files,insertion,r)
-        if key in BOP_STREET_KEYS or key=='kratos':bopstreet_protect_charge(files)
+        if key in BOP_STREET_KEYS or key=='kratos' or r.get('fallbackCharge'):bopstreet_protect_charge(files)
         report[key]=r
     print('V3.0 ability availability summary:',json.dumps({k:{'personality':v['personality'],'additionalRoutes':{kind:len(v[kind]) for kind in BOP30_KINDS},'catalogStates':len(v['catalog']),'skipped':v['skipped']} for k,v in report.items()}),flush=True)
     return report
@@ -5731,6 +5747,10 @@ def apply_bop297_balance(upstream,profiles=None):
             _bop25_modify(p,change)
         report[key]=r
         if key in BOP297_REST and not r['entries']+r['dynamic']:print('WARNING: V2.9.7 no discretionary attack entries found for '+key,flush=True)
+    for key in sorted(BOP_WAVE_KEYS):
+        directory=upstream/'content/chars'/key
+        if profiles and key in profiles:
+            report[key]=bop_wave_balance(key,bop28_scripts(directory,bop27_def(directory)),profiles[key])
     for key in BOP61_REST:
         directory=upstream/'content/chars'/key
         if directory.is_dir() and profiles and key in profiles:
@@ -5792,10 +5812,11 @@ def patch_bop297_pressure(upstream,report):
 '''+anchor,'V2.9.7 recovery tick')
     # Use definition basenames, not display names, to match the installed roster.
     rows=[]
-    for key,ticks in {**BOP297_REST,**BOP61_REST}.items():
+    rests={k:report[k]['restTicks'] for k in sorted(BOP_WAVE_KEYS) if k in report}
+    for key,ticks in {**BOP297_REST,**BOP61_REST,**rests}.items():
         if key in report:
             states=','.join(str(n)+':true' for n in report[key]['states'])
-            rows.append(json.dumps(key)+':{'+str(ticks)+',map[int32]bool{'+states+'},'+str(key in BOP61_REST).lower()+'},')
+            rows.append(json.dumps(key)+':{'+str(ticks)+',map[int32]bool{'+states+'},'+str(key in BOP61_REST or key in rests).lower()+'},')
     s+='\ntype bop297PressureProfile struct {rest int32;states map[int32]bool;counterplay bool}\nvar bop297Pressure=map[string]bop297PressureProfile{\n'+'\n'.join(rows)+'\n}\n'
     p.write_text(s)
 
@@ -7566,7 +7587,7 @@ def bopstreet_protect_charge(files):
         _bop25_modify(p,guard)
 
 
-def bopstreet_charge(d,files,*,condition=None,animation='0'):
+def bopstreet_charge(d,files,*,condition=None,animation='0',ranked_only=False):
     # Interruptible CPU-only meter charge for move sets without one.
     state=BOP_STREET_CHARGE
     if any(n==state for p in files for _,_,n,k,h,b in _bop25_blocks(p.read_text(encoding='latin1'))):raise ValueError(d.name+': charge state collision')
@@ -7620,6 +7641,7 @@ value = 0
 ctrl = 1
 
 '''
+    if ranked_only:entry=''
     target.write_bytes((raw[:anchor.end()]+entry+raw[anchor.end():]+body).encode('latin1'))
     return state
 
@@ -7792,6 +7814,8 @@ BOP61_REST={'gojo':18,'tanjiro':24,'sukuna_shibuya':16,'sukuna_heian':14,'kratos
 # in the pack's own AIR space, taken from nearby standing/attacking frames.
 # Leave blank frames, effects, custom victims and existing overrides alone.
 BOP61_BOXES={
+    'smoker_kaiser':({0},(-13,-65,12,2)),
+    'superboy_prime':({0},(-26,-112,28,0)),
     'gojo':({503},(-11,-48,11,-3)),
     'sukuna_shibuya':({120,220,310,41300,41301,4800,4501},(-11,-49,10,-2)),
     'sukuna_heian':({3599,21999},(-12,-53,12,-3)),
@@ -8589,9 +8613,220 @@ def bop6_source_selftest():
     print('V6 source graph, AIR and pause static regression passed',flush=True)
 
 
+# Only the four locked expansion waves use these defaults. Earlier universal
+# releases (including the Legends) have their own individually tuned profiles.
+BOP_WAVE_KEYS=set()
+BOP_STARDUST={'gaara_stardust','itachi_stardust','rock_lee_stardust','aizen_stardust'}
+
+def bop_stardust_routes(files):
+    # The four Stardust scripts assign var(54) in the last trigger of an OR
+    # group. Resolve only the reviewed ground branches, without evaluating a
+    # side effect during ranking or borrowing another group's prerequisites.
+    routes=[]
+    for path in files:
+        if path.name.lower()!='main.cns':continue
+        for _,_,n,k,h,b in _bop25_blocks(path.read_text(encoding='latin1')):
+            if n!=-1 or k!='state' or _bop25_field(b,'value').lower()!='var(54)':continue
+            if _bop25_field(b,'type').lower()!='changestate':continue
+            groups={}
+            for field,value in bop28_triggers(b):groups.setdefault(field,[]).append(value)
+            common=groups.pop('triggerall',[])
+            if not any('numhelper(30990)' in x.lower() for x in common):continue
+            for group in groups.values():
+                if len(group)<3:continue
+                assign=re.fullmatch(r'(?i)var\(54\)\s*:=\s*(.+)',group[-1])
+                if not assign:continue
+                dest=re.sub(r'\s+','',assign[1].lower())
+                ground=re.fullmatch(r'cond\(posy!=0,\d+,(\d+)\)|cond\(posy=0,(\d+),\d+\)',dest)
+                if ground:dest=ground[1] or ground[2]
+                if not dest.isdigit():continue
+                # Retain both authored distance checks. The ranker makes one
+                # choice instead of rolling a second, ordered lottery.
+                cpu=re.fullmatch(r'(?i)\(\(\(ailevel\) && (\(p2bodydist x = \[[-\d, ]+\]\) && \(p2bodydist y = \[[-\d, ]+\]\)) && \(random < \(ailevel \* \d+\)\)\) \|\| .+',group[0])
+                if not cpu:continue
+                gates=['AILevel > 0','Pos Y = 0',cpu[1],*group[1:-1]]
+                entry=bop_mega_entry_body(b,common,[gates],int(dest))
+                if entry:
+                    label='super' if int(dest)==3000 else 'special'
+                    routes.append((int(dest),path,'[State -1, Stardust '+label+']',entry))
+    return routes
+
+BOP_WAVE_FORMS={
+    'furnace_sonic':{700:(3,1),701:(3,2)},
+    'sonic_2017x':{700:(3,1),705:(2,1)},
+    'itachi_salah':{1600:(16,1)},
+    'obito_blood_night':{880:(5,1)},
+    'yhwach_joey':{11300:(35,1)},
+}
+
+# Reviewed activators. The entry spawns a helper which sets the parent's
+# form variable, either directly or through a negative-state NumHelper check.
+# Record the final value, not the temporary flag written during the animation.
+BOP_WAVE_ACTIVATORS={
+    'shiryu':{700:(760,2,1)},'nnoitra':{700:(760,2,1)},
+    'urahara_shikai_bankai':{904:(960,2,2),910:(970,2,3)},
+    'komamura':{6000:(6004,2,1)},'kimimaro_mikel':{800:(850,2,1)},
+    'fused_zamasu_micheal':{800:(860,56,1)},'toppo_salah':{800:(860,2,2)},
+    'vegeta_majin_doly':{1600:(1610,51,1)},'kefla_doly':{1600:(1610,51,1)},
+    'goku_gt_rafamugen':{700:(760,2,1),800:(860,2,2),900:(960,2,3),1900:(1960,2,4)},
+    'halibel_mounir':{900:(960,2,1)},'raikage_a_konn12':{800:(850,2,1)},
+    'rock_lee_mugenmaker':{2190:(2195,2,1)},
+    'gotenks_mikel':{800:(860,2,1),900:(960,2,2)},
+    'zangetsu_kuro_v2':{800:(860,2,2),900:(960,2,3)},
+    'aizen_mounir':{904:(960,2,2)},
+    'ichigo_fullbring_kamisei':{900:(960,2,2),910:(970,2,3)},
+    'yoruichi_tybw_mounir':{2500:(2590,2,1)},'chopper_mikel':{1500:(1550,2,1)},
+    'whitebeard_prime':{14000:(1860,19,1)},'goruto':{1800:(1860,3,1)},
+}
+
+def bop_wave_catalog(key,catalog):
+    for n,(helper,var,value) in BOP_WAVE_ACTIVATORS.get(key,{}).items():
+        item=catalog.get(n)
+        if item and helper in item.get('universalEvidence',{}).get('directHelpers',[]):
+            item.update(kind='form',candidate=True,universalForm=(var,value))
+    # Check the reviewed form flag against the state. The native command
+    # still supplies its power, life, stance, helper and previous-form gates.
+    for n,pair in BOP_WAVE_FORMS.get(key,{}).items():
+        item=catalog.get(n)
+        if item and (pair in item.get('universalEvidence',{}).get('stateWrites',[]) or
+                     (key=='itachi_salah' and item.get('universalEvidence',{}).get('threshold')==1000)):
+            item.update(kind='form',candidate=True,universalForm=pair)
+    if key=='neji_gabrieldra' and 1000 in catalog:
+        # This command spends three bars and enters the authored 1001 sequence.
+        catalog[1000].update(kind='super',candidate=True)
+    # Both Sonic packs use a positive conditional expression instead of a
+    # literal PowerAdd. State 500 is the same charge used by their S command.
+    if key in ('furnace_sonic','sonic_2017x') and catalog.get(500,{}).get('universalEvidence'):
+        catalog[500].update(kind='charge',candidate=True)
+        catalog[500]['universalEvidence']['positiveMeter']=True
+
+def bop_wave_palette(d,refs):
+    if d.name not in ('furnace_sonic','superman_elhuesos'):return
+    # Ikemen loads ACT after SFFv2, overwriting the character's real palette.
+    # Use internal palettes for both base and form changes. Furnace's other
+    # selectable slots 3..12 contain the same incompatible template, so give
+    # those slots the base colours while leaving slots 2 and 31 intact.
+    path=d/(d.name+'.def')
+    raw=path.read_bytes().decode('latin1')
+    slots=range(1,3) if d.name=='furnace_sonic' else range(1,13)
+    if d.name=='furnace_sonic':
+        with bop27_path(d,refs['sprite']).open('rb') as f:
+            header=f.read(64)
+            table,count,base=struct.unpack_from('<III',header,44)
+            f.seek(table)
+            for _ in range(count):
+                group,num,_,_,off,size=struct.unpack('<4HII',f.read(16))
+                if (group,num)==(1,1) and size==1024:break
+            else:raise ValueError('Furnace base palette missing')
+            f.seek(base+off)
+            rgba=f.read(size)
+        # ACT is RGB, highest index first.
+        act=b''.join(rgba[i:i+3] for i in range(1020,-1,-4))
+        if len(act)!=768:raise ValueError('Truncated Furnace palette')
+        bop27_path(d,refs['pal1']).write_bytes(act)
+    raw=re.sub(r'(?im)^[ \t]*pal('+'|'.join(map(str,slots))+r')[ \t]*=[^\r\n]*','',raw)
+    path.write_bytes(raw.encode('latin1'))
+
+def bop_wave_damage(body):
+    # Limit the two literal damage components separately. Preserve dynamic
+    # combo scaling, healing and authored zeroes.
+    value=_bop25_field(body,'damage')
+    if not re.fullmatch(r'\d+(?:\s*,\s*\d+)?',value):return body
+    attr=_bop25_field(body,'attr')
+    limit=420 if re.search(r'(?i)\bH[APT]\b',attr) else 240
+    def scale(n,cap):
+        if n<=12:return n
+        return min(cap,max(1,round(n*0.85)))
+    hit,*guard=map(int,value.split(','))
+    result=[scale(hit,limit)]
+    if guard:result.append(min(result[0],scale(guard[0],40)))
+    return _bop25_set(body,'damage',', '.join(map(str,result)))
+
+def bop_wave_balance(key,files,profile):
+    charges=set(profile['charge'])
+    forms=set(profile['form'])
+    ranked={n for kind in ('super','special','counter') for n in profile[kind]}
+    attacks=ranked|{a['state'] for a in profile['catalog'] if a.get('universalEvidence',{}).get('attack')}
+    attacks-=charges|forms|set(profile['mobility'])
+    # Never treat a system recovery, intro or custom hit animation as an opener.
+    attacks={n for n in attacks if n>=200 and not 5000<=n<6000}
+    result={'states':sorted(attacks),'entries':0,'restTicks':12}
+    def mark(field):result[field]=result.get(field,0)+1
+    def adjust(n,k,h,b):
+        if n is None:return b
+        if k=='statedef':
+            if n in attacks and n not in ranked:
+                # Unranked basic attacks have no director cooldown. Record
+                # actual entry, never RNG attempts or a rejected command.
+                b=b.rstrip()+'\n'+bop6_controller_text(n,'wave repeat','MapSet',[
+                    ('triggerall','!IsHelper && AILevel > 0 && RoundState = 2'),
+                    ('trigger1','Time = 0'),('map','"bop_wave_cd_'+str(n)+'"'),
+                    ('value','GameTime + 55'),('persistent','0')])
+            return b
+        t=_bop25_field(b,'type').lower()
+        v=_bop25_field(b,'value')
+        if t in ('hitdef','projectile','reversaldef'):
+            b=bop_wave_damage(b)
+            return bop61_hit(b,mark)
+        if t=='targetlifeadd' and re.fullmatch(r'-\d+',v) and int(v)<-40:
+            return _bop25_set(b,'value',str(max(-420,round(int(v)*0.85))))
+        if t=='attackmulset' and re.fullmatch(r'\d+(?:\.\d+)?',v) and float(v)>1.2:
+            return _bop25_set(b,'value','1.2')
+        if n>=0:return b
+        if key in BOP_STARDUST and n==-1 and t=='changestate' and v.lower()=='var(54)':
+            return _bop25_gate(b,'!AILevel || IsHelper || !Ctrl || RoundState != 2 || Map(bop33_safe) > 0 || (Map(bop297_rest) <= 0 && Random < 175)')
+        if key=='vegeta_omni_god' and t=='hitoverride' and _bop25_field(b,'stateno')=='9000':
+            # A permanent redirect to a controllable custom hit reaction.
+            return _bop25_gate(b,'IsHelper || RoundState != 2')
+        if t in ('nothitby','hitoverride') and key in BOP_WAVE_PROTECTION:
+            pattern=BOP_WAVE_PROTECTION[key]
+            if re.search(pattern,b,re.I):
+                # Keep a short defensive window. Do not reset immunity on
+                # each new attack, or change a helper's damage proxy.
+                mark('protection')
+                b=_bop25_gate(b,'IsHelper || RoundState != 2 || (GameTime % 120 < 12 && MoveType != A)')
+                if _bop25_field(b,'time') not in ('','1'):b=_bop25_set(b,'time','1')
+            return b
+        if t not in ('changestate','selfstate') or not v.isdigit() or 'BOP28 ' in h:return b
+        destination=int(v)
+        if destination not in attacks:return b
+        predicates=' '.join(x for _,x in bop28_triggers(b))
+        if not re.search(r'(?i)\bctrl\b',predicates):return b
+        # Only neutral CPU openers. Leave manual commands, scripted follow-ups,
+        # real contact cancels, hit reactions and compatibility mode alone.
+        cd=('Map(bop30_cd_'+v+') <= 0' if destination in ranked else 'GameTime >= Map(bop_wave_cd_'+v+')')
+        bypass='!AILevel || IsHelper || RoundState != 2 || Map(bop33_safe) > 0 || !Ctrl || MoveType != I'
+        mark('entries')
+        return _bop25_gate(b,bypass+' || (Map(bop297_rest) <= 0 && P2StateType != L && '+cd+' && Random < 210)')
+    for p in files:
+        if key=='abyss_rugal':
+            # Latin-1 splitlines treats a Shift-JIS trail byte as a newline.
+            # Normalize the command declaration and references together.
+            name=bytes.fromhex('82 66 81 45 83 74 83 8a 83 85 3f 83 51 83 8b')
+            raw=fixed=p.read_bytes()
+            for mid in (b'\x85',b'\n',b'\r\n'):
+                fixed=fixed.replace(name.replace(b'\x85',mid),b'bop_rugal_fluegel')
+            if fixed!=raw:p.write_bytes(fixed)
+        _bop25_modify(p,adjust)
+    return result
+
+BOP_WAVE_PROTECTION={
+    'thor_knightmare':r'power\s*>=\s*0\b',
+    'yhwach_joey':r'var\((?:35|15)\)\s*=\s*1\b',
+    'toppo_salah':r'var\(8\)\s*=\s*1\b',
+    'itachi_salah':r'var\(16\)\s*=\s*1\b',
+    'zangetsu_kuro_v2':r'numexplod\(34365\)',
+    'sun_wukong_htdd':r'var\(3\)\s*=\s*1\b',
+}
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
-    roster=set(json.loads(status.read_text())['roster'])
+    data=json.loads(status.read_text())
+    roster=set(data['roster'])
+    BOP_WAVE_KEYS.clear()
+    BOP_WAVE_KEYS.update(row['id'] for row in data.get('expansion',[])
+                         if re.search(r'(?i)\bwave [1-4] source preflight',row.get('source','')))
     directories=list(bop30_playable_dirs(upstream));new=[d for d in directories if d.name not in BOP50_REVIEWED]
     selected={d.name for d in directories}
     if selected!=roster:raise ValueError(f'Scale coverage differs from installed roster: {sorted(selected^roster)}')
@@ -8610,6 +8845,11 @@ def bop50_prepare(upstream):
         if not files or not {'cmd','cns','sprite','anim'}<=refs.keys():raise ValueError(d.name+': incomplete source')
         if any(p.suffix.lower() not in ('.cmd','.cns','.st') for p in files):raise ValueError(d.name+': unsupported non-CNS local script; manual review required')
         BOP50_KEYS.add(d.name)
+        if d.name in BOP_WAVE_KEYS:
+            bop_wave_palette(d,refs)
+            bop61_hurtboxes(d.name,bop27_path(d,refs['anim']))
+            if d.name=='hulk_world_breaker':
+                bop27_data(bop27_path(d,refs['cns']),{'power':3000})
         source6=None
         if d.name in BOP_CROSSOVER_DAMAGE:source6=bop6_prepare_source(d,refs,files)
         if d.name=='uryu':bopuryu_dispatch(files)
@@ -8978,7 +9218,7 @@ def bop50_discover(files,catalog,extra_routes=()):
     for n,path,h,b in extra_routes:
         entries.setdefault(n,[]).append((h,b))
     def evidence(n):
-        visited={n};todo=[n];found=set();writes=set();paid=0;gain=False;attrs=set()
+        visited={n};todo=[n];found=set();writes=set();paid=0;gain=False;attrs=set();helpers=set()
         for depth in range(4):
             more=[]
             for state in todo:
@@ -8992,15 +9232,16 @@ def bop50_discover(files,catalog,extra_routes=()):
                     if t=='poweradd' and re.fullmatch(r'-?\d+',v):
                         paid=max(paid,-int(v));gain|=state==n and int(v)>0
                     dest=_bop25_field(b,'stateno') if t=='helper' else v if t=='changestate' else ''
+                    if state==n and t=='helper' and dest.isdigit() and int(dest) in defs:helpers.add(int(dest))
                     if dest.isdigit() and int(dest)>=200 and int(dest) in defs and int(dest) not in visited and len(visited)<48 and (t=='helper' or int(dest) not in entries):visited.add(int(dest));more.append(int(dest))
             todo=more
-        return found,writes,paid,gain,attrs
+        return found,writes,paid,gain,attrs,helpers
     for n,a in catalog.items():
         if n<200 or len(defs.get(n,[]))!=1:continue
         routes=entries.get(n,[]);labels=' '.join(h for h,b in routes);pred=' '.join(x for h,b in routes for _,x in bop28_triggers(b))
         if not routes or re.search(r'(?i)\b(debug|cheat|testmode|taunt|tagin|tagout|partner assist|team hyper|delayed hyper|winpose|intro)\b',labels):a['candidate']=False;continue
         if not (a['nativeAI'] or a['command']):continue
-        found,writes,paid,gain,attrs=evidence(n);attack=bool(found&{'hitdef','projectile','reversaldef'})
+        found,writes,paid,gain,attrs,helpers=evidence(n);attack=bool(found&{'hitdef','projectile','reversaldef'})
         unlock=[(k,v) for k,v in writes if any(other!=n and any(re.search(r'(?i)\bvar\(\s*'+str(k)+r'\s*\)\s*=\s*'+str(v)+r'(?!\d)',x) for x in row.get('requirements',[])) for other,row in catalog.items())]
         cmd_names=re.findall(r'(?i)command\s*=\s*"([^"]+)"',pred);label=labels+' '+' '.join(cmd_names)
         motion=any(x.casefold() in command_names for x in cmd_names)
@@ -9015,7 +9256,7 @@ def bop50_discover(files,catalog,extra_routes=()):
             a.update(kind='super' if paid>=1000 or attrs&{'HA','HP','HT'} or re.search(r'(?i)\b(ultimate|hyper|super|ougi)\b',label) else 'special',candidate=True)
         elif a['kind']=='form':a['candidate']=False # label alone isn't a persistent form
         elif a['kind']=='charge' and not gain:a['candidate']=False
-        a['universalEvidence']={'attack':attack,'literalCost':paid,'threshold':threshold,'positiveMeter':gain,'formWrites':unlock,'hitAttributes':sorted(attrs),'motionCommand':motion}
+        a['universalEvidence']={'attack':attack,'literalCost':paid,'threshold':threshold,'positiveMeter':gain,'formWrites':unlock,'stateWrites':sorted(writes),'directHelpers':sorted(helpers),'hitAttributes':sorted(attrs),'motionCommand':motion}
         # Explicitly classify native-only hit escapes; never manufacture neutral counters.
         a['costEvidence']=max(a.get('costEvidence',0),min(paid,threshold))
     return catalog
@@ -9024,6 +9265,10 @@ def bop50_discover(files,catalog,extra_routes=()):
 def bop50_clone(key,kind,num,body,item):
     if key=='ben_master_control' and num==10000:return None # manual Omnitrix menu is not a CPU route
     if key=='ben_ultimate_alien' and num==301:return None # stale selector, native 300 is authoritative
+    if key=='neji_gabrieldra' and num==1000 and kind=='super':
+        if not re.search(r'(?i)power\s*>=\s*3000',body):return None
+        body='type = ChangeState\ntriggerall = StateType = S\ntriggerall = Power >= 3000\ntriggerall = P2BodyDist X <= 90\ntrigger1 = Ctrl\nvalue = 1000\n'
+        return bop28_clone(key,kind,num,body,universal=True)
     if item.get('reviewedMegaRoute') and key!='neji_gabrieldra':
         body=bop_mega_cpu_body(body,num)
         if body is None:return None
@@ -9073,6 +9318,7 @@ def bop50_certify(upstream,profiles,report):
         candidates={a['state'] for a in p.get('catalog',[]) if a.get('candidate')}
         if p.get('rankedRoutes',0)!=len(actual):raise ValueError(k+': generated rank count mismatch')
         if not actual:raise ValueError(k+': no safe generated ability routes; review required before deployment')
+        if k in BOP_WAVE_KEYS and not p.get('charge'):raise ValueError(k+': missing expansion charge')
         if k in BOP61_REST:
             expected={20500,BOP_STREET_CHARGE} if k=='kratos' else {500}
             if not expected.issubset(p.get('charge',[])):raise ValueError(k+': required charge routes missing')
