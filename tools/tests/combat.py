@@ -33,6 +33,59 @@ class CombatTests(unittest.TestCase):
             source = 'damage = '+value+'\n'
             self.assertEqual(bop['bop_wave_damage'](source),source)
 
+    def tune_wave(self,key,script,forms=()):
+        self.script.write_text(script)
+        profile = dict(charge=[], form=forms, super=[], special=[], counter=[], mobility=[], catalog=[])
+        bop['bop_wave_balance'](key,[self.script],profile)
+        return self.script.read_text()
+
+    def test_wave_pause_is_bounded_without_truncating_form(self):
+        out = self.tune_wave('furnace_sonic',
+            '[Statedef -2]\n[State -2]\ntype = Pause\ntrigger1 = 1\ntime = 1\n'
+            '[Statedef 700]\n[State 700]\ntype = SuperPause\ntrigger1 = Time = 0\ntime = 450\nmovetime = 450\n'
+            '[Statedef 800]\n[State 800]\ntype = Pause\ntrigger1 = time >= 0\ntime = 999999\nmovetime = 999999\n'
+            '[State 800]\ntype = AssertSpecial\ntrigger1 = 1\nflag = TimerFreeze\nflag2 = NoShadow\n',[700])
+        self.assertIn('type = Null',out)
+        self.assertIn('time = 450\nmovetime = 450',out)
+        self.assertIn('time = 24\nmovetime = 24',out)
+        self.assertEqual(out.count('persistent = 0'),2)
+        self.assertNotIn('TimerFreeze',out)
+        self.assertIn('flag = NoShadow',out)
+
+    def test_wave_capture_graph_respects_existing_exits(self):
+        out = self.tune_wave('vegeta_majin_doly',
+            '[Statedef 200]\n[State 200]\ntype = HitDef\np2stateno = 280\n'
+            '[State 200]\ntype = HitDef\np2stateno = 450\np2getp1state = 0\n'
+            '[State 200]\ntype = TargetState\nvalue = 300\n'
+            '[Statedef 280]\n[State 280]\ntype = ChangeState\nvalue = 281\n'
+            '[Statedef 281]\n[State 281]\ntype = ChangeState\nvalue = 280\n'
+            '[Statedef 300]\n[State 300]\ntype = ChangeState\nvalue = 301\n'
+            '[Statedef 301]\n[State 301]\ntype = SelfState\nvalue = 0\n')
+        self.assertEqual(out.count('!IsHelper && InCustomState'),2)
+        self.assertIn('p2stateno = 450',out)
+        self.assertNotIn('interrupted capture',out.split('[Statedef 300]')[1])
+
+    def test_rugal_counter_keeps_finisher_and_only_one_counter_tick(self):
+        tick = '[State -2, Counter Hit5]\ntype = VarAdd\ntrigger1 = var(22) >= 1\nvar(22) = 1\n'
+        out = self.tune_wave('abyss_rugal','[Statedef -2]\n'+tick+tick+
+            '[Statedef 1850]\n[State 1850]\ntype = HitDef\np2stateno = 1820\ndamage = 50\n'
+            '[Statedef 3902]\n[State 3902]\ntype = TargetState\ntrigger1 = Time < 76\nvalue = 3430\n'
+            '[State 3902]\ntype = TargetState\ntrigger1 = Time = 76\nvalue = 3425\n'
+            '[Statedef 3425]\n[State 3425]\ntype = SelfState\nvalue = 5120\n'
+            '[Statedef 3903]\n[State 3903]\ntype = SelfState\ntrigger1 = time > 100\nvalue = 5050\n')
+        self.assertEqual(out.count('type = VarAdd'),1)
+        self.assertNotIn('p2stateno = 1820',out)
+        self.assertIn('type = HitDef',out)
+        self.assertEqual(out.count('type = TargetState'),1)
+        self.assertIn('trigger1 = Time = 76\nvalue = 3425',out)
+        self.assertIn('StateOwner, StateNo != [3901,3902]',out)
+
+    def test_wave_startups_use_existing_actions(self):
+        for key,state,action in [('juugo_kamui',1180,1100),('sasuke_akatsuki_kimisei',1100,1180)]:
+            out = self.tune_wave(key,f'[Statedef {state}]\nanim = {state}\n')
+            self.assertIn(f'anim = {action}',out)
+            self.assertIn(f'[Statedef {state}]',out)
+
     def test_wave_form_requires_expected_flag(self):
         catalog = {500:{'universalEvidence':{'positiveMeter':False}},
                    700:{'universalEvidence':{'stateWrites':[(3,1)]}},
@@ -156,7 +209,12 @@ class CombatTests(unittest.TestCase):
         install = importer['install_universal']
         spy = Mock()
         install.__globals__['install_expansion'] = spy
-        rows = [{'id':'tanjiro'}, {'id':'yoriichi'}, {'id':'parallax'}]
+        retired = importer['RETIRED_UNIVERSAL']
+        self.assertTrue({'yoriichi','parallax','toguro_arxhie','superman_elhuesos','hulk_dano',
+                         'hulk_world_breaker','spiderman_mvc','miles_morales'} <= retired)
+        rows = [{'id':'tanjiro'}] + [{'id':key} for key in sorted(retired)]
+        portraits = Path(__file__).resolve().parents[1]/'portraits'
+        self.assertFalse(retired & {p.stem for p in portraits.glob('*.webp')})
         (self.root/'universal-shared.json').write_text(json.dumps({'version':1,'fighters':rows}))
         install(self.root, self.root)
         self.assertEqual(spy.call_args.args[-1]['fighters'], rows[:1])

@@ -1209,12 +1209,11 @@ const fighterNames=new Map(Object.entries({
  as_nodt:'Äs Nödt',baki_hanma:'Baki Hanma',bonney_v2:'Jewelry Bonney',
  gaara_stardust:'Gaara (Stardust)',garou:'Monster Garou',garou_cosmic:'Cosmic Garou',
  genos:'Genos',guy:'Might Guy (Eight Gates)',halibel_mounir:'Tier Harribel',
- hulk_world_breaker:'World Breaker Hulk',ichigo:'Ichigo (TYBW)',kid:'Eustass Kid',ken:'Ken Masters',
- m_bison:'M. Bison',miles_morales:'Miles Morales',
+ ichigo:'Ichigo (TYBW)',kid:'Eustass Kid',ken:'Ken Masters',
+ m_bison:'M. Bison',
  neji_babydesu:'Neji (Baby Desu)',renji:'Renji Abarai',rock_lee_stardust:'Rock Lee (Stardust)',
- sado_inseph:'Sado (InSeph)',sagat:'Sagat',shinji:'Shinji Hirako',spiderman_mvc:'Spider-Man',
- superman_elhuesos:'Superman (ElHuesos)',superman_planeptune:'Superman (Planeptune)',
- tatsumaki_kuro:'Tatsumaki',tenjiro:'Tenjiro Kirinji',thor_knightmare:'Thor',
+ sado_inseph:'Sado (InSeph)',sagat:'Sagat',shinji:'Shinji Hirako',
+ tatsumaki_kuro:'Tatsumaki',tenjiro:'Tenjiro Kirinji',
  toshiro:'Toshiro Hitsugaya',uryu:'Uryu Ishida',whitebeard_prime:'Whitebeard (Prime)'
 }));
 function fighterLabel(key,label){
