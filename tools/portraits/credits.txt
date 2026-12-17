@@ -1,0 +1,46 @@
+Battle of Power • Fighter selection art
+
+Custom illustrations were generated using the existing roster portraits as
+visual references. The original fighter packs retain their own credits.
+
+The following comic illustrations were selected from Yoann Cribier's
+SuperHero API, release 0.3.0, and framed and encoded for the selection grid.
+Source directory: https://cdn.jsdelivr.net/gh/akabab/superhero-api@0.3.0/api/images/lg/
+
+blue_beetle               126-blue-beetle-iii.jpg
+cyborg                    194-cyborg.jpg
+daredevil                 201-daredevil.jpg
+deadpool                  213-deadpool.jpg
+jay_garrick               263-flash.jpg
+general_zod               278-general-zod.jpg
+hulk_world_breaker        332-hulk.jpg
+joker_society             370-joker.jpg
+spiderman_mvc             620-spider-man.jpg
+superboy_prime            642-superboy-prime.jpg
+superman_planeptune       644-superman.jpg
+thanos                    655-thanos.jpg
+
+Characters and underlying illustrations belong to their respective owners.
+The source repository's license follows.
+
+MIT License
+
+Copyright (c) 2018 Yoann Cribier
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

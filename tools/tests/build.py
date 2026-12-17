@@ -25,6 +25,7 @@ def tool(name):
 
 
 native = tool('optimize-native')
+portraits = tool('portraits/install')
 build_cache = tool('build-cache-v3')
 promotion = tool('build-promotion-v4')
 cloud = tool('cloudflare-assets')
@@ -300,6 +301,30 @@ class IncrementalBuild(unittest.TestCase):
         self.assertEqual(report[0]['id'],'hero499')
         self.assertEqual(report[0]['largestReadBytes'],2<<20)
         self.assertEqual(report[0]['primaryTransferBytes'],1379)
+
+    def test_portrait_overrides_are_in_the_offline_bundle(self):
+        ui = Path('native/bop-ui')
+        ui.mkdir(parents=True)
+        images = list(portraits.SOURCE.glob('*.webp'))
+        self.assertTrue(images)
+        groups = [dict(kind='fighter', id=path.stem) for path in images]
+        index = ui.parent / 'bop-manifest.json'
+        index.write_text(json.dumps(dict(groups=groups)))
+        original = ui / 'unchanged.webp'
+        original.write_bytes(b'original')
+        self.assertEqual(portraits.install(Path('.')), len(images))
+        self.assertEqual(original.read_bytes(), b'original')
+        packs = native.portrait_transfers(Path('.'), [str(ui / p.name) for p in images])
+        members = {}
+        for pack in packs:
+            data = Path(pack['path']).read_bytes()
+            for path, start, size in pack['members']:
+                members[Path(path).name] = data[start:start + size]
+        self.assertEqual(members, {p.name: p.read_bytes() for p in images})
+
+        index.write_text(json.dumps(dict(groups=[])))
+        with self.assertRaisesRegex(ValueError, 'No matching fighter'):
+            portraits.install(Path('.'))
 
     def test_bounded_portrait_bundles(self):
         ui=Path('native/bop-ui')
