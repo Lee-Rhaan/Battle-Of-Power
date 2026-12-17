@@ -1353,29 +1353,37 @@ def patch_bopakuma_intro(upstream):
     path.write_text(s)
 
 
+def menu_palettes(sprite):
+    with sprite.open('rb') as source:
+        header=source.read(68)
+        if header[15]!=2:return []
+        offset,count=struct.unpack_from('<II',header,44)
+        if count>65536:raise ValueError('Invalid palette count: '+sprite.name)
+        source.seek(offset)
+        palettes=set()
+        for _ in range(count):
+            group,number=struct.unpack_from('<HH',source.read(16))
+            if group==1 and number>0:palettes.add(number)
+        return sorted(palettes)
+
+
+def menu_scale(path):
+    size=bop50_section(path.read_text(encoding='latin1'),'size')
+    if not size:return
+    for field in ('xscale','yscale'):
+        value=_bop25_field(size[2],field)
+        if value:yield field+' = '+value
+
+
 def write_menu_profiles(upstream):
     """Put selection metadata into the already bundled DEF files."""
     for folder in bop30_playable_dirs(upstream):
         refs=bop27_def(folder)
         if not refs:continue
-        with bop27_path(folder,refs['sprite']).open('rb') as source:
-            header=source.read(68)
-            palettes=set()
-            if header[15]==2:
-                offset,count=struct.unpack_from('<II',header,44)
-                if count>65536:raise ValueError('Invalid palette count: '+folder.name)
-                source.seek(offset)
-                for _ in range(count):
-                    group,number=struct.unpack_from('<HH',source.read(16))
-                    if group==1 and number>0:palettes.add(number)
-        lines=['','[BOPMenu]','palettes = '+','.join(map(str,sorted(palettes)))]
+        palettes=menu_palettes(bop27_path(folder,refs['sprite']))
+        lines=['','[BOPMenu]','palettes = '+','.join(map(str,palettes))]
         if refs.get('cns'):
-            text=bop27_path(folder,refs['cns']).read_text(encoding='latin1')
-            size=bop50_section(text,'size')
-            if size:
-                for field in ('xscale','yscale'):
-                    value=_bop25_field(size[2],field)
-                    if value:lines.append(field+' = '+value)
+            lines.extend(menu_scale(bop27_path(folder,refs['cns'])))
         with (folder/(folder.name+'.def')).open('ab') as target:
             target.write(('\n'.join(lines)+'\n').encode('latin1'))
 
@@ -2050,6 +2058,9 @@ def browser_smoke(site, *, run_matches=False):
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
 
 
+NAV_MORE_OPTIONS = 'More options'
+NAV_APPLY_OPTIONS = 'Apply options'
+NAV_DOWNLOAD = 'Download'
 NAVIGATION_CALLS = 'window.__bopNavSmoke.calls'
 WATCH_BATTLE = 'Watch battle'
 
@@ -2098,8 +2109,8 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             choices=preferred if all(x.count()==1 for x in preferred) else [cards.nth(0),cards.nth(1)]
             for card in choices:
                 card.click()
-                if btn('Download').is_visible() or 'needs-download' in card.get_attribute('class'):
-                    btn('Download').click(timeout=30000)
+                if btn(NAV_DOWNLOAD).is_visible() or 'needs-download' in card.get_attribute('class'):
+                    btn(NAV_DOWNLOAD).click(timeout=30000)
                 page.wait_for_function("el=>el.isConnected&&!el.classList.contains('needs-download')",arg=card.element_handle(),timeout=120000)
         if group == 'menus':
             # Exercise the real WASM and roster. Only the explicit local smoke
@@ -2109,14 +2120,14 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                 if mode=='Training':
                     cards=page.locator('#bop-cup-ui .home-pick')
                     cards.first.click()
-                    btn('Download').wait_for(timeout=30000)
+                    btn(NAV_DOWNLOAD).wait_for(timeout=30000)
                     btn('Cancel').click()
                     assert 'needs-download' in cards.first.get_attribute('class')
                     assert btn(launch).is_disabled()
                 pick_two()
                 if mode=='Training':
-                    btn('More options').click()
-                    btn('Apply options').click(timeout=180000)
+                    btn(NAV_MORE_OPTIONS).click()
+                    btn(NAV_APPLY_OPTIONS).click(timeout=180000)
                 assert btn(launch).is_enabled(), mode
                 btn('Back').click()
                 btn('Training').wait_for(state='visible', timeout=30000)
@@ -2171,13 +2182,13 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             print('REAL WASM navigation testing:',mode,'custom' if custom else 'default',flush=True)
             reset_trace();btn(mode).click();pick_two();stage_id=None
             if custom:
-                btn('More options').click()
+                btn(NAV_MORE_OPTIONS).click()
                 for field,value in [('Round timer','60 seconds'),('Rounds to win','1 win')]:
                     page.locator('.bop-option-trigger[aria-label="'+field+'"]').click();page.locator('#bop-dialog').get_by_role('button',name=value,exact=True).click()
                 stage=page.locator('.bop-option-trigger[aria-label="Arena"]');stage.click();choices=page.locator('#bop-dialog .bop-option');assert choices.count()>1,'No native selectable arena';choices.nth(1).click()
                 stage_id=page.evaluate("()=>Number([...document.querySelectorAll('#bop-cup-ui select')].find(s=>s.parentElement.textContent.startsWith('Arena')).value)")
                 assert stage_id>0,stage_id
-                btn('Apply options').click()
+                btn(NAV_APPLY_OPTIONS).click()
             btn(launch).click();wait_native(mode.lower(),ai,1 if custom else None,60 if custom else None,stage_id);exit_to_home()
             print('REAL WASM navigation passed:',mode,'custom' if custom else 'default',flush=True)
         # Reproduce the actual reported stall: do not touch any attack button.
@@ -2219,10 +2230,10 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             print('UNIVERSAL MATCH START:',key,'vs',opponent,flush=True)
             reset_trace();btn('Spectate').click()
             for fighter in (key,opponent):page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[fighter]+'"]').click()
-            btn('More options').click()
+            btn(NAV_MORE_OPTIONS).click()
             for field,value in [('Round timer','120 seconds'),('Rounds to win','1 win')]:
                 page.locator('.bop-option-trigger[aria-label="'+field+'"]').click();page.locator('#bop-dialog').get_by_role('button',name=value,exact=True).click()
-            btn('Apply options').click();btn(WATCH_BATTLE).click();wait_native('watch',[True,True],1,120)
+            btn(NAV_APPLY_OPTIONS).click();btn(WATCH_BATTLE).click();wait_native('watch',[True,True],1,120)
             # Real native match-end callback is mandatory; no manual exit passes.
             bopci_wait_match(page,key+' vs '+opponent)
             trace=page.evaluate('window.__bopNavSmoke');events=trace['events'];result=next(x[1] for x in trace['calls'] if x[0]=='homeBattleEnd')

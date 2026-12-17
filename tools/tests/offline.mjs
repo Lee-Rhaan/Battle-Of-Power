@@ -246,3 +246,21 @@ test('competition totals count only eligible pairs across the entire roster',asy
  universes.delete(3);
  assert.ok(select(ids,universes,'wars',1).warning);
 });
+
+test('whole-game install serves bundled scripts offline without duplicate transfers',async()=>{
+ const script={...entry,path:'chars/a/a.cns',sha:sha('member')};
+ const pack={sha:sha('member!'),bytes:7,members:[{sha:script.sha,offset:0,bytes:6}]};
+ const index={...manifest,entries:[script],scriptpacks:{a:pack},
+  groups:[{id:'a',kind:'fighter',paths:[script.path]}]};
+ const fresh=await launcher(index,new Map([[url('member!'),'member!']]));
+ await fresh.api.saveOffline(await fresh.api.offlinePlan(),()=>{});
+ assert.deepEqual(fresh.requests.sort(),[url('member!'),url(engine)].sort());
+ assert.deepEqual([...await fresh.api.installedFighters()],['a']);
+ const result=await fresh.api.read(script,script.path);
+ assert.equal(new TextDecoder().decode(result),'member');
+ assert.equal(fresh.requests.length,2);
+ const duplicate={...script,path:'chars/b/b.cns'};
+ const other=await launcher({...index,entries:[script,duplicate]});
+ const plan=await other.api.offlinePlan();
+ assert.ok(plan.missing.some(e=>e.sha===script.sha));
+});

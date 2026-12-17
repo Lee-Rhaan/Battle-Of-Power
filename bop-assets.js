@@ -122,7 +122,30 @@ const bypassCore=new Set();let corePackPromise,coreMembers;async function coreRe
 const scriptResident=new Map(),scriptInflight=new Map(),scriptIndex=new Map();let scriptManifest;
 function indexScripts(m){if(scriptManifest===m)return;scriptManifest=m;scriptIndex.clear();for(const [id,pack] of Object.entries(m.scriptpacks||{})){if(!/^[a-f0-9]{64}$/.test(pack.sha)||!Number.isSafeInteger(pack.bytes)||pack.bytes<1||pack.bytes>1048576||!Array.isArray(pack.members))continue;for(const x of pack.members){if(/^[a-f0-9]{64}$/.test(x.sha)&&Number.isSafeInteger(x.offset)&&Number.isSafeInteger(x.bytes)&&x.offset>=0&&x.bytes>0&&x.offset+x.bytes<=pack.bytes)scriptIndex.set(id+':'+x.sha,{pack,member:x});}}}
 async function scriptBundle(pack,priority=1){const key=pack.sha;if(scriptResident.has(key)){const b=scriptResident.get(key);scriptResident.delete(key);scriptResident.set(key,b);return b;}if(scriptInflight.has(key))return scriptInflight.get(key);const u=new URL('asset-blobs/'+key+'.bin',base).href,label='Fighter scripts: '+key.slice(0,8);const p=(async()=>{try{const b=await shared(u,pack.bytes,label,undefined,priority);if(!globalThis.crypto?.subtle)throw Error('Bundle integrity check unavailable');const h=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');if(h!==key){const c=await cache();if(c)await c.delete(u).catch(()=>{});await idbDelete(u);throw Error('Invalid fighter script bundle');}scriptResident.set(key,b);while(scriptResident.size>4)scriptResident.delete(scriptResident.keys().next().value);return b;}finally{done(label);}})().finally(()=>scriptInflight.delete(key));scriptInflight.set(key,p);return p;}
-async function scriptRead(m,e,path,priority){indexScripts(m);const id=e.path.toLowerCase().match(/^chars\/([^/]+)\//)?.[1];const hit=id&&scriptIndex.get(id+':'+e.sha);if(!hit||bypassCore.has(e.sha)||hit.member.bytes!==e.bytes)return null;try{if(!scriptResident.has(hit.pack.sha)&&!scriptInflight.has(hit.pack.sha)){const old=await stored(url(e),e.bytes,path);if(old)return old;}const b=await scriptBundle(hit.pack,priority);return b.slice(hit.member.offset,hit.member.offset+hit.member.bytes);}catch{return null;}}
+// Keep installation and gameplay on the same per-fighter bundle index.
+// A shared digest can still be needed individually by a different fighter.
+function scriptSource(e){
+ if(e.bytes>524288||bypassCore.has(e.sha))return null;
+ const id=e.path.toLowerCase().match(/^chars\/([^/]+)\//)?.[1];
+ const hit=id&&scriptIndex.get(id+':'+e.sha);
+ return hit?.member.bytes===e.bytes?hit:null;
+}
+async function scriptRead(m,e,path,priority){
+ indexScripts(m);
+ const hit=scriptSource(e);
+ if(!hit)return null;
+ try{
+  if(!scriptResident.has(hit.pack.sha)&&!scriptInflight.has(hit.pack.sha)){
+   const old=await stored(url(e),e.bytes,path);
+   if(old)return old;
+  }
+  const b=await scriptBundle(hit.pack,priority);
+  return b.slice(hit.member.offset,hit.member.offset+hit.member.bytes);
+ }catch{
+  // Fall back to the individually published file when the bundle is unavailable.
+  return null;
+ }
+}
 async function read(e,path,priority=1){
  if(e.ranges)throw Error('Range archive requires readDecoded: '+e.path);
  if(!e.bytes)return new Uint8Array();
@@ -284,16 +307,18 @@ let installIndex;
 async function fighterFiles(){
  const m=await manifest();
  if(installIndex?.manifest===m)return installIndex.groups;
+ indexScripts(m);
  const groups=new Map();
  for(const g of m.groups){
   if(g.kind!=='fighter')continue;
   const files=new Map(),pack=m.scriptpacks?.[g.id];
-  const members=new Set(pack?.members.map(x=>x.sha));
   if(pack)files.set(pack.sha,pack);
   for(const path of g.paths){
    const e=rangeMap.get(path);
    if(!e)throw new Error('Missing fighter resource '+path);
-   if(!e.ranges&&e.bytes&&!members.has(e.sha))files.set(e.sha,e);
+   if(e.ranges||!e.bytes)continue;
+   const file=scriptSource(e)?.pack||e;
+   files.set(file.sha,file);
   }
   if(files.size)groups.set(g.id,[...files.values()]);
  }
@@ -323,7 +348,12 @@ async function fighterPlan(keys,cancelled=()=>false){
 }
 async function offlinePlan(onProgress){
  const m=await manifest(),unique=new Map();
- for(const e of m.entries)if(!e.ranges&&e.bytes>0)unique.set(e.sha,e);
+ indexScripts(m);
+ for(const e of m.entries){
+  if(e.ranges||!e.bytes)continue;
+  const file=scriptSource(e)?.pack||e;
+  unique.set(file.sha,file);
+ }
  // Explicit whole-game saves must also satisfy per-fighter installation checks.
  for(const pack of Object.values(m.scriptpacks||{}))unique.set(pack.sha,pack);
  const en=m.engine;
@@ -604,7 +634,7 @@ function resumeRecycledCup(){
  const token=memoryResumeToken();if(!token)return;
  try{sessionStorage.removeItem(CUP_RECYCLE);}catch{return;}
  if(!validCheckpoint(checkpoint)||token.at!==checkpoint.at||token.count!==checkpoint.results.length)return;
- const cp=checkpoint;resumePending=JSON.parse(JSON.stringify(cp));cupRules={wins:cp.wins,seconds:cp.seconds};extraMode='cup';command=`start|${cp.wins}|${cp.seconds}|8|manual|${cp.seeds.join(',')}`;cover('Restoring saved tournament');hide();
+ const cp=checkpoint;resumePending=structuredClone(cp);cupRules={wins:cp.wins,seconds:cp.seconds};extraMode='cup';command=`start|${cp.wins}|${cp.seconds}|8|manual|${cp.seeds.join(',')}`;cover('Restoring saved tournament');hide();
 }
 function startCheckpoint(payload){const ids=payload.split(',').map(Number);if(ids.length<2||!ids.every(id=>roster.has(id)))return;const rules=cupRules||{wins:1,seconds:240};if(replayingCheckpoint&&validCheckpoint(replayingCheckpoint)&&ids.join(',')===replayingCheckpoint.seeds.join(',')){checkpoint=replayingCheckpoint;replayingCheckpoint=null;persistCheckpoint();return;}replayingCheckpoint=null;checkpoint={version:'6.1.0',at:Date.now(),seeds:ids,keys:Object.fromEntries(ids.map(id=>[id,portraitKeys.get(id)||name(id)])),wins:rules.wins,seconds:rules.seconds,results:[],current:null};persistCheckpoint();}
 function addCheckpointResult(x){if(!checkpoint)return;const index=x[4]-1;if(!Number.isInteger(index)||index<0||index>=checkpoint.seeds.length-1)return;const old=checkpoint.results[index];if(old&&old.join(',')===x.slice(0,6).join(','))return;checkpoint.results.splice(index,checkpoint.results.length-index,x.slice(0,6));checkpoint.current=null;persistCheckpoint();}
@@ -877,7 +907,7 @@ let recorded=new Set(),crowned=false;
 function persistStats(){try{localStorage.setItem(STATS_KEY,JSON.stringify(battleStats));}catch{}}
 function recordResult(x){const [r,a,b,w]=x;if(!roster.has(a)||!roster.has(b)||(w!==a&&w!==b))return;const id=[r,a,b].join(':');if(recorded.has(id))return;recorded.add(id);battleStats.matches.push([Date.now(),name(a),name(b),name(w)]);battleStats.matches=battleStats.matches.slice(-3000);persistStats();}
 function recordChampion(id){if(crowned||!roster.has(Number(id)))return;crowned=true;battleStats.cups.push([Date.now(),name(id)]);battleStats.cups=battleStats.cups.slice(-500);persistStats();}
-function showStats(back){show('Battle intelligence','Actual recorded Cup outcomes · V2.8 onwards · stored on this device');const map=new Map(),get=n=>{if(!map.has(n))map.set(n,{n,w:0,l:0,c:0});return map.get(n);};for(const [,a,b,w] of battleStats.matches){get(w).w++;get(w===a?b:a).l++;}for(const [,w] of battleStats.cups)get(w).c++;const summary=node('div',`${battleStats.matches.length} decisive matches · ${battleStats.cups.length} completed cups`,'cup-kicker');content.append(summary);const grid=node('div',undefined,'cup-grid');for(const x of [...map.values()].sort((a,b)=>b.c-a.c||b.w-a.w||a.n.localeCompare(b.n))){const tile=node('div',undefined,'cup-fighter');const col=node('div');col.append(node('strong',x.n),node('div',`${x.w}W · ${x.l}L · ${x.w+x.l?Math.round(100*x.w/(x.w+x.l)):0}% wins · ${x.c} cups`,'cup-muted'));tile.append(col);grid.append(tile);}content.append(grid);if(!map.size)content.append(node('p','No completed matches recorded yet. Start a tournament to collect real results.'));const pairs=node('div',undefined,'cup-row'),a=node('select'),b=node('select'),result=node('p');a.setAttribute('aria-label','First fighter');b.setAttribute('aria-label','Second fighter');const names=[...map.keys()].sort((x,y)=>x.localeCompare(y));for(const n of names){for(const sel of [a,b]){const o=node('option',n);o.value=n;sel.append(o);}}if(names.length>=2){b.selectedIndex=1;const refresh=()=>{const aa=a.value,bb=b.value;let aw=0,bw=0;for(const [,p,q,w] of battleStats.matches){if((p===aa&&q===bb)||(q===aa&&p===bb)){if(w===aa)aw++;else if(w===bb)bw++;}}result.textContent=aa===bb?'Select two different fighters.':`${aa} ${aw} — ${bw} ${bb}`;};a.onchange=b.onchange=refresh;pairs.append(a,b);content.append(node('div','HEAD TO HEAD','cup-kicker'),pairs,result);refresh();}renderCombatAnalysis();const row=node('div',undefined,'cup-actions');row.append(button('Back',back,'primary'));content.append(row);}
+function showStats(back){show('Battle intelligence','Actual recorded Cup outcomes · V2.8 onwards · stored on this device');const map=new Map(),get=n=>{if(!map.has(n))map.set(n,{n,w:0,l:0,c:0});return map.get(n);};for(const [,a,b,w] of battleStats.matches){get(w).w++;get(w===a?b:a).l++;}for(const [,w] of battleStats.cups)get(w).c++;const summary=node('div',`${battleStats.matches.length} decisive matches · ${battleStats.cups.length} completed cups`,'cup-kicker');content.append(summary);const grid=node('div',undefined,'cup-grid');for(const x of [...map.values()].sort((a,b)=>b.c-a.c||b.w-a.w||a.n.localeCompare(b.n))){const tile=node('div',undefined,'cup-fighter');const col=node('div');col.append(node('strong',x.n),node('div',`${x.w}W · ${x.l}L · ${x.w+x.l?Math.round(100*x.w/(x.w+x.l)):0}% wins · ${x.c} cups`,'cup-muted'));tile.append(col);grid.append(tile);}content.append(grid);if(!map.size)content.append(node('p','No completed matches recorded yet. Start a tournament to collect real results.'));const pairs=node('div',undefined,'cup-row'),a=node('select'),b=node('select'),result=node('p');a.setAttribute('aria-label','First fighter');b.setAttribute('aria-label','Second fighter');const names=[...map.keys()].sort();for(const n of names){for(const sel of [a,b]){const o=node('option',n);o.value=n;sel.append(o);}}if(names.length>=2){b.selectedIndex=1;const refresh=()=>{const aa=a.value,bb=b.value;let aw=0,bw=0;for(const [,p,q,w] of battleStats.matches){if((p===aa&&q===bb)||(q===aa&&p===bb)){if(w===aa)aw++;else if(w===bb)bw++;}}result.textContent=aa===bb?'Select two different fighters.':`${aa} ${aw} — ${bw} ${bb}`;};a.onchange=b.onchange=refresh;pairs.append(a,b);content.append(node('div','HEAD TO HEAD','cup-kicker'),pairs,result);refresh();}renderCombatAnalysis();const row=node('div',undefined,'cup-actions');row.append(button('Back',back,'primary'));content.append(row);}
 
 // Competition suite. Historical Cup data is not mixed with balance-lab samples.
 const universe=new Map();let extraMode='cup',extraRows=[],extraTotal=0,extraTelemetry=null,labRows=[];
@@ -941,7 +971,8 @@ function extraUI(action,payload){
  if(action==='extraBegin'){competitionActive=true;const [mode,n]=payload.split('|');extraMode=mode;extraTotal=Number(n)||0;extraRows=[];extraTelemetry=null;return '';}
  if(action==='extraMatch'){const [a,b,n,t,attempt]=payload.split('|');extraTelemetry=null;show(modeNames[extraMode],`Fixture ${n}${Number(t)?' of '+t:''}${Number(attempt)>1?' · Draw replay '+attempt:''}`);extraMatchup(readIds(a),readIds(b));extraProgress();extraActions();return '';}
  if(action==='extraResult'){flightFinish('completed');window.BOP33SafeMode=false;const [a,b,s]=payload.split('|'),left=readIds(a),right=readIds(b),side=Number(s);if(![1,2].includes(side)){return 'cancel';}
- const r={left,right,side};extraRows.push(r);if(left.length===1&&right.length===1)saveCombat(left[0],right[0],side,extraMode);if(extraMode==='lab'&&left.length===1&&right.length===1){labRows.push({at:Date.now(),a:name(left[0]),b:name(right[0]),side,telemetry:extraTelemetry?{forms:extraTelemetry.forms,supers:extraTelemetry.supers,charges:extraTelemetry.charges,combos:extraTelemetry.combos,samples:extraTelemetry.samples,revision:COMBAT_REV}:null});labRows=labRows.slice(-4000);persistLab();}extraTelemetry=null;show(teamName(side===1?left:right)+' wins',modeNames[extraMode]);extraMatchup(left,right);extraProgress();renderRecent();extraActions();return '';}
+ const r={left,right,side};extraRows.push(r);if(left.length===1&&right.length===1){saveCombat(left[0],right[0],side,extraMode);}
+ if(extraMode==='lab'&&left.length===1&&right.length===1){labRows.push({at:Date.now(),a:name(left[0]),b:name(right[0]),side,telemetry:extraTelemetry?{forms:extraTelemetry.forms,supers:extraTelemetry.supers,charges:extraTelemetry.charges,combos:extraTelemetry.combos,samples:extraTelemetry.samples,revision:COMBAT_REV}:null});labRows=labRows.slice(-4000);persistLab();}extraTelemetry=null;show(teamName(side===1?left:right)+' wins',modeNames[extraMode]);extraMatchup(left,right);extraProgress();renderRecent();extraActions();return '';}
  if(action==='extraDraw'){flightFinish('draw');window.BOP33SafeMode=false;extraTelemetry=null;show('Draw',payload);extraProgress();extraActions();return '';}
  if(action==='extraSurvivors'){show('Arena survivors','Winning teams advance; surviving contenders are rotated into the next heat.');const grid=node('div',undefined,'cup-grid');for(const id of readIds(payload)){const card=node('div',undefined,'cup-fighter'),art=portraitFor(id);art.classList.add('arena-stat-art');card.append(art,node('strong',name(id)));grid.append(card);}content.append(grid);extraProgress();extraActions();return '';}
  if(action==='extraChampion'){competitionActive=false;show('Tournament of Power champion','Final surviving contender');const c=node('div',undefined,'cup-champion');c.append(teamArt([Number(payload)]),node('div','🏆','cup-trophy'),node('strong',name(payload)));content.append(c);renderRecent();extraActions(true);return '';}
@@ -1005,11 +1036,27 @@ function setup(payload,restore=null){
  w.value=restore?.format||'1';t.value=restore?.timer||'240';s.value=restore?.seed||'random';reps.value=restore?.repeats||'2';opts.append(wl,tl,sl,rl);const advanced=node('details',undefined,'arena-options');advanced.append(node('summary','Match rules'),opts);advanced.open=!!restore?.open;content.append(advanced);
  const actions=node('div',undefined,'arena-footer');const start=button('Start Battle of Power Cup',async()=>{if(start.disabled)return;
  if(preview&&!await ensureFighters([...chosen].map(id=>portraitKeys.get(id))))return;
- extraMode=mode.value;if(extraMode==='cup'){if(validCheckpoint(checkpoint)&&!await BOPConfirm('Replace your saved Cup with a new tournament?'))return;resumePending=null;cupRules={wins:Number(w.value),seconds:Number(t.value)};}command=extraMode==='cup'?`start|${w.value}|${t.value}|8|${s.value}|${[...chosen].join(',')}`:`extra|${extraMode}|${w.value}|${t.value}|${extraMode==='lab'?reps.value:1}|${[...chosen].join(',')}`;cover('Preparing competition');hide();},'primary');
+ extraMode=mode.value;
+ const fighters=[...chosen].join(',');
+ if(extraMode==='cup'){
+  if(validCheckpoint(checkpoint)&&!await BOPConfirm('Replace your saved Cup with a new tournament?'))return;
+  resumePending=null;
+  cupRules={wins:Number(w.value),seconds:Number(t.value)};
+  command=`start|${w.value}|${t.value}|8|${s.value}|${fighters}`;
+ }else{
+  const repeats=extraMode==='lab'?reps.value:1;
+  command=`extra|${extraMode}|${w.value}|${t.value}|${repeats}|${fighters}`;
+ }
+ cover('Preparing competition');
+ hide();
+ },'primary');
  const state=()=>({ids:[...chosen],mode:mode.value,format:w.value,timer:t.value,seed:s.value,repeats:reps.value,amount:n.value,open:advanced.open});
  if(validCheckpoint(checkpoint)){const cp=checkpoint;const resume=button(`Resume saved Cup · ${cp.results.length}/${cp.seeds.length-1}`,async()=>{
  if(preview&&!await ensureFighters(cp.seeds.map(id=>portraitKeys.get(id))))return;
- resumePending=JSON.parse(JSON.stringify(cp));cupRules={wins:cp.wins,seconds:cp.seconds};extraMode='cup';command=`start|${cp.wins}|${cp.seconds}|8|manual|${cp.seeds.join(',')}`;cover('Restoring saved tournament');hide();},'primary');content.append(resume);}else if(checkpoint)content.append(node('p','A saved Cup exists but its roster no longer matches this build. Start a new Cup.','cup-muted'));actions.append(button('Back',cancel),button('Battle intelligence',()=>{const saved=state();showStats(()=>setup(payload,saved));}),button('Lab history',()=>{const saved=state();show('Balance Laboratory','Historical balance test results');renderLab();const r=node('div',undefined,'cup-actions');r.append(button('Back',()=>setup(payload,saved),'primary'));content.append(r);}),start);content.append(actions);
+ resumePending=structuredClone(cp);cupRules={wins:cp.wins,seconds:cp.seconds};extraMode='cup';command=`start|${cp.wins}|${cp.seconds}|8|manual|${cp.seeds.join(',')}`;cover('Restoring saved tournament');hide();},'primary');content.append(resume);}else if(checkpoint){
+ content.append(node('p','A saved Cup exists but its roster no longer matches this build. Start a new Cup.','cup-muted'));
+ }
+ actions.append(button('Back',cancel),button('Battle intelligence',()=>{const saved=state();showStats(()=>setup(payload,saved));}),button('Lab history',()=>{const saved=state();show('Balance Laboratory','Historical balance test results');renderLab();const r=node('div',undefined,'cup-actions');r.append(button('Back',()=>setup(payload,saved),'primary'));content.append(r);}),start);content.append(actions);
  function update(){
   const modeKey=mode.value;
   const info=competitionSelection(chosen,universe,modeKey,Number(reps.value));
@@ -1165,7 +1212,8 @@ function homeSettings(){homeShow('Settings','Make the arena yours.');const grid=
 function homeAdvanced(){
  if(preview&&!engineReady)return requestEngine({type:'advanced',a:findHomeFighter(homeA)?.key,b:findHomeFighter(homeB)?.key});
  homeShow('Match options','Keep your selected fighters and customise the match.');
- const optionsPreview=node('div',undefined,'match-option-preview');for(const [i,id] of [homeA,homeB].entries()){const f=findHomeFighter(id),c=node('div',undefined,'match-option-fighter');if(f)c.append(portrait(f.key,f.label));c.append(node('div',undefined,'match-option-label'));c.lastChild.append(node('small',i===0?'PLAYER 1':'PLAYER 2'),node('strong',f?.label||'Not selected'));optionsPreview.append(c);}content.append(optionsPreview);
+ const optionsPreview=node('div',undefined,'match-option-preview');for(const [i,id] of [homeA,homeB].entries()){const f=findHomeFighter(id),c=node('div',undefined,'match-option-fighter');if(f){c.append(portrait(f.key,f.label));}
+ c.append(node('div',undefined,'match-option-label'));c.lastChild.append(node('small',i===0?'PLAYER 1':'PLAYER 2'),node('strong',f?.label||'Not selected'));optionsPreview.append(c);}content.append(optionsPreview);
  const r={...homeRules,partners:[...homeRules.partners],pal:[...homeRules.pal]};
  const fields=node('div',undefined,'match-rule-grid');
  const add=(label,opts,value,change,parent=fields)=>{const [l,s]=selectField(label,opts);s.value=String(value);s.addEventListener('change',()=>change(s.value));parent.append(l);return s;};
@@ -1192,7 +1240,16 @@ function quickPicker(){
  if(reset){cards.clear();}
  for(const f of rows){const b=button('',async()=>{
  if(preview&&!installed.has(f.key)&&!await ensureFighters([f.key]))return;
- if(side===0){if(homeA!==f.id)homeRules.pal[0]=0;homeA=f.id;if(homeB===null)side=1;}else{if(homeB!==f.id)homeRules.pal[1]=0;homeB=f.id;if(homeA===null)side=0;}update();},'arena-fighter home-pick');b.dataset.id=f.id;b.setAttribute('aria-label',f.label);const check=fillFighterCard(b,portrait(f.key,f.label),f.label,f.universe);lockCard(b,f.key);grid.append(b);cards.set(f.id,{b,check});}},update);scroller.before(list.bar);
+ if(side===0){
+  if(homeA!==f.id)homeRules.pal[0]=0;
+  homeA=f.id;
+  if(homeB===null)side=1;
+ }else{
+  if(homeB!==f.id)homeRules.pal[1]=0;
+  homeB=f.id;
+  if(homeA===null)side=0;
+ }
+ update();},'arena-fighter home-pick');b.dataset.id=f.id;b.setAttribute('aria-label',f.label);const check=fillFighterCard(b,portrait(f.key,f.label),f.label,f.universe);lockCard(b,f.key);grid.append(b);cards.set(f.id,{b,check});}},update);scroller.before(list.bar);
  if(!homeRoster.length)scroller.append(node('p','No playable fighters are available. Return to the home menu.','cup-muted'));
  const footer=node('div',undefined,'arena-footer select-footer'),tools=node('div',undefined,'select-tools');
  const launchText={watch:'Watch battle',training:'Start training'};

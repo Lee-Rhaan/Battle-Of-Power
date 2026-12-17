@@ -61,6 +61,10 @@ def remote_parts(remote):
             out[ph]=size
     return out
 
+def valid_chunk_size(n):
+    return isinstance(n,int) and not isinstance(n,bool) and 0<n<=CHUNK
+
+
 def link_blob(source, target):
     # Immutable blobs can be shared across staging directories on one volume.
     try: os.link(source,target)
@@ -115,7 +119,7 @@ def prepare(site,stage,previous=None):
             parts=deployed.get('parts')
             if (deployed.get('schema')==1 and isinstance(deployed.get('run'),str)
                     and isinstance(parts,dict) and len(parts)+3<=20000
-                    and all(HEX.fullmatch(h) and type(n)==int and 0<n<=CHUNK for h,n in parts.items())
+                    and all(HEX.fullmatch(h) and valid_chunk_size(n) for h,n in parts.items())
                     and all(parts.get(h)==n for h,n in combined.items())):
                 index=deployed; combined=parts; reuse=True
         except Exception as e: print('Remote manifest not reusable; will deploy:',type(e).__name__)
@@ -141,7 +145,7 @@ def retain(site,stage):
         if h in current:
             if current[h]!=n or path.stat().st_size!=n:raise ValueError('Invalid staged asset: '+h)
             return
-        if type(n)!=int or not 0<n<=CHUNK:raise ValueError('Invalid retained size')
+        if not valid_chunk_size(n):raise ValueError('Invalid retained size')
         b=fetch(HOST+'/assets/'+h+'.bin',cors=True)
         if len(b)!=n or digest(b)!=h:raise ValueError('Prior live asset unavailable: '+h)
         path.write_bytes(b)
