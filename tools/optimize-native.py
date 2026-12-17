@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
 GAME_VERSION = "6.1.0"
+SYSTEM_GO = 'system.go'
 GAME_TITLE = "Combat Balance"
 
 
@@ -1391,7 +1392,7 @@ def write_menu_profiles(upstream):
 def patch_deferred_selection(src):
     # The browser draws the roster with WebP. Avoid loading hundreds of
     # native preview animations, including SFF reads outside sparse menus.
-    path=src/'system.go'
+    path=src/SYSTEM_GO
     s=path.read_text()
     s=once(s,'type SelectChar struct {','type SelectChar struct {\n        bopDeferred bool','deferred selection flag')
     a=s.index('func (s *Select) AddChar(')
@@ -2404,7 +2405,7 @@ func bopManageSpriteTexture(t Texture)Texture{
 '''
 def patch_mobile_engine(src,renderer):
     shutil.copyfile(Path(__file__).parent/'engine/bop_mobile.go',src/'bop_mobile.go')
-    system=src/'system.go'
+    system=src/SYSTEM_GO
     s=system.read_text()
     s=once(s,'// Loop through first set of boxes','''// Reuse transformed boxes only where the pair count pays for it.
         if angle1==0 && angle2==0 && len(clsn1)>=12 && len(clsn2)>=12 && len(clsn2)<=32 {
@@ -2563,7 +2564,7 @@ def patch_v20_graphics(src):
     var data []byte
     if len(values)<=16 {data=scratch[:len(values)*4]} else {data=make([]byte,len(values)*4)}
     for i,v:=range values {binary.LittleEndian.PutUint32(data[i*4:],math.Float32bits(v))}''','quad vertex encoding');renderer.write_text(rs[:ra]+frag+rs[rb:])
-    system=src/'system.go';ss=system.read_text()
+    system=src/SYSTEM_GO;ss=system.read_text()
     a=ss.index('func (s *System) luaFlushDrawQueue()');b=ss.index('func (s *System) luaDiscardDrawQueue()',a)
     body=ss[a:b];body=once(body,'s.luaDrawPreOps = s.luaDrawPreOps[:0]','clear(s.luaDrawPreOps)\n    s.luaDrawPreOps = s.luaDrawPreOps[:0]','release completed pre-draw closures');body=once(body,'s.luaDrawLayerOps[i] = s.luaDrawLayerOps[i][:0]','clear(s.luaDrawLayerOps[i])\n        s.luaDrawLayerOps[i] = s.luaDrawLayerOps[i][:0]','release completed layer draw closures');system.write_text(ss[:a]+body+ss[b:])
     (src/'bop_fast_index.go').write_text(GO_FAST_INDEX);(src/'bop_sprite_lifetime_js.go').write_text(GO_MANAGE_JS)
@@ -5502,7 +5503,7 @@ BOP42_CAMERA='package main\n\n// V4.2 render-only subject framing. World-space d
 def patch_bop29(upstream,profiles):
     src=upstream/'engine/src'
     # Native entry-point anchors verified against the browser port, fail closed if they drift.
-    p=src/'system.go';s=p.read_text()
+    p=src/SYSTEM_GO;s=p.read_text()
     s=once(s,'// Run camera\n','bop29Tick(s)\n\t// Run camera\n','V4.2.3 director and explicit battle exit')
     s=once(s,'for !s.endMatch {','bop423FrameReady := false\n        for !s.endMatch {\n            if bopCupBrowser("battleExitPoll","")=="exit" {s.esc=true;s.endMatch=true;return false}','V4.2.3 explicit exit from native match loop')
     s=once(s,'// Render frame\n                s.renderFrame()','// Render frame\n                s.renderFrame()\n                if !bop423FrameReady && !s.frameSkip {bop423FrameReady=true; bopCupBrowser("nativeMatchReady",s.gameMode); bop29Event("nativeRules",s.gameMode,int(s.matchWins[0]),s.maxRoundTime); bop29Event("nativeControllers",s.gameMode,int(s.aiLevel[0]),int32(s.aiLevel[1])); bop29Event("nativeStage",s.gameMode,s.sel.selectedStageNo,s.curFramesPerCount)}','V4.2.3 first real rendered match frame')
@@ -6130,7 +6131,7 @@ def patch_bop422_touch(upstream):
     src=upstream/'engine/src'; p=src/'input.go'; text=p.read_text()
     text=once(text,'// Joystick\n\tvar joyIn [14]bool','if len(sys.inputRemap)>0 && in==sys.inputRemap[0] && sys.gameRunning {mask:=bop422TouchMask(); for i:=range keyIn {if mask & (1<<uint(i))!=0 {keyIn[i]=true}}}\n\t// Joystick\n\tvar joyIn [14]bool','V4.2.3 mobile logical inputs')
     p.write_text(text)
-    system=src/'system.go'; st=system.read_text()
+    system=src/SYSTEM_GO; st=system.read_text()
     st=once(st,'func (s *System) anyHardButton() bool {\n        // Button indices','func (s *System) anyHardButton() bool {\n        if s.gameRunning && bop423IntroTap() {bop29Event("nativeIntroTap","",0,0);return true}\n        // Button indices','V4.2.3 native intro skip from touch buttons')
     system.write_text(st)
     (src/'bop422_touch_js.go').write_text('''//go:build js && wasm

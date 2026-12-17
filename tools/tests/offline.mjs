@@ -210,7 +210,8 @@ test('fighter installation downloads only selected physical files and recovers e
  assert.equal(plan.total,13);
  assert.equal(fresh.requests.length,0);
  await fresh.api.saveOffline(plan,()=>{});
- assert.deepEqual(fresh.requests.sort(),[url(asset),url('scripts')].sort());
+ assert.equal(fresh.requests.length,2);
+ assert.deepEqual(new Set(fresh.requests),new Set([url(asset),url('scripts')]));
  assert.deepEqual([...await fresh.api.installedFighters()],['a']);
  fresh.disk.delete(url(asset));
  assert.equal((await fresh.api.installedFighters()).size,0);
@@ -254,7 +255,8 @@ test('whole-game install serves bundled scripts offline without duplicate transf
   groups:[{id:'a',kind:'fighter',paths:[script.path]}]};
  const fresh=await launcher(index,new Map([[url('member!'),'member!']]));
  await fresh.api.saveOffline(await fresh.api.offlinePlan(),()=>{});
- assert.deepEqual(fresh.requests.sort(),[url('member!'),url(engine)].sort());
+ assert.equal(fresh.requests.length,2);
+ assert.deepEqual(new Set(fresh.requests),new Set([url('member!'),url(engine)]));
  assert.deepEqual([...await fresh.api.installedFighters()],['a']);
  const result=await fresh.api.read(script,script.path);
  assert.equal(new TextDecoder().decode(result),'member');
@@ -263,4 +265,31 @@ test('whole-game install serves bundled scripts offline without duplicate transf
  const other=await launcher({...index,entries:[script,duplicate]});
  const plan=await other.api.offlinePlan();
  assert.ok(plan.missing.some(e=>e.sha===script.sha));
+});
+
+test('roster fills a tall viewport, reaches the last card and works without observers',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../bop-assets.js',import.meta.url),'utf8');
+ const code=source.slice(source.indexOf('let rosterObserver;'),source.indexOf('function portraitFor(id)'));
+ const rows=Array.from({length:225},(_,i)=>({search:'fighter '+i}));
+ let visible=[],intersect;
+ const grid={isConnected:true,parentElement:{clientHeight:90,classList:{contains:()=>false}},
+  get scrollHeight(){return visible.length;},
+  get lastElementChild(){return visible.at(-1);},
+  replaceChildren(){visible=[];}};
+ const context={node:()=>({value:'',style:{},setAttribute(){},append(){}}),paintLocks(){}};
+ const draw=batch=>visible.push(...batch);
+ const create=env=>runInNewContext(code+'\nrosterList',env)(rows,grid,draw,()=>{});
+ create(context).render();
+ assert.deepEqual(visible,rows);
+ const list=create({...context,IntersectionObserver:class {
+  constructor(callback){intersect=callback;}
+  observe(){}
+  disconnect(){}
+ }});
+ list.render();
+ assert.equal(visible.length,96);
+ for(let i=0;i<3;i++)intersect([{target:grid.lastElementChild,isIntersecting:true}]);
+ assert.deepEqual(visible,rows);
 });

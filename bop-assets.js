@@ -376,13 +376,14 @@ async function saveOffline(plan,onProgress,cancelled=()=>false){
  let saved=0,files=0,next=0,failure;
  async function transfer(i){
   const label='Offline installation '+i;
-  while(!offlineCancel&&!cancelled()&&!failure&&next<plan.missing.length){
+  while(next<plan.missing.length){
+   if(offlineCancel||cancelled()||failure)break;
    const e=plan.missing[next++];
    try{
     await shared(url(e),e.bytes,label,undefined,plan.fighter?1:0,e.sha);
     if(!await verifiedSaved(e))throw new Error('Device storage write failed verification');
     saved+=e.bytes;files++;onProgress(saved,plan.total,files,plan.missing.length);
-   }catch(e){failure=e;}
+   }catch(e){failure??=e;}
    finally{done(label);}
   }
  }
@@ -404,15 +405,15 @@ function pumpDecode(){
 function decode(e,raw){if(e.raw<=32768){return decodeOne(e,raw);}return new Promise((resolve,reject)=>{decodeQueue.push({e,raw,resolve,reject});pumpDecode();});}
 async function decodeOne(e,raw){const start=performance.now();try{
  if(e.raw<=32768||typeof Worker==='undefined')return await decodeLocal(e,raw);
- if(!worker){try{worker=new Worker(new URL('bop-worker.js',base));worker.onmessage=({data:m})=>{const j=workerJobs.get(m.id);if(!j){return;}workerJobs.delete(m.id);clearTimeout(j.timer);m.error?j.reject(Error(m.error)):j.resolve(new Uint8Array(m.buffer));};worker.onerror=()=>{for(const j of workerJobs.values()){clearTimeout(j.timer);j.reject(Error('Asset worker failed'));}workerJobs.clear();worker.terminate();worker=null;};}catch{return await decodeLocal(e,raw);}}
- const id=++workerId, copy=raw.slice();return await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{workerJobs.delete(id);reject(Error('Asset decode timed out'));worker?.terminate();worker=null;},90000);workerJobs.set(id,{resolve,reject,timer});try{worker.postMessage({id,buffer:copy.buffer,method:e.method,size:e.raw,crc:e.crc},[copy.buffer]);}catch(err){workerJobs.delete(id);clearTimeout(timer);reject(err);}});
+ if(!worker){try{worker=new Worker(new URL('bop-worker.js',base));worker.onmessage=({data:m})=>{const j=workerJobs.get(m.id);if(!j){return;}workerJobs.delete(m.id);clearTimeout(j.timer);m.error?j.reject(new Error(m.error)):j.resolve(new Uint8Array(m.buffer));};worker.onerror=()=>{for(const j of workerJobs.values()){clearTimeout(j.timer);j.reject(new Error('Asset worker failed'));}workerJobs.clear();worker.terminate();worker=null;};}catch{return await decodeLocal(e,raw);}}
+ const id=++workerId, copy=raw.slice();return await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{workerJobs.delete(id);reject(new Error('Asset decode timed out'));worker?.terminate();worker=null;},90000);workerJobs.set(id,{resolve,reject,timer});try{worker.postMessage({id,buffer:copy.buffer,method:e.method,size:e.raw,crc:e.crc},[copy.buffer]);}catch(err){workerJobs.delete(id);clearTimeout(timer);reject(err);}});
  }finally{counters.decodeMs+=performance.now()-start;counters.decoded++;}}
 // A ZIP raw-deflate stream can be wrapped in a gzip envelope. The browser's
 // native decompressor then validates CRC32 and length in the same pass.
 async function inflateChecked(e,raw){const footer=new Uint8Array(8),view=new DataView(footer.buffer);view.setUint32(0,e.crc,true);view.setUint32(4,e.raw,true);const header=new Uint8Array([31,139,8,0,0,0,0,0,0,255]);return new Uint8Array(await new Response(new Blob([header,raw,footer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());}
 const crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++){c=c&1?0xedb88320^(c>>>1):c>>>1;}return c>>>0;});
 async function decodeLocal(e,raw){let b;if(e.method===8){try{b=await inflateChecked(e,raw);if(b.length!==e.raw){throw new Error('Invalid decoded length');}return b;}catch{b=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());}}else if(e.method===0){b=raw.slice();}else {throw new Error('Unsupported compression');}
- if(b.length!==e.raw){throw new Error('Invalid decoded length');}let crc=0xffffffff;for(let i=0;i<b.length;i++){crc=crcTable[(crc^b[i])&255]^(crc>>>8);}if(((crc^0xffffffff)>>>0)!==e.crc){throw new Error('CRC mismatch');}return b;}
+ if(b.length!==e.raw){throw new Error('Invalid decoded length');}let crc=0xffffffff;for(const byte of b){crc=crcTable[(crc^byte)&255]^(crc>>>8);}if(((crc^0xffffffff)>>>0)!==e.crc){throw new Error('CRC mismatch');}return b;}
 function bootRecovery(){if(document.documentElement.dataset.bopLauncher!==undefined||document.getElementById('bop-recover')){return;}const link=el('a','Repair startup');link.id='bop-recover';link.href=new URL('../recover.html',base).href;link.style.cssText='position:fixed;z-index:99999;top:12vh;left:50%;transform:translateX(-50%);background:#e9bd75;color:#121722;border-radius:8px;padding:12px 20px;font:600 14px system-ui;text-decoration:none';document.body?.append(link);}
 async function engine(){const {engine:e}=await manifest(),path='Fighting engine';try{
  if(!/^[a-f0-9]{64}$/.test(e.gzipSha)||!Number.isSafeInteger(e.gzipBytes)||e.gzipBytes<=0||!/^[a-f0-9]{64}$/.test(e.sha))throw new Error('Invalid engine manifest');
@@ -704,24 +705,40 @@ function rosterList(rows,grid,draw,refresh){
  search.type='search';search.placeholder='Search fighters or universe';search.setAttribute('aria-label','Search fighters');search.style.minWidth='0';search.style.flex='1';
  status.setAttribute('aria-live','polite');
  let matches=[],shown=0;
+ const batchSize=48;
+ const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+  if(!grid.isConnected||rosterObserver!==observer)return;
+  if(entries.some(e=>e.isIntersecting&&e.target===grid.lastElementChild))append();
+ },{rootMargin:'500px'}):null;
+ rosterObserver=observer;
  function append(){
-  const batch=matches.slice(shown,shown+48);
-  draw(batch);shown+=batch.length;refresh();paintLocks();
-  rosterObserver?.disconnect();
-  if(shown<matches.length&&grid.lastElementChild)rosterObserver?.observe(grid.lastElementChild);
+  observer?.disconnect();
+  const end=observer?Math.min(shown+batchSize,matches.length):matches.length;
+  draw(matches.slice(shown,end));
+  shown=end;
+  refresh();
+  paintLocks();
+  if(shown<matches.length&&grid.lastElementChild)observer.observe(grid.lastElementChild);
  }
  function render(){
   const q=search.value.trim().toLowerCase();
   matches=rows.filter(r=>!q||r.search.toLowerCase().includes(q));
-  shown=0;grid.replaceChildren();draw([],true);
+  shown=0;
+  grid.replaceChildren();
+  draw([],true);
   status.textContent=matches.length?matches.length+' fighters':'No matching fighters';
-  if(grid.parentElement?.classList.contains('select-scroll'))grid.parentElement.scrollTop=0;
+  const viewport=grid.parentElement;
+  const scrollable=viewport?.classList.contains('select-scroll');
+  if(scrollable)viewport.scrollTop=0;
   append();
-  while(shown<matches.length&&(!rosterObserver||grid.scrollHeight<(grid.parentElement.classList.contains("select-scroll")?homeScroll:0)+grid.parentElement.clientHeight))append();
+  // Fill a tall viewport or restore a deep scroll position in finite batches.
+  if(!observer||!viewport)return;
+  const target=(scrollable?homeScroll:0)+viewport.clientHeight;
+  for(let offset=shown;offset<matches.length;offset+=batchSize){
+   if(grid.scrollHeight>=target)break;
+   append();
+  }
  }
- if('IntersectionObserver' in window)rosterObserver=new IntersectionObserver(entries=>{
-  if(entries.some(e=>e.isIntersecting&&e.target===grid.lastElementChild)&&grid.isConnected)append();
- },{rootMargin:'500px'});
  search.oninput=render;bar.append(search,status);return {bar,render};
 }
 function portraitFor(id){const label=name(id);return portrait(portraitKeys.get(Number(id))||label.toLowerCase().replace(/[^a-z0-9_-]/g,''),label);}

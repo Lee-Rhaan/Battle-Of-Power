@@ -11,6 +11,7 @@ ORIGIN='https://lee-rhaan.github.io'
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 CHUNK=16*1024**2
 THRESHOLD=64*1024
+REPORT_NAME='report.json'
 
 def digest(b): return hashlib.sha256(b).hexdigest()
 def valid(h):
@@ -130,8 +131,8 @@ def prepare(site,stage,previous=None):
     (public/'index.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Battle of Power assets</title><h1>Battle of Power asset service</h1><p>Static character and stage resources. Play on the original GitHub Pages site.</p></html>')
     writejson(stage/'wrangler.jsonc',{'name':'battle-of-power-assets','compatibility_date':'2026-12-09','workers_dev':True,'assets':{'directory':'./public','html_handling':'auto-trailing-slash','not_found_handling':'none'}})
     m['remoteAssets']=remote; writejson(manifest(site),m)
-    writejson(stage/'report.json',{'currentBytes':sum(selected.values()),'currentBlobs':len(selected),'currentParts':len(current),'retainedParts':len(set(combined)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values()),'reusedDeployment':int(reuse)})
-    print('Cloudflare asset plan:',readjson(stage/'report.json'))
+    writejson(stage/REPORT_NAME,{'currentBytes':sum(selected.values()),'currentBlobs':len(selected),'currentParts':len(current),'retainedParts':len(set(combined)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values()),'reusedDeployment':int(reuse)})
+    print('Cloudflare asset plan:',readjson(stage/REPORT_NAME))
 
 def retain(site,stage):
     # PRs never deploy. Retrieve superseded production chunks on the publisher
@@ -226,7 +227,7 @@ def verify_loader(site):
         finally:browser.close()
 
 def report(site,stage):
-    r=readjson(stage/'report.json'); r['publishedBytes']=sum(p.stat().st_size for p in site.rglob('*') if p.is_file());r['pagesHeadroomBytes']=max(0,1_000_000_000-r['publishedBytes'])
+    r=readjson(stage/REPORT_NAME); r['publishedBytes']=sum(p.stat().st_size for p in site.rglob('*') if p.is_file());r['pagesHeadroomBytes']=max(0,1_000_000_000-r['publishedBytes'])
     writejson(site/'native/bop-hosting-report.json',r)
     if r['publishedBytes']>950*1024**2:raise ValueError('Pages still too large')
     with open(os.environ.get('GITHUB_STEP_SUMMARY',os.devnull),'a') as f:
