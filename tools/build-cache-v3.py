@@ -130,6 +130,33 @@ def qualification_plan(site, native, matrix, optimizer, helper):
         job["dependencies"] = ",".join(selected)
     return matrix
 
+def navigation_assets(site, out):
+    # The full site is already validated. Supply the independent browser
+    # runner with every non-block asset and only the large archives it opens.
+    manifest = read(site / "native" / MANIFEST_NAME)
+    entries = manifest["entries"]
+    archives = [e for e in entries if e.get("ranges")]
+    keep = set()
+    if archives:
+        smallest = min(archives, key=lambda e: e["rangeBytes"])
+        retry = next((e for e in archives if len({r["sha"] for r in e["ranges"]}) > 1), smallest)
+        keep.update((smallest["path"], retry["path"]))
+    fighters = [g for g in manifest["groups"] if g["kind"] == "fighter"]
+    for g in fighters:
+        if g in fighters[:2] or g["id"] in BASELINE:
+            keep.update(g["paths"])
+    skip = {e["sha"] for e in entries if e.get("parent") and e["parent"] not in keep}
+    # The same SHA can be used by more than one fighter.
+    skip.difference_update(e["sha"] for e in entries if not e.get("parent") or e["parent"] in keep)
+    skip.discard(manifest["engine"]["gzipSha"])
+    for pack in [manifest.get("corepack"), *manifest.get("scriptpacks", {}).values()]:
+        if pack:
+            skip.discard(pack["sha"])
+    if any(not HEX.fullmatch(h) for h in skip):
+        raise ValueError("Invalid navigation exclusion")
+    out.write_text("".join(f"_site/{ASSET_PATH}/{h}.bin\n" for h in sorted(skip)))
+
+
 def inventory(site, out):
     blobs = site / ASSET_PATH
     records = {}
@@ -236,7 +263,7 @@ def selftest():
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=["engine-key",VALUE_PLAN,"inventory","restore","selftest"])
+    p.add_argument("action", choices=["engine-key",VALUE_PLAN,"inventory","restore","navigation","selftest"])
     p.add_argument("matrix", nargs="?")
     a = p.parse_args()
     # CLI actions select only fixed repository-local paths. No caller-supplied
@@ -251,6 +278,8 @@ if __name__ == "__main__":
         print(json.dumps(qualification_plan(SITE_PATH, NATIVE_PATH,
                         json.loads(a.matrix), Path("tools/optimize-native.py"),
                         Path(__file__)), separators=(",",":")))
+    elif a.action == "navigation":
+        navigation_assets(SITE_PATH, Path("_navigation-excludes"))
     elif a.action == "inventory":
         inventory(SITE_PATH, INVENTORY_PATH)
     elif a.action == "restore":

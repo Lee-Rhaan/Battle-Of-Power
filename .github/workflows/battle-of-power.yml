@@ -65,11 +65,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/build-promotion-v4.py find
   build:
+    env:
+      BOP_FAST_DEFLATE: "1"
     needs: promotion
     if: needs.promotion.outputs.reuse != 'true' && needs.promotion.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     outputs:
-      asset_inventory: ${{ steps.plan.outputs.asset_inventory }}
+      navigation_digest: ${{ steps.navigation.outputs.digest }}
       asset_deploy: ${{ steps.asset_plan.outputs.deploy }}
       native: ${{ steps.keys.outputs.native }}
     steps:
@@ -111,7 +113,7 @@ jobs:
         id: keys
         run: |
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-          python3 -m pip install --only-binary :all: Pillow==11.3.0
+          python3 -m pip install --only-binary :all: Pillow==11.3.0 soundfile==0.13.1 deflate==0.9.0
           # Git tree IDs cover nested roster files, tools, images, and all other
           # native inputs without re-reading gigabytes of checked-out assets.
           # Exclude browser-only, documentation and standalone test inputs. No old native cache
@@ -119,10 +121,10 @@ jobs:
           native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\// && $2 !~ /^(docs|tools\/tests)\// && $2 != "tools/build-cache-v3.py" && $2 != "tools/build-promotion-v4.py"')
           upstream=$(git -C _fiiight rev-parse HEAD)
           codec=$(python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("bop", "tools/optimize-native.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.range_cache_identity())')
-          native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
+          native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; python3 -c 'import soundfile,deflate; print(soundfile.__version__,soundfile.__libsndfile_version__,deflate.__version__)'; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
           echo "native=$native" >> "$GITHUB_OUTPUT"
           echo "codec=$codec" >> "$GITHUB_OUTPUT"
-          media=$({ python3 --version; python3 -c 'import PIL,zlib,platform; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION,platform.machine())'; ffmpeg -version; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
+          media=$({ python3 --version; python3 -c 'import PIL,zlib,platform; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION,platform.machine())'; ffmpeg -version; python3 -c 'import soundfile,deflate; print(soundfile.__version__,soundfile.__libsndfile_version__,deflate.__version__)'; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
           echo "media=$media" >> "$GITHUB_OUTPUT"
           # Immutable Git tree ID for source objects, separate from the optimizer.
           roster=$(git rev-parse HEAD:mugen-packs)
@@ -293,9 +295,9 @@ jobs:
           set -euo pipefail
           if [ -n "$BOP_MEDIA_CACHE" ]; then
             export BOP_MEDIA_CACHE="../$BOP_MEDIA_CACHE"
-            ZIPOPT=$(python3 ../tools/optimize-native.py zip-options .)
-            export ZIPOPT
           fi
+          ZIPOPT=$(python3 ../tools/optimize-native.py zip-options .)
+          export ZIPOPT
           cache=../_bop-engine-cache
           if [ "$BOP_ENGINE_CACHE_HIT" = true ] &&
              [ -f "$cache/ikemen.wasm" ] && [ -f "$cache/sha256" ] &&
@@ -352,7 +354,8 @@ jobs:
           rm -rf _site
           mkdir -p _site/native
           # Keep cache source immutable: finalize rewrites the deployed HTML/manifest.
-          cp -a --reflink=auto _bop-native/. _site/native/
+          rsync -a --exclude=/asset-blobs _bop-native/ _site/native/
+          cp -al _bop-native/asset-blobs _site/native/
           cp index.html _site/index.html
           if [ -f README.md ]; then cp README.md _site/; fi
           cp bop-assets.js bop-worker.js _site/native/
@@ -372,16 +375,17 @@ jobs:
           node --check _site/native/main.js
           node --check _site/sw.js
           python3 tools/optimize-native.py verify _site
-      # Keep independently verified asset caches even if browser checks fail.
+      # PRs already transfer these caches for exact merge promotion below.
+      # Save them directly only on builds outside pull requests.
       - name: Save reusable media conversion cache
-        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.media_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        if: ${{ github.event_name != 'pull_request' && steps.native_cache.outputs.cache-hit != 'true' && steps.media_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: .bop-media-cache
           key: bop-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.media }}-${{ steps.keys.outputs.native }}
       - name: Save reusable asset compression cache
-        if: ${{ steps.native_cache.outputs.cache-hit != 'true' && steps.range_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
+        if: ${{ github.event_name != 'pull_request' && steps.native_cache.outputs.cache-hit != 'true' && steps.range_cache.outputs.cache-hit != 'true' && !inputs.force_rebuild }}
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
@@ -395,13 +399,9 @@ jobs:
         with:
           path: _bop-native
           key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.native }}
-      - name: Record asset inventory for browser checks
-        id: plan
-        run: |
-          set -euo pipefail
-          python3 tools/build-cache-v3.py inventory
-          echo "asset_inventory=$(sha256sum _asset-inventory.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Create immutable test and deployment handoff
+      - name: Create immutable full handoff for changed assets or cache promotion
+        id: full
+        if: steps.asset_plan.outputs.deploy == 'true' || steps.native_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p _handoff
@@ -416,6 +416,7 @@ jobs:
           for target in Path('_cloudflare-assets/public/assets').glob('*.bin'):
               original=source/target.name
               if original.is_file() and original.stat().st_size==target.stat().st_size:
+                  if original.samefile(target): continue
                   expected=target.stem
                   if hashlib.sha256(original.read_bytes()).hexdigest()!=expected or hashlib.sha256(target.read_bytes()).hexdigest()!=expected:
                       raise SystemExit('Content-addressed handoff mismatch: '+target.name)
@@ -429,7 +430,8 @@ jobs:
           # already exist in the qualified site, so never archive them twice.
           tar --exclude='_bop-native/asset-blobs' -cf _handoff/site.tar _site _cloudflare-assets _bop-native tools/optimize-native.py tools/cloudflare-assets.py tools/build-promotion-v4.py
           (cd _handoff && sha256sum site.tar > site.tar.sha256)
-      - name: Upload exact release to independent runners
+      - name: Upload full release
+        if: steps.full.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: bop-site-${{ github.run_id }}
@@ -440,13 +442,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           overwrite: true
-      - name: Create lightweight qualification shell
+      - name: Package the exact navigation and recovery test inputs
+        id: navigation
         run: |
           set -euo pipefail
           mkdir -p _qualify_handoff
-          tar --exclude='_site/native/asset-blobs' -cf _qualify_handoff/site.tar _site tools/optimize-native.py tools/build-cache-v3.py _asset-inventory.json
-          (cd _qualify_handoff && sha256sum site.tar > site.tar.sha256)
-      - name: Upload lightweight qualification shell
+          python3 tools/build-cache-v3.py navigation
+          tar -X _navigation-excludes -cf _qualify_handoff/site.tar _site tools/optimize-native.py
+          echo "digest=$(sha256sum _qualify_handoff/site.tar | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload navigation test site
         uses: actions/upload-artifact@v4
         with:
           name: bop-qualify-shell-${{ github.run_id }}
@@ -459,7 +463,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p _publish_handoff
-          # The complete test tar is already immutable and uploaded. Only prune
+          # The navigation test site is already immutable and uploaded. Only prune
           # the publication copy after that; publish still verifies all remote
           # chunks and the production browser loader before Pages deployment.
           python3 tools/cloudflare-assets.py prune _site
@@ -522,7 +526,7 @@ jobs:
             printf '%s\n' "- Native cache hit: $BOP_NATIVE_CACHE_HIT"
             echo '- Browser checks cover startup, assets and menus without starting matches.'
             printf '%s\n' "- Independent WASM cache hit: $BOP_ENGINE_CACHE_HIT"
-            echo '- Full handoff bytes: '$(stat -c %s _handoff/site.tar)
+            if [ -f _handoff/site.tar ]; then echo '- Full handoff bytes: '$(stat -c %s _handoff/site.tar); fi
             echo '- Qualification shell bytes: '$(stat -c %s _qualify_handoff/site.tar)
             echo '- Deployment requires the browser checks to pass.'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -537,49 +541,18 @@ jobs:
           python-version: '3.12'
       - name: Install browser test dependencies
         run: 'python3 -m pip install --only-binary :all: playwright==1.65.3'
-      - name: Download lightweight qualification shell
-        if: ${{ !inputs.force_rebuild }}
+      - name: Download navigation test site
         uses: actions/download-artifact@v4
         with:
           name: bop-qualify-shell-${{ github.run_id }}
           path: _qualify_handoff
-      - name: Restore verified native content cache
-        if: ${{ !inputs.force_rebuild }}
-        id: qualify_assets
-        uses: actions/cache/restore@v4
-        continue-on-error: true
-        with:
-          path: _bop-native
-          key: bop-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.build.outputs.native }}
-      - name: Verify cached content or require complete fallback
-        id: content
+      - name: Verify navigation test site
         env:
-          BOP_EXPECTED_INVENTORY: ${{ needs.build.outputs.asset_inventory }}
-          BOP_ASSET_CACHE_HIT: ${{ steps.qualify_assets.outputs.cache-hit }}
+          DIGEST: ${{ needs.build.outputs.navigation_digest }}
         run: |
           set -euo pipefail
-          ready=false
-          if [ "$BOP_ASSET_CACHE_HIT" = true ]; then
-            (cd _qualify_handoff && sha256sum -c site.tar.sha256)
-            tar -xf _qualify_handoff/site.tar
-            test "$(sha256sum _asset-inventory.json | cut -d ' ' -f1)" = "$BOP_EXPECTED_INVENTORY"
-            if python3 tools/build-cache-v3.py restore; then
-              ready=true
-            fi
-          fi
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
-          echo "Verified cached qualification assets: $ready" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/download-artifact@v4
-        if: ${{ steps.content.outputs.ready != 'true' }}
-        with:
-          name: bop-site-${{ github.run_id }}
-          path: _handoff
-      - name: Verify and unpack exact packaged site
-        if: ${{ steps.content.outputs.ready != 'true' }}
-        run: |
-          set -euo pipefail
-          (cd _handoff && sha256sum -c site.tar.sha256)
-          tar -xf _handoff/site.tar
+          test "$(sha256sum _qualify_handoff/site.tar | cut -d ' ' -f1)" = "$DIGEST"
+          tar -xf _qualify_handoff/site.tar
       - name: Restore pinned Chromium download
         if: ${{ !inputs.force_rebuild }}
         uses: actions/cache@v4
@@ -754,6 +727,8 @@ jobs:
       - name: Record actual production commit without changing qualified shell
         id: release_meta
         run: |
+          # Unpacked and verified. Leave room for the previous live asset generation.
+          rm -f _handoff/site.tar
           python3 tools/build-promotion-v4.py deployment
           python3 - <<'PY'
           import json, os, re
@@ -793,6 +768,9 @@ jobs:
             python3 -m playwright install --with-deps --no-shell chromium
             probe
           fi
+      - name: Restore and verify retained assets from the previous live release
+        if: env.BOP_ASSET_DEPLOY == 'true'
+        run: python3 tools/cloudflare-assets.py retain _site _cloudflare-assets
       - name: Set up Cloudflare deployment tooling
         if: env.BOP_ASSET_DEPLOY == 'true'
         uses: actions/setup-node@v6

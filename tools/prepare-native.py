@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Install user-supplied, complete MUGEN archives without running their contents."""
+import concurrent.futures
 import hashlib, json, os, re, shutil, stat, sys, tempfile, zipfile
 from pathlib import Path, PurePosixPath
 
@@ -45,7 +46,7 @@ def find_relative(parent, value):
     return path
 
 def install(source, key, dest):
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
         root=Path(tmp)
         if source.is_file(): extract(source,root)
         else:
@@ -64,7 +65,8 @@ def install(source, key, dest):
             if not find_relative(p.parent,files[k]).is_file(): raise ValueError(f'{key}: missing {files[k]}')
         target=dest/key
         if target.exists(): shutil.rmtree(target)
-        shutil.copytree(p.parent,target)
+        # Extraction and staging share a volume. Keep just one copy of large archives.
+        p.parent.rename(target)
         # Keep original filenames; Linux case mismatch in a DEF is normalized.
         selected=target/p.name
         lines=selected.read_text(encoding='latin-1').splitlines(); section=''
@@ -510,7 +512,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
     # Stage everything in temporary storage before changing the native roster.
     with tempfile.TemporaryDirectory(dir=content) as tmp:
         tmp=Path(tmp); staged=tmp/'chars'; staged.mkdir(); new={}; audit=[]
-        for row in fighters:
+        def stage(row):
             key=row['id']
             if universal and 'archive' in row:
                 archive=find_relative(packs,row['archive'])
@@ -519,7 +521,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             else:
                 key=row['id']; parts=row['parts']; expected=row['sha256']
                 if not isinstance(parts,list) or not 1<=len(parts)<=50: raise ValueError(f'{key}: invalid part count')
-                archive=tmp/'fighter.zip'; h=hashlib.sha256()
+                archive=tmp/(key+'.zip'); h=hashlib.sha256()
                 with archive.open('wb') as out:
                     for i, part in enumerate(parts,1):
                         name=f'{key}-{i:03d}.part'; path=packs/name
@@ -532,7 +534,10 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
                         out.write(data);h.update(data)
                 if h.hexdigest()!=expected: raise ValueError(f'{key}: archive hash mismatch')
             archive_bytes=archive.stat().st_size
-            ref=install(archive,key,staged); target=staged/key
+            try:ref=install(archive,key,staged)
+            finally:
+                if 'archive' not in row or not universal:archive.unlink()
+            target=staged/key
             if universal:
                 # Native director keys and the portrait loader use the DEF stem.
                 selected=staged/ref;canonical=target/(key+'.def')
@@ -566,7 +571,12 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
             if universal and key == 'saitama':stabilize_saitama(target,files)
             if universal and key == 'garou':balance_garou(target)
             if universal and key == 'ichigo':repair_ichigo_actions(target,files)
-            new[key]=ref; audit.append({'id':key,'archiveBytes':archive_bytes,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})})
+            return key,ref,{'id':key,'archiveBytes':archive_bytes,'installedBytes':sum(f.stat().st_size for f in target.rglob('*') if f.is_file()),'source':row.get('source',''),'author':d.get('info',{}).get('author',''),'universe':row.get('universe',''),'wave':row.get('wave',''),'label':row.get('label',''),**({'universal':True,'targetHeight':row.get('targetHeight'),'archiveSHA256':row['sha256']} if universal else {})}
+        # Each verified ID owns its staging directory. Preserve manifest order.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            for key,ref,record in pool.map(stage,fighters):
+                new[key]=ref
+                audit.append(record)
         # Existing motif currently offers 80 cells; fail rather than silently hide a fighter.
         motif=content/'data/ikemen1/system.def'
         if motif.is_file() and not universal:
@@ -578,7 +588,7 @@ def install_expansion(upstream, packs, manifest_name='expansion.json', universal
         if universal and len(status['roster'])+len(new)+1>320:raise ValueError('Native selection grid capacity reached (320 slots)')
         for key in new:
             if (dest/key).exists(): raise ValueError(f'{key}: destination already exists')
-        for key in new: shutil.copytree(staged/key,dest/key,copy_function=os.link)
+        for key in new:(staged/key).rename(dest/key)
         entries=''.join(f'{ref}, stages/stage0-720.def\n' for ref in new.values())
         # Retain stages, training dummy, options and existing fighter order.
         start=match.start(); insert=start

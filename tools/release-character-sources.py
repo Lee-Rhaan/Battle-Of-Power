@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Materialize checksum-locked release source bundles for the existing roster importer."""
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -204,7 +205,7 @@ def materialize(rows, packs, cache, fetch=download):
     cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=packs.parent) as tmp:
         staging = Path(tmp)
-        for row in rows:
+        def unpack(row):
             # Stream large expansion containers through a private temporary cache.
             # Its context owns cleanup; never unlink a manifest-derived path.
             if os.environ.get("BOP_STREAM_MEGA_RELEASES") == "1" and re.fullmatch(r"bop-wave[1-4]-v1", row["tag"]):
@@ -212,6 +213,10 @@ def materialize(rows, packs, cache, fetch=download):
                     extract_bundle(cached_bundle(Path(transient), row, fetch), staging)
             else:
                 extract_bundle(cached_bundle(cache, row, fetch), staging)
+        # Exclusive staging writes still reject overlapping bundle members.
+        # Publish nothing until every download and extraction succeeds.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(unpack, rows))
         files = sorted(staging.iterdir())
         for source in files:
             check_destination(source, packs / source.name)

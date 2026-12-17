@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
 GAME_VERSION = "6.1.0"
+SYSTEM_GO = 'system.go'
 GAME_TITLE = "Combat Balance"
 
 
@@ -309,12 +310,14 @@ BOP_BLOCK = 2 * 1024 * 1024
 BOP_SPLIT_MIN = 4 * 1024 * 1024
 
 def compress_blob_payload(raw):
-    # Preserve the existing compression policy and tie the cache identity to it.
-    candidates = [(0, raw)]
-    for level in (6, 9):
-        c = zlib.compressobj(level, zlib.DEFLATED, -15)
-        candidates.append((8, c.compress(raw) + c.flush()))
-    return min(candidates, key=lambda pair: len(pair[1]))
+    # One fast raw-deflate pass per physical block. Incompressible data
+    # remains stored. The browser validates the usual ZIP CRC and SHA.
+    if os.environ.get('BOP_FAST_DEFLATE')=='1':
+        from deflate import deflate_compress
+        payload=deflate_compress(raw,6)
+    else:
+        payload=zlib.compress(raw,6,wbits=-15)
+    return (8,payload) if len(payload)<len(raw) else (0,raw)
 
 
 from functools import lru_cache
@@ -322,7 +325,11 @@ from functools import lru_cache
 @lru_cache(maxsize=1)
 def range_cache_identity():
     import inspect
-    return hashlib.sha256((zlib.ZLIB_RUNTIME_VERSION + '\n' + inspect.getsource(compress_blob_payload)).encode()).hexdigest()[:24]
+    codec=zlib.ZLIB_RUNTIME_VERSION
+    if os.environ.get('BOP_FAST_DEFLATE')=='1':
+        import deflate
+        codec='libdeflate-'+deflate.__version__
+    return hashlib.sha256((codec + '\n' + inspect.getsource(compress_blob_payload)).encode()).hexdigest()[:24]
 
 
 def cache_payload(raw):
@@ -545,19 +552,18 @@ def save_zip_entries(entries):
 
 
 def zip_options(upstream):
-    # Info-ZIP's -n is a colon-separated list of literal suffixes. Only
-    # include simple, complete relative paths, never arbitrary ZIP options.
+    # Large archives are virtual parents. Only their individual blocks ship.
+    # Info-ZIP accepts a quoted colon-separated suffix list, including spaces.
+    content = upstream / 'content'
     stored = []
-    for name, entry in previous_zip_entries().items():
-        if (not re.fullmatch(r'[a-zA-Z0-9_./ ()-]+', name) or '..' in PurePosixPath(name).parts
-                or not split_candidate(name, entry['raw'])):
-            continue
-        source = upstream / 'content' / name
-        if source.is_file() and source.stat().st_size == entry['raw']:
-            with source.open('rb') as f:
-                if hashlib.file_digest(f, 'sha256').hexdigest() == entry['rawSha']:
-                    stored.append(name)
-    return '-n ".Z:.zip:.zoo:.arc:.lzh:.arj:' + ':'.join(stored) + '"' if stored else ''
+    for folder in ('chars', 'stages'):
+        for path in (content / folder).rglob('*'):
+            if path.suffix.lower() not in ('.sff', '.snd') or not path.is_file():
+                continue
+            name = path.relative_to(content).as_posix()
+            if split_candidate(name, path.stat().st_size) and re.fullmatch(r'[a-zA-Z0-9_./ ()=-]+', name):
+                stored.append(name)
+    return '-n ".Z:.zip:.zoo:.arc:.lzh:.arj:' + ':'.join(sorted(stored)) + '"' if stored else ''
 
 
 def package_entry(z, source, e, blobs):
@@ -575,7 +581,9 @@ def package_entry(z, source, e, blobs):
     entry = {'path': path, 'bytes': e.compress_size, 'raw': e.file_size,
              'method': e.compress_type, 'crc': e.CRC, 'sha': sha}
     if split_candidate(path, e.file_size):
-        original = z.read(e)  # validates ZIP headers and CRC, including for stored entries
+        original = payload if e.compress_type == zipfile.ZIP_STORED else z.read(e)
+        if len(original) != e.file_size or zlib.crc32(original) != e.CRC:
+            raise ValueError('Invalid archive payload: ' + path)
         previous = previous_zip_entries().get(path)
         if (e.compress_type == zipfile.ZIP_STORED and previous
                 and previous['rawSha'] == sha and previous['crc'] == e.CRC
@@ -726,7 +734,7 @@ def package(web):
     print(f'Engine transfer: {engine["bytes"]} -> {engine["gzipBytes"]} bytes; {len(groups)} content groups')
     print(f'Published {len(entries)} indexed files, {len(list(blobs.iterdir()))} unique blobs, {len(stages)} checked stages')
 
-VERSION_BOOT_JS = "(()=>{'use strict';\nconst installed=__BOP_BUILD__, scope=new URL('../',location.href), sw=navigator.serviceWorker;\nlet status='Checking version…',latest=null,busy=false,subs=new Set();\nconst delay=ms=>new Promise(r=>setTimeout(r,ms));\nconst label=b=>`V${b.version}${b.run?' · build #'+b.run+(b.attempt>1?'.'+b.attempt:''):''} · ${b.id.slice(0,8)}`;\nfunction snapshot(){return {installed,latest,status,busy,label:label(installed),latestLabel:latest?label(latest):'Not checked'};}\nfunction publish(text){status=text;for(const f of subs)try{f(snapshot());}catch{}}\nfunction bounded(p,ms,message){let t;return Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error(message)),ms);})]).finally(()=>clearTimeout(t));}\nasync function remote(){const u=new URL('build.json',scope);u.searchParams.set('bop-live','1');u.searchParams.set('t',String(Date.now()));const abort=new AbortController();const t=setTimeout(()=>abort.abort(),4500);try{const r=await fetch(u,{cache:'no-store',signal:abort.signal});if(!r.ok)throw Error('Build check HTTP '+r.status);const b=await r.json();if(!/^[a-f0-9]{24}$/.test(b.id)||typeof b.version!=='string')throw Error('Invalid build information');return b;}finally{clearTimeout(t);}}\nfunction ask(worker,data,ms=1400){if(!worker)return Promise.resolve(null);return new Promise(resolve=>{const ch=new MessageChannel();let timer;const finish=v=>{clearTimeout(timer);ch.port1.close();resolve(v);};ch.port1.onmessage=e=>finish(e.data);timer=setTimeout(()=>finish(null),ms);try{worker.postMessage(data,[ch.port2]);}catch{finish(null);}});}\nconst identity=w=>ask(w,{type:'BOP_BUILD_INFO'});\nfunction navigate(target){const u=new URL(location.href);if(u.searchParams.get('bop-build')===target.id){publish('Restart did not switch builds. Use Repair startup.');return false;}u.searchParams.delete('bop-live');u.searchParams.set('bop-build',target.id);location.replace(u.href);return true;}\nasync function registration(){if(!sw)throw Error('This browser does not support service workers');return bounded(sw.register(new URL('sw.js',scope).href,{scope:scope.href,updateViaCache:'none'}),10000,'Update registration timed out');}\nasync function waitTarget(reg,target){\n const until=Date.now()+45000;\n while(Date.now()<until){\n  // Capture the actual worker object, not a potentially replaced registration slot.\n  const waiting=reg.waiting;\n  if(waiting&&(await identity(waiting))?.id===target.id){\n   if(waiting.state==='installed')return {worker:waiting,active:false};\n   if(waiting.state==='activating'||waiting.state==='activated')return {worker:waiting,active:true};\n  }\n  const active=reg.active;\n  if(active&&(await identity(active))?.id===target.id)return {worker:active,active:true};\n  await delay(300);\n }\n throw Error('The new shell is not verified yet. Try Refresh version again after deployment settles.');\n}\n// Do not ping the outgoing worker during handover. In Chromium, delivering\n// repeated messages can prevent the old worker from becoming idle, delaying\n// the activation it is waiting for. Observe lifecycle events instead.\nfunction waitForControl(worker){return new Promise((resolve,reject)=>{\n let timer;\n const cleanup=()=>{clearTimeout(timer);sw.removeEventListener('controllerchange',check);worker.removeEventListener('statechange',check);};\n function check(){\n  if(worker.state==='redundant'){cleanup();reject(Error('The verified update was replaced or became redundant. Refresh version again.'));return;}\n  if(sw.controller===worker&&worker.state==='activated'){cleanup();resolve();}\n }\n sw.addEventListener('controllerchange',check);worker.addEventListener('statechange',check);\n // Allow Chromium to finish draining existing work (normally immediate).\n // This is a safety bound, not a fixed delay or a reason to skip verification.\n timer=setTimeout(()=>{cleanup();reject(Error('The verified shell is ready but not controlling this tab yet. Close other game tabs and refresh version.'));},45000);\n check(); // Covers a controller change that happened before listeners were attached.\n});}\nasync function activate(reg,target,candidate){\n const worker=candidate.worker;\n if(!candidate.active&&worker.state==='installed'){\n  const reply=await ask(worker,{type:'BOP_ACTIVATE_UPDATE',id:target.id},5000);\n  if(!reply?.ok)throw Error(reply?.reason||'The update was not activated. Try again.');\n }\n await waitForControl(worker);\n // Only the newly activated controller is messaged, once, for identity verification.\n const info=await identity(worker);\n if(info?.id!==target.id||sw.controller!==worker)throw Error('The new controlling worker does not match the verified release. Refresh version again.');\n}\nasync function refresh(startup=false){if(busy)return false;busy=true;publish('Checking deployed version…');let current=null;try{\n  if(sw)current=await identity(sw.controller);\n  try{latest=await remote();}catch(e){publish('Could not check online. Using the installed build.');if(startup&&current?.id&&current.id!==installed.id)return (navigate(current),false);return !startup||!sw?.controller||current?.id===installed.id;}\n  if(!sw){publish(latest.id===installed.id?'Latest version · browser cache only':'New version available · service worker unavailable');return !startup||latest.id===installed.id;}\n  if(current?.id===latest.id){if(latest.id!==installed.id){if(!startup&&!confirm('Restart to use '+label(latest)+'? This ends the current fight or tournament.')){publish('Update ready · restart when convenient');return true;}return (navigate(latest),false);}publish('Up to date');return true;}\n  if(!startup&&latest.id!==installed.id&&!confirm('Update to '+label(latest)+'? This restarts the current game session, but keeps downloaded characters and saved statistics.')){publish('Update available · deferred');return true;}\n  publish('Verifying latest game shell…');const reg=await registration();\n  // update() forces a script revalidation even when registration already exists.\n  if(!reg.installing&&!reg.waiting)await bounded(reg.update(),12000,'Update check timed out').catch(()=>{});\n  const candidate=await waitTarget(reg,latest);await activate(reg,latest,candidate);\n  if(installed.id!==latest.id||(startup&&current?.id!==latest.id)){publish('Verified update · restarting…');return (navigate(latest),false);}\n  publish('Up to date');return true;\n}catch(e){publish(e.message||String(e));if(!startup)return true;\n  // Do not launch a new page against an old worker. An older verified shell may\n  // still be played when an update failed or another game tab is active.\n  const info=await identity(sw?.controller);return info?.id===installed.id||(!sw?.controller&&latest?.id===installed.id);\n}finally{busy=false;publish(status);}}\nwindow.BOPVersion={installed,label,snapshot,subscribe(f){subs.add(f);f(snapshot());return()=>subs.delete(f);},refresh:()=>refresh(false),start:()=>refresh(true)};\n})();\n"
+VERSION_BOOT_JS = "(()=>{'use strict';\nconst installed=__BOP_BUILD__, scope=new URL('../',location.href), sw=navigator.serviceWorker;\nlet status='Checking version…',latest=null,busy=false,subs=new Set();\nconst delay=ms=>new Promise(r=>setTimeout(r,ms));\nconst label=b=>`V${b.version}${b.run?' · build #'+b.run+(b.attempt>1?'.'+b.attempt:''):''} · ${b.id.slice(0,8)}`;\nfunction snapshot(){return {installed,latest,status,busy,label:label(installed),latestLabel:latest?label(latest):'Not checked'};}\nfunction publish(text){status=text;for(const f of subs)try{f(snapshot());}catch{}}\nfunction bounded(p,ms,message){let t;return Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error(message)),ms);})]).finally(()=>clearTimeout(t));}\nasync function remote(){const u=new URL('build.json',scope);u.searchParams.set('bop-live','1');u.searchParams.set('t',String(Date.now()));const abort=new AbortController();const t=setTimeout(()=>abort.abort(),4500);try{const r=await fetch(u,{cache:'no-store',signal:abort.signal});if(!r.ok)throw Error('Build check HTTP '+r.status);const b=await r.json();if(!/^[a-f0-9]{24}$/.test(b.id)||typeof b.version!=='string')throw Error('Invalid build information');return b;}finally{clearTimeout(t);}}\nfunction ask(worker,data,ms=1400){if(!worker)return Promise.resolve(null);return new Promise(resolve=>{const ch=new MessageChannel();let timer;const finish=v=>{clearTimeout(timer);ch.port1.close();resolve(v);};ch.port1.onmessage=e=>finish(e.data);timer=setTimeout(()=>finish(null),ms);try{worker.postMessage(data,[ch.port2]);}catch{finish(null);}});}\nconst identity=w=>ask(w,{type:'BOP_BUILD_INFO'});\nfunction navigate(target){const u=new URL(location.href);if(u.searchParams.get('bop-build')===target.id){publish('Restart did not switch builds. Use Repair startup.');return false;}u.searchParams.delete('bop-live');u.searchParams.set('bop-build',target.id);location.replace(u.href);return true;}\nasync function registration(){if(!sw)throw Error('This browser does not support service workers');return bounded(sw.register(new URL('sw.js',scope).href,{scope:scope.href,updateViaCache:'none'}),10000,'Update registration timed out');}\nasync function waitTarget(reg,target){\n const until=Date.now()+45000;\n while(Date.now()<until){\n  // Capture the actual worker object, not a potentially replaced registration slot.\n  const waiting=reg.waiting;\n  if(waiting&&(await identity(waiting))?.id===target.id){\n   if(waiting.state==='installed')return {worker:waiting,active:false};\n   if(waiting.state==='activating'||waiting.state==='activated')return {worker:waiting,active:true};\n  }\n  const active=reg.active;\n  if(active&&(await identity(active))?.id===target.id)return {worker:active,active:true};\n  await delay(300);\n }\n throw Error('The new shell is not verified yet. Try Refresh version again after deployment settles.');\n}\n// Do not ping the outgoing worker during handover. In Chromium, delivering\n// repeated messages can prevent the old worker from becoming idle, delaying\n// the activation it is waiting for. Observe lifecycle events instead.\nfunction waitForControl(worker){return new Promise((resolve,reject)=>{\n let timer;\n const cleanup=()=>{clearTimeout(timer);sw.removeEventListener('controllerchange',check);worker.removeEventListener('statechange',check);};\n function check(){\n  if(worker.state==='redundant'){cleanup();reject(Error('The verified update was replaced or became redundant. Refresh version again.'));return;}\n  if(sw.controller===worker&&worker.state==='activated'){cleanup();resolve();}\n }\n sw.addEventListener('controllerchange',check);worker.addEventListener('statechange',check);\n // Allow Chromium to finish draining existing work (normally immediate).\n // This is a safety bound, not a fixed delay or a reason to skip verification.\n timer=setTimeout(()=>{cleanup();reject(Error('The verified shell is ready but not controlling this tab yet. Close other game tabs and refresh version.'));},45000);\n check(); // Covers a controller change that happened before listeners were attached.\n});}\nasync function activate(reg,target,candidate){\n const worker=candidate.worker;\n if(!candidate.active&&worker.state==='installed'){\n  const reply=await ask(worker,{type:'BOP_ACTIVATE_UPDATE',id:target.id},5000);\n  if(!reply?.ok)throw Error(reply?.reason||'The update was not activated. Try again.');\n }\n await waitForControl(worker);\n // Only the newly activated controller is messaged, once, for identity verification.\n const info=await identity(worker);\n if(info?.id!==target.id||sw.controller!==worker)throw Error('The new controlling worker does not match the verified release. Refresh version again.');\n}\nasync function refresh(startup=false){if(busy)return false;busy=true;publish('Checking deployed version…');let current=null;try{\n  if(sw)current=await identity(sw.controller);\n  try{latest=await remote();}catch(e){publish('Could not check online. Using the installed build.');if(startup&&current?.id&&current.id!==installed.id)return (navigate(current),false);return !startup||!sw?.controller||current?.id===installed.id;}\n  if(!sw){publish(latest.id===installed.id?'Latest version · browser cache only':'New version available · service worker unavailable');return !startup||latest.id===installed.id;}\n  if(current?.id===latest.id){if(latest.id!==installed.id){if(!startup&&!confirm('Restart to use '+label(latest)+'? This ends the current fight or tournament.')){publish('Update ready · restart when convenient');return true;}return (navigate(latest),false);}publish('Up to date');return true;}\n  if(!startup&&latest.id!==installed.id&&!confirm('Update to '+label(latest)+'? This restarts the current game session, but keeps downloaded characters and saved statistics.')){publish('Update available · deferred');return true;}\n  publish('Verifying latest game shell…');const reg=await registration();\n  // update() forces a script revalidation even when registration already exists.\n  if(!reg.installing&&!reg.waiting)await bounded(reg.update(),12000,'Update check timed out').catch(()=>{});\n  const candidate=await waitTarget(reg,latest);await activate(reg,latest,candidate);\n  if(installed.id!==latest.id||(startup&&current&&current.id!==latest.id)){publish('Verified update · restarting…');return (navigate(latest),false);}\n  publish('Up to date');return true;\n}catch(e){publish(e.message||String(e));if(!startup)return true;\n  // Do not launch a new page against an old worker. An older verified shell may\n  // still be played when an update failed or another game tab is active.\n  const info=await identity(sw?.controller);return info?.id===installed.id||(!sw?.controller&&latest?.id===installed.id);\n}finally{busy=false;publish(status);}}\nwindow.BOPVersion={installed,label,snapshot,subscribe(f){subs.add(f);f(snapshot());return()=>subs.delete(f);},refresh:()=>refresh(false),start:()=>refresh(true)};\n})();\n"
 VERSION_START_HTML = "<script>(async()=>{const n=document.createElement('div');n.id='bop-version-start';n.style.cssText='position:fixed;z-index:99999;left:50%;top:8px;transform:translateX(-50%);padding:8px 12px;border:1px solid #8c724f;background:#111722;color:#f3d49a;border-radius:8px;font:12px system-ui;text-align:center;max-width:90vw';document.body.append(n);const stop=BOPVersion.subscribe(s=>{n.textContent=s.label+' · '+s.status;});let go=false;try{go=await BOPVersion.start();}catch(e){n.textContent='Version check failed: '+e.message;}if(go){stop();n.remove();const script=document.createElement('script');script.src='main.js';script.onerror=()=>{n.textContent='Game startup failed. Use Repair startup.';document.body.append(n);};document.body.append(script);}else{stop();const a=document.createElement('a');a.href='../recover.html';a.textContent=' · Repair startup';a.style.color='#fff';n.append(a);}})();</script>"
 
 VERSION_RECOVERY_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Battle of Power — Refresh version</title><style>body{background:#111722;color:#fff;font:16px system-ui;max-width:34rem;margin:10vh auto;padding:20px}button,a{font:inherit;color:#111722;background:#f0bc70;padding:12px 18px;border:0;border-radius:8px;display:inline-block;text-decoration:none;margin:4px 0}button:disabled{opacity:.5}p{line-height:1.5}</style></head><body><h1>Refresh Battle of Power</h1><p>Close other game tabs and installed game windows before continuing. This verifies and activates the latest game shell without clearing downloaded fighters or saved statistics.</p><button id="repair">Refresh version &amp; open game</button><p id="status" role="status"></p><a href="native/">Open game without refreshing</a><script>__RECOVERY_BOOT__</script><script>const b=document.getElementById(\'repair\'),s=document.getElementById(\'status\');BOPVersion.subscribe(v=>{s.textContent=v.label+\' · \'+v.status;b.disabled=v.busy;});b.onclick=async()=>{await BOPVersion.refresh();if(BOPVersion.snapshot().status===\'Up to date\'){location.replace(new URL(\'native/\',location.href).href);}};</script></body></html>'
@@ -783,10 +791,20 @@ def finalize(site):
     manifest_path.write_text(json.dumps(manifest,separators=(',',':')),encoding='utf-8')
     page=native/'index.html'; html=page.read_text()
     update_js=VERSION_BOOT_JS.replace('__BOP_BUILD__',json.dumps(meta,separators=(',',':')))
+    start_html=VERSION_START_HTML
+    universes=bop29_universes(native)
+    fighters=[{'key':g['id'],'label':g['name'],'universe':universes.get(g['id'],'Unassigned')}
+              for g in manifest.get('groups',[]) if g['kind']=='fighter']
+    if fighters:
+        # The landing page needs only display metadata, never a native roster index.
+        roster=json.dumps(fighters,separators=(',',':')).replace('<',r'\u003c')
+        update_js+='\nwindow.BOPRoster='+roster+';'
+        start_html=once(start_html,'(async()=>{','window.BOPStartEngine=async()=>{','deferred engine')
+        start_html=once(start_html,'})();</script>','};window.BOPShowHome();</script>','early home')
     # Inline the checker before any native engine execution. Main starts only after
     # the current document and controlling worker agree (or verified offline fallback).
     html=once(html,'<script src="bop-assets.js"></script>','<script>'+update_js+'</script>\n<script src="bop-assets.js"></script>','version bootstrap')
-    html=once(html,'<script src="main.js"></script>',VERSION_START_HTML,'version startup gate')
+    html=once(html,'<script src="main.js"></script>',start_html,'version startup gate')
     page.write_text(html)
     hashes={p:hashlib.sha256((site/p).read_bytes()).hexdigest() for p in files}
     release=meta['id']
@@ -1336,7 +1354,96 @@ def patch_bopakuma_intro(upstream):
     path.write_text(s)
 
 
+def menu_palettes(sprite):
+    with sprite.open('rb') as source:
+        header=source.read(68)
+        if header[15]!=2:return []
+        offset,count=struct.unpack_from('<II',header,44)
+        if count>65536:raise ValueError('Invalid palette count: '+sprite.name)
+        source.seek(offset)
+        palettes=set()
+        for _ in range(count):
+            group,number=struct.unpack_from('<HH',source.read(16))
+            if group==1 and number>0:palettes.add(number)
+        return sorted(palettes)
+
+
+def menu_scale(path):
+    size=bop50_section(path.read_text(encoding='latin1'),'size')
+    if not size:return
+    for field in ('xscale','yscale'):
+        value=_bop25_field(size[2],field)
+        if value:yield field+' = '+value
+
+
+def write_menu_profiles(upstream):
+    """Put selection metadata into the already bundled DEF files."""
+    for folder in bop30_playable_dirs(upstream):
+        refs=bop27_def(folder)
+        if not refs:continue
+        palettes=menu_palettes(bop27_path(folder,refs['sprite']))
+        lines=['','[BOPMenu]','palettes = '+','.join(map(str,palettes))]
+        if refs.get('cns'):
+            lines.extend(menu_scale(bop27_path(folder,refs['cns'])))
+        with (folder/(folder.name+'.def')).open('ab') as target:
+            target.write(('\n'.join(lines)+'\n').encode('latin1'))
+
+
+def patch_deferred_selection(src):
+    # The browser draws the roster with WebP. Avoid loading hundreds of
+    # native preview animations, including SFF reads outside sparse menus.
+    path=src/SYSTEM_GO
+    s=path.read_text()
+    s=once(s,'type SelectChar struct {','type SelectChar struct {\n        bopDeferred bool','deferred selection flag')
+    a=s.index('func (s *Select) AddChar(')
+    b=s.index('func (s *Select) AddStage(',a)
+    part=s[a:b]
+    part=once(part,'var cns_orig, sprite_orig, anim_orig string',
+              'var menuPalettes []int32\n        var cns_orig, sprite_orig, anim_orig string','menu palette list')
+    part=once(part,'case "info":','''case "bopmenu":
+                        sc.bopDeferred = true
+                        menuPalettes = isec.readI32CsvForStage("palettes")
+                        isec.ReadF32("xscale", &sc.cns_scale[0])
+                        isec.ReadF32("yscale", &sc.cns_scale[1])
+                case "info":''','menu metadata')
+    part=once(part,'LoadFile(&cns_orig,','''if sc.bopDeferred {
+                files := make(map[int32]string)
+                for i, p := range sc.pal { files[p] = sc.pal_files[i] }
+                for _, p := range menuPalettes {
+                        if _, exists := files[p]; !exists { files[p] = "" }
+                }
+                sc.pal, sc.pal_files = nil, nil
+                for i := 1; i <= sys.cfg.Config.PaletteMax; i++ {
+                        if f, ok := files[int32(i)]; ok {
+                                sc.pal = append(sc.pal, int32(i))
+                                sc.pal_files = append(sc.pal_files, f)
+                        }
+                }
+        } else {
+        LoadFile(&cns_orig,''','defer CNS')
+    part=once(part,'// preload animations','}\n        // preload animations','end CNS defer')
+    part=once(part,'if sys.cfg.Config.BootLoadingMode > 0 {',
+              'if sc.bopDeferred || sys.cfg.Config.BootLoadingMode > 0 {','empty menu placeholder')
+    s=s[:a]+part+s[b:]
+    s=once(s,'func (s *Select) preloadCharAssets(ref int) error {','''func (s *Select) preloadCharAssets(ref int) error {
+        if ref >= 0 && ref < len(s.charlist) && s.charlist[ref].bopDeferred { return nil }''','skip background preload')
+    # Load the selected native portraits for VS and team HUD, exactly once.
+    a=s.index('func (s *Select) AddSelectedChar(')
+    b=s.index('func (s *Select) ClearSelected(',a)
+    part=once(s[a:b],'sys.selMutex.Lock()','''if s.charlist[n].bopDeferred {
+                s.charlist[n].bopDeferred = false
+                if err := s.preloadCharAssets(n); err != nil {
+                        s.charlist[n].bopDeferred = true
+                        LogMessage("Unable to load selected portrait: %v", err)
+                        return false
+                }
+        }
+        sys.selMutex.Lock()''','load selected portrait')
+    path.write_text(s[:a]+part+s[b:])
+
+
 def patch_engine(upstream):
+    patch_deferred_selection(upstream/"engine/src")
     patch_bopakuma_intro(upstream)
     src=upstream/'engine/src';image=src/'image.go';s=image.read_text();start=s.index('func preloadSff(');end=s.index('func (s *Sff) loadPalettes',start)
     part=s[start:end];part=once(part,'f, err := OpenFile(filename)','f, err := bopOpenMenu(filename)','SFF preload reader');image.write_text(s[:start]+part+s[end:]);(src/'bop_menu.go').write_text(GO_MENU)
@@ -1405,37 +1512,71 @@ def ogg_duration(data, rate):
     if off!=len(data) or not eos:raise ValueError('truncated Ogg')
     return last/rate
 
+# A single multi-minute write can overflow libsndfile's Vorbis analysis
+# buffer. Always pass small integral frames, including for stereo sources.
+AUDIO_BLOCK_FRAMES = 4096
+
+
+def encode_vorbis(clip,rate,channels,target):
+    import audioop
+    import soundfile as sf
+    stream=io.BytesIO()
+    state=None
+    samples=0
+    with sf.SoundFile(io.BytesIO(clip)) as source:
+        if source.channels!=channels or source.samplerate!=rate:
+            raise ValueError('Inconsistent WAV format')
+        with sf.SoundFile(stream,'w',target,channels,format='OGG',subtype='VORBIS',compression_level=.7) as encoder:
+            while pcm:=source.buffer_read(AUDIO_BLOCK_FRAMES,dtype='int16'):
+                if target!=rate:
+                    pcm,state=audioop.ratecv(pcm,2,channels,rate,target,state,1,1)
+                encoder.buffer_write(pcm,dtype='int16')
+                samples+=len(pcm)
+    return stream.getvalue(),samples
+
+
+def verify_vorbis(result,channels,target,expected_bytes):
+    import soundfile as sf
+    with sf.SoundFile(io.BytesIO(result)) as check:
+        if check.channels!=channels or check.samplerate!=target:
+            return False
+        decoded=0
+        while pcm:=check.buffer_read(AUDIO_BLOCK_FRAMES,dtype='int16'):
+            decoded+=len(pcm)
+        return decoded==expected_bytes
+
+
 def encode_clip(clip):
+    # Use libsndfile in-process. Starting an encoder and decoder process for
+    # each voice line dominated cold builds of the expanded roster.
+    import audioop
+    import soundfile as sf
     try:
         with wave.open(io.BytesIO(clip),'rb') as w:
             dur=w.getnframes()/w.getframerate();rate=w.getframerate();channels=w.getnchannels()
             if dur<.28 or len(clip)<16000 or channels not in (1,2):return optimize_wave(clip)
-        # Long effects and voices dominate transfer. Keep short latency-sensitive hits PCM.
         target=min(rate,24000)
-        # Vorbis supports the original rate for standard WAVs; preserve mono or stereo.
-        cmd=['ffmpeg','-nostdin','-v','error','-threads','1','-f','wav','-i','pipe:0','-map_metadata','-1','-ac',str(channels),'-ar',str(target),'-c:a','libvorbis','-q:a','3','-f','ogg','pipe:1']
-        result=subprocess.run(cmd,input=clip,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=40,check=True).stdout
+        if not 8000<=target<=24000:return optimize_wave(clip)
+        result,expected_bytes=encode_vorbis(clip,rate,channels,target)
         if len(result)<128 or len(result)>=len(clip)*.85:return optimize_wave(clip)
         if abs(ogg_duration(result,target)-dur)>.02:return optimize_wave(clip)
-        # Decode every new clip completely with ffmpeg; failure falls back to PCM.
-        subprocess.run(['ffmpeg','-nostdin','-v','error','-xerror','-threads','1','-f','ogg','-i','pipe:0','-f','null','-'],input=result,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=40,check=True)
+        if not verify_vorbis(result,channels,target,expected_bytes):return optimize_wave(clip)
         return result
-    except (ValueError,EOFError,wave.Error,subprocess.SubprocessError,OSError):
+    except (ValueError,EOFError,wave.Error,sf.SoundFileError,OSError,audioop.error):
         try:return optimize_wave(clip)
-        except Exception:return clip
+        except (ValueError,EOFError,wave.Error,OSError,audioop.error):return clip
 
 
 def modern_snd(path):
     original=path.read_bytes();entries=list(snd_entries(original));unique={hashlib.sha256(c).digest():c for _,_,c in entries}
-    # Stable Ogg stream serials: ffmpeg chooses random serials. Rebuild checksums after normalising serial.
+    # Stable Ogg stream serials: Vorbis encoders choose random serials. Rebuild checksums after normalising serial.
     # This is important for content hashes across deploys.
     def stable_ogg(b, key):
         if not b.startswith(b'OggS'):return b
         a=bytearray(b);off=0;serial=key[:4]
         while off<len(a):
             end=off+27+a[off+26];end+=sum(a[off+27:end]);a[off+14:off+18]=serial;a[off+22:off+26]=b'\0'*4
-            crc=0
-            for byte in memoryview(a)[off:end]:crc=((crc<<8)&0xffffffff)^OGG_CRC[((crc>>24)^byte)&255]
+            crc=ogg_crc(a[off:end])
             struct.pack_into('<I',a,off+22,crc);off=end
         return bytes(a)
     def task(item):
@@ -1448,14 +1589,14 @@ def modern_snd(path):
     if len(out)<len(original):path.write_bytes(out)
     return {'file':path.name,'before':len(original),'after':min(len(original),len(out)),'clips':len(entries),'unique':len(unique),'ogg':ogg if len(out)<len(original) else 0}
 
-def make_ogg_table():
-    table=[]
-    for i in range(256):
-        c=i<<24
-        for _ in range(8):c=((c<<1)&0xffffffff)^(0x04c11db7 if c&0x80000000 else 0)
-        table.append(c)
-    return table
-OGG_CRC=make_ogg_table()
+REVERSE_BITS=bytes(int(f'{i:08b}'[::-1],2) for i in range(256))
+
+def ogg_crc(page):
+    # Ogg uses the same polynomial as ZIP, MSB first and no complements.
+    # Reverse bits around zlib's native CRC instead of looping over every byte.
+    reflected=zlib.crc32(page.translate(REVERSE_BITS),0xffffffff)^0xffffffff
+    return int.from_bytes(reflected.to_bytes(4,'little').translate(REVERSE_BITS),'big')
+
 
 def simplify_title_menu(path):
     data=path.read_bytes()
@@ -1563,15 +1704,55 @@ def optimize_sprites(upstream, preoptimized):
 
 def prepare_v10(upstream):
     if not shutil.which('ffmpeg'):raise ValueError('ffmpeg is required for V1.0')
-    balance_report=apply_cup_balance(upstream);fairness_report=apply_bop25_fairness(upstream);v27_report=apply_bop27(upstream);expansion_tuning=bop43_apply(upstream);bop44_apply(upstream,expansion_tuning);universal_tuning=bop50_prepare(upstream);v28_report=apply_bop28(upstream);patch_cup(upstream);patch_bop28_max_cpu(upstream/'engine/src/script.go');v29_report=apply_bop29(upstream);patch_bop29(upstream,v28_report);v292_report=apply_bop292_kaido(upstream);patch_bop292_kaido(upstream,v292_report);v297_report=apply_bop297_balance(upstream,v28_report);patch_bop297_pressure(upstream,v297_report);patch_bop298_abilities(upstream);patch_bop30(upstream,v28_report);patch_bop33(upstream,v28_report);bop43_verify_profiles(v28_report,expansion_tuning);bop50_certify(upstream,v28_report,universal_tuning);patch_bop31_audio(upstream/'engine/src');patch_home_ui(upstream);patch_bop422_touch(upstream);patch_bop296_input(upstream);patch_engine(upstream);patch_texture_loader(upstream/'engine/src');patch_sound_pool(upstream/'engine/src');patch_v20_graphics(upstream/'engine/src');preoptimized=load_preoptimized(upstream)
-    health_report=bop4000_health(upstream)
-    fast_report = optimize_sprites(upstream, preoptimized)
-    texture_report=build_texture_plans(upstream);report=[];menus=[]
+    preoptimized=load_preoptimized(upstream)
+    def convert_audio():
+        results=[]
+        for p in sorted((upstream/'content/chars').rglob('*')):
+            if p.suffix.lower()!='.snd' or not p.is_file():continue
+            item=(dict(preoptimized[p],file=str(p.relative_to(upstream)),preoptimized=True)
+                  if p in preoptimized else bopbuild_sound(p))
+            results.append(item)
+            print('Audio:',item,flush=True)
+        return results
+    # Sound archives are independent of script patching and sprite processing.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
+        audio=worker.submit(convert_audio)
+        balance_report=apply_cup_balance(upstream)
+        fairness_report=apply_bop25_fairness(upstream)
+        v27_report=apply_bop27(upstream)
+        expansion_tuning=bop43_apply(upstream)
+        bop44_apply(upstream,expansion_tuning)
+        universal_tuning=bop50_prepare(upstream)
+        v28_report=apply_bop28(upstream)
+        patch_cup(upstream)
+        patch_bop28_max_cpu(upstream/'engine/src/script.go')
+        v29_report=apply_bop29(upstream)
+        patch_bop29(upstream,v28_report)
+        v292_report=apply_bop292_kaido(upstream)
+        patch_bop292_kaido(upstream,v292_report)
+        v297_report=apply_bop297_balance(upstream,v28_report)
+        patch_bop297_pressure(upstream,v297_report)
+        patch_bop298_abilities(upstream)
+        patch_bop30(upstream,v28_report)
+        patch_bop33(upstream,v28_report)
+        bop43_verify_profiles(v28_report,expansion_tuning)
+        bop50_certify(upstream,v28_report,universal_tuning)
+        patch_bop31_audio(upstream/'engine/src')
+        patch_home_ui(upstream)
+        patch_bop422_touch(upstream)
+        patch_bop296_input(upstream)
+        patch_engine(upstream)
+        patch_texture_loader(upstream/'engine/src')
+        patch_sound_pool(upstream/'engine/src')
+        patch_v20_graphics(upstream/'engine/src')
+        health_report=bop4000_health(upstream)
+        fast_report=optimize_sprites(upstream,preoptimized)
+        texture_report=build_texture_plans(upstream)
+        report=audio.result()
+    menus=[]
     for p in sorted((upstream/'content/chars').rglob('*')):
         if not p.is_file():continue
-        if p.suffix.lower()=='.snd':
-            report.append(dict(preoptimized[p],file=str(p.relative_to(upstream)),preoptimized=True) if p in preoptimized else bopbuild_sound(p));print('Audio:',report[-1],flush=True)
-        elif p.suffix.lower()=='.sff':
+        if p.suffix.lower()=='.sff':
             try:
                 original=p.read_bytes();pack,menu_meta=bopbuild_menu(original)
                 if pack:
@@ -1585,6 +1766,7 @@ def prepare_v10(upstream):
     else: raise ValueError('Expected native motif missing: '+str(motif))
     simplify_title_menu(motif)
     build_arena_ui(upstream)
+    write_menu_profiles(upstream)
     if not title_art(motif,Path(__file__).resolve().parents[1]/"menu-background.png"):
         raise ValueError("Native title art not installed; retaining previous deployment")
     versus_art(motif,Path(__file__).resolve().parents[1]/"versus-background.png")
@@ -1668,6 +1850,12 @@ def verify_site(site):
         assert (ui/'arena.webp').is_file() and (ui/'versus.webp').is_file(), 'Arena UI backgrounds missing'
         assert (ui/'home-hero.webp').is_file(), 'Responsive home artwork missing'
         assert all((ui/(key+'.webp')).is_file() for key in catalog['available']), 'Arena portrait missing'
+        keys={g['id'] for g in m['groups'] if g['kind']=='fighter'}
+        missing=keys-set(catalog['available'])
+        assert not missing, f'Missing selection portraits: {sorted(missing)}'
+        for key in keys:
+            definition=bypath[f'chars/{key}/{key}.def']
+            assert b'[BOPMenu]' in entry_bytes(definition), f'Missing selection profile: {key}'
         print('Verified native title, selection and VS artwork in packaged archive')
         script_entry=next((e for e in m['entries'] if e['path'].lower()=='external/script/main.lua'),None)
         assert script_entry and b'bopCupRun' in entry_bytes(script_entry), 'Tournament native controller missing'
@@ -1871,6 +2059,9 @@ def browser_smoke(site, *, run_matches=False):
         server.shutdown();server.server_close();fixture.unlink(missing_ok=True)
 
 
+NAV_MORE_OPTIONS = 'More options'
+NAV_APPLY_OPTIONS = 'Apply options'
+NAV_DOWNLOAD = 'Download'
 NAVIGATION_CALLS = 'window.__bopNavSmoke.calls'
 WATCH_BATTLE = 'Watch battle'
 
@@ -1904,6 +2095,9 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                 if candidate.count()==1 and candidate.is_visible():
                     candidate.click(timeout=3000);break
             page.wait_for_timeout(500)
+        if group=='menus':
+            requests=page.evaluate("performance.getEntriesByType('resource').map(e=>e.name)")
+            assert not any(url.endswith(('/main.js','/bop-manifest.json')) or '/asset-blobs/' in url for url in requests),requests
         # Record native callbacks in addition to the UI's normal behaviour.
         page.evaluate("""()=>{const ui=window.BOPCupUI,ev=window.BOP29Event;window.__bopNavSmoke={calls:[],events:[]};window.BOPCupUI=(a,b)=>{if(a==='homePoll'){const cmd=ui(a,b);if(cmd)window.__bopNavSmoke.calls.push(['command',cmd]);return cmd;}if(['nativeMatchReady','homeBattleStart','homeBattleEnd','homeRejected','recover','homeOpen'].includes(a))window.__bopNavSmoke.calls.push([a,b]);return ui(a,b);};window.BOP29Event=(k,n,s,v)=>{if(['nativeRules','nativeControllers','nativeStage','heartbeat','nativeIntroTap','flightState','flightTime','flightAnim','flightElem','flightOwn','opponentDamage','foreignLock','heldAnimation','stateCycle','stateLoopLimit','invalidProjectile','expansionRecovery','flightLife','flightLifeMax','flightPower','flightPause','flightHelpers','attackTicks','special','super','form','counter','mobility','charge','eligibleRoute','persistentForm','damageWindow'].includes(k)){const l=window.__bopNavSmoke.events;l.push([k,n,s,v]);if(l.length>16000)l.shift();}return ev(k,n,s,v);};}""")
         def btn(name): return page.get_by_role('button',name=name,exact=True)
@@ -1912,17 +2106,29 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             cards.first.wait_for(state='visible')
             # Use the same two real characters repeatedly to keep the gate efficient.
             preferred=[page.get_by_role('button',name=n,exact=True) for n in ('Pain','Dracule Mihawk')]
-            if all(x.count()==1 for x in preferred):
-                for x in preferred:x.click()
-            else:
-                assert cards.count()>=2,'Real roster has fewer than two fighters'
-                cards.nth(0).click();cards.nth(1).click()
+            assert cards.count()>=2,'Real roster has fewer than two fighters'
+            choices=preferred if all(x.count()==1 for x in preferred) else [cards.nth(0),cards.nth(1)]
+            for card in choices:
+                card.click()
+                if btn(NAV_DOWNLOAD).is_visible() or 'needs-download' in card.get_attribute('class'):
+                    btn(NAV_DOWNLOAD).click(timeout=30000)
+                page.wait_for_function("el=>el.isConnected&&!el.classList.contains('needs-download')",arg=card.element_handle(),timeout=120000)
         if group == 'menus':
             # Exercise the real WASM and roster. Only the explicit local smoke
             # command can continue into training, spectator, fight or cup rounds.
             for mode, launch in [('Training', 'Start training'), ('Spectate', WATCH_BATTLE), ('Fight', 'Start fight')]:
                 btn(mode).click()
+                if mode=='Training':
+                    cards=page.locator('#bop-cup-ui .home-pick')
+                    cards.first.click()
+                    btn(NAV_DOWNLOAD).wait_for(timeout=30000)
+                    btn('Cancel').click()
+                    assert 'needs-download' in cards.first.get_attribute('class')
+                    assert btn(launch).is_disabled()
                 pick_two()
+                if mode=='Training':
+                    btn(NAV_MORE_OPTIONS).click()
+                    btn(NAV_APPLY_OPTIONS).click(timeout=180000)
                 assert btn(launch).is_enabled(), mode
                 btn('Back').click()
                 btn('Training').wait_for(state='visible', timeout=30000)
@@ -1977,13 +2183,13 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             print('REAL WASM navigation testing:',mode,'custom' if custom else 'default',flush=True)
             reset_trace();btn(mode).click();pick_two();stage_id=None
             if custom:
-                btn('More options').click()
+                btn(NAV_MORE_OPTIONS).click()
                 for field,value in [('Round timer','60 seconds'),('Rounds to win','1 win')]:
                     page.locator('.bop-option-trigger[aria-label="'+field+'"]').click();page.locator('#bop-dialog').get_by_role('button',name=value,exact=True).click()
                 stage=page.locator('.bop-option-trigger[aria-label="Arena"]');stage.click();choices=page.locator('#bop-dialog .bop-option');assert choices.count()>1,'No native selectable arena';choices.nth(1).click()
                 stage_id=page.evaluate("()=>Number([...document.querySelectorAll('#bop-cup-ui select')].find(s=>s.parentElement.textContent.startsWith('Arena')).value)")
                 assert stage_id>0,stage_id
-                btn('Apply options').click()
+                btn(NAV_APPLY_OPTIONS).click()
             btn(launch).click();wait_native(mode.lower(),ai,1 if custom else None,60 if custom else None,stage_id);exit_to_home()
             print('REAL WASM navigation passed:',mode,'custom' if custom else 'default',flush=True)
         # Reproduce the actual reported stall: do not touch any attack button.
@@ -2025,10 +2231,10 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             print('UNIVERSAL MATCH START:',key,'vs',opponent,flush=True)
             reset_trace();btn('Spectate').click()
             for fighter in (key,opponent):page.locator('#bop-cup-ui .home-pick[data-id="'+bykey[fighter]+'"]').click()
-            btn('More options').click()
+            btn(NAV_MORE_OPTIONS).click()
             for field,value in [('Round timer','120 seconds'),('Rounds to win','1 win')]:
                 page.locator('.bop-option-trigger[aria-label="'+field+'"]').click();page.locator('#bop-dialog').get_by_role('button',name=value,exact=True).click()
-            btn('Apply options').click();btn(WATCH_BATTLE).click();wait_native('watch',[True,True],1,120)
+            btn(NAV_APPLY_OPTIONS).click();btn(WATCH_BATTLE).click();wait_native('watch',[True,True],1,120)
             # Real native match-end callback is mandatory; no manual exit passes.
             bopci_wait_match(page,key+' vs '+opponent)
             trace=page.evaluate('window.__bopNavSmoke');events=trace['events'];result=next(x[1] for x in trace['calls'] if x[0]=='homeBattleEnd')
@@ -2199,7 +2405,7 @@ func bopManageSpriteTexture(t Texture)Texture{
 '''
 def patch_mobile_engine(src,renderer):
     shutil.copyfile(Path(__file__).parent/'engine/bop_mobile.go',src/'bop_mobile.go')
-    system=src/'system.go'
+    system=src/SYSTEM_GO
     s=system.read_text()
     s=once(s,'// Loop through first set of boxes','''// Reuse transformed boxes only where the pair count pays for it.
         if angle1==0 && angle2==0 && len(clsn1)>=12 && len(clsn2)>=12 && len(clsn2)<=32 {
@@ -2358,7 +2564,7 @@ def patch_v20_graphics(src):
     var data []byte
     if len(values)<=16 {data=scratch[:len(values)*4]} else {data=make([]byte,len(values)*4)}
     for i,v:=range values {binary.LittleEndian.PutUint32(data[i*4:],math.Float32bits(v))}''','quad vertex encoding');renderer.write_text(rs[:ra]+frag+rs[rb:])
-    system=src/'system.go';ss=system.read_text()
+    system=src/SYSTEM_GO;ss=system.read_text()
     a=ss.index('func (s *System) luaFlushDrawQueue()');b=ss.index('func (s *System) luaDiscardDrawQueue()',a)
     body=ss[a:b];body=once(body,'s.luaDrawPreOps = s.luaDrawPreOps[:0]','clear(s.luaDrawPreOps)\n    s.luaDrawPreOps = s.luaDrawPreOps[:0]','release completed pre-draw closures');body=once(body,'s.luaDrawLayerOps[i] = s.luaDrawLayerOps[i][:0]','clear(s.luaDrawLayerOps[i])\n        s.luaDrawLayerOps[i] = s.luaDrawLayerOps[i][:0]','release completed layer draw closures');system.write_text(ss[:a]+body+ss[b:])
     (src/'bop_fast_index.go').write_text(GO_FAST_INDEX);(src/'bop_sprite_lifetime_js.go').write_text(GO_MANAGE_JS)
@@ -3055,57 +3261,102 @@ def bop27_roster(roster):
         ref=line.split(',',1)[0].strip().replace('\\','/').removeprefix('chars/');key=ref.split('/')[0].lower();result.append(key)
     return result
 
-def bop27_portrait(data,wanted=None):
-    from PIL import Image,ImageFile
-    if data[:12]!=b'ElecbyteSpr\0':raise ValueError('bad portrait archive')
-    if data[15]==1:
-        count,off=struct.unpack_from('<II',data,20)
-        for i in range(count):
-            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,off)
-            if ((g,n) in wanted if wanted is not None else g==9000 and n==1) and size:
-                oldflag=ImageFile.LOAD_TRUNCATED_IMAGES
-                try:
-                    ImageFile.LOAD_TRUNCATED_IMAGES=True
-                    with Image.open(io.BytesIO(data[off+32:nxt or off+32+size])) as im:
-                        im.load();out=im.convert('RGBA')
-                        if im.mode=='P':out.putalpha(im.point([0]+[255]*255,'L'))
-                        return out
-                finally:ImageFile.LOAD_TRUNCATED_IMAGES=oldflag
-            off=nxt
-            if not off:break
-    elif data[15]==2:
-        so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
-        for i in range(count):
-            g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,so+28*i)
-            if not ((g,n) in wanted if wanted is not None else g==9000 and n in (1,1010)) or not size:continue
-            start=(to if flags&1 else lo)+off;raw=data[start:start+size]
-            if fmt in (10,11,12):
-                with Image.open(io.BytesIO(raw[4:])) as im:
-                    im.load()
-                    if im.mode!='P':return im.convert('RGBA')
-                    indices=im.tobytes()
-            elif fmt==20:indices=zlib.decompress(raw[4:])
-            elif fmt==0:indices=raw
-            elif fmt==2:
-                indices=bytearray();pos=4
-                while pos<len(raw):
-                    a=raw[pos];pos+=1
-                    if a&0xc0==0x40:
-                        if pos>=len(raw):raise ValueError('RLE portrait truncated')
-                        indices.extend([raw[pos]]*(a&0x3f));pos+=1
-                    else:indices.append(a)
-            else:raise ValueError('Unsupported portrait format '+str(fmt))
-            if len(indices)!=w*h:raise ValueError('portrait dimension mismatch')
-            for _ in range(12):
-                if pal>=pc:raise ValueError('invalid palette')
-                _,_,colors,link,off,size=struct.unpack_from('<4HII',data,po+pal*16)
-                if size:break
-                pal=link
-            else:raise ValueError('palette link cycle')
-            colors=data[lo+off:lo+off+size];rgb=[]
-            for j in range(256):rgb.extend(colors[j*4:j*4+3] if j*4+3<=len(colors) else b'\0\0\0')
-            im=Image.frombytes('P',(w,h),bytes(indices));im.putpalette(rgb);im.info['transparency']=0;return im.convert('RGBA')
+def pcx_portrait(payload,palette):
+    from PIL import Image, ImageFile
+    oldflag=ImageFile.LOAD_TRUNCATED_IMAGES
+    try:
+        ImageFile.LOAD_TRUNCATED_IMAGES=True
+        with Image.open(io.BytesIO(payload)) as im:
+            im.load()
+            if palette is not None and im.mode in ('L','P'):
+                # Shared-palette PCX records omit their own colors.
+                # ACT stores the 256 RGB triples in reverse order.
+                if len(palette)<768:raise ValueError('Truncated ACT palette')
+                im.putpalette(b''.join(palette[j:j+3] for j in range(765,-1,-3)))
+            out=im.convert('RGBA')
+            if im.mode=='P':out.putalpha(im.point([0]+[255]*255,'L'))
+            return out
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES=oldflag
+
+
+def portrait_v1(data,wanted,palette):
+    count,off=struct.unpack_from('<II',data,20)
+    for _ in range(count):
+        nxt,size,_,_,group,number,_=struct.unpack_from('<IIhhHHH',data,off)
+        if size and (group,number) in wanted:
+            return pcx_portrait(data[off+32:nxt or off+32+size],palette)
+        if not nxt:break
+        if nxt<=off:raise ValueError('Invalid sprite directory')
+        off=nxt
     raise ValueError('Large portrait missing')
+
+
+def portrait_palette(data,table,count,base,index):
+    for _ in range(12):
+        if index>=count:raise ValueError('invalid palette')
+        _,_,_,index,off,size=struct.unpack_from('<4HII',data,table+index*16)
+        if size:
+            colors=data[base+off:base+off+size]
+            rgb=bytearray(768)
+            for j in range(min(256,len(colors)//4)):
+                rgb[j*3:j*3+3]=colors[j*4:j*4+3]
+            return bytes(rgb)
+    raise ValueError('palette link cycle')
+
+
+def portrait_rle(raw):
+    indices=bytearray()
+    pos=4
+    while pos<len(raw):
+        value=raw[pos]
+        pos+=1
+        if value&0xc0==0x40:
+            if pos>=len(raw):raise ValueError('RLE portrait truncated')
+            indices.extend([raw[pos]]*(value&0x3f))
+            pos+=1
+        else:
+            indices.append(value)
+    return bytes(indices)
+
+
+def portrait_pixels(raw,fmt,width,height):
+    from PIL import Image
+    if fmt in (10,11,12):
+        with Image.open(io.BytesIO(raw[4:])) as im:
+            im.load()
+            if im.mode!='P':return im.convert('RGBA')
+            indices=im.tobytes()
+    elif fmt==20:indices=zlib.decompress(raw[4:])
+    elif fmt==0:indices=raw
+    elif fmt==2:indices=portrait_rle(raw)
+    else:raise ValueError('Unsupported portrait format '+str(fmt))
+    if len(indices)!=width*height:raise ValueError('portrait dimension mismatch')
+    return Image.frombytes('P',(width,height),indices)
+
+
+def portrait_v2(data,wanted):
+    sprites,count,palettes,palette_count,local,_,shared,_=struct.unpack_from('<8I',data,36)
+    for i in range(count):
+        group,number,w,h,_,_,_,fmt,_,off,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,sprites+28*i)
+        if not size or (group,number) not in wanted:continue
+        start=(shared if flags&1 else local)+off
+        im=portrait_pixels(data[start:start+size],fmt,w,h)
+        if im.mode!='P':return im
+        im.putpalette(portrait_palette(data,palettes,palette_count,local,pal))
+        im.info['transparency']=0
+        return im.convert('RGBA')
+    raise ValueError('Large portrait missing')
+
+
+def bop27_portrait(data,wanted=None,palette=None):
+    if len(data)<16 or data[:12]!=b'ElecbyteSpr\0':raise ValueError('bad portrait archive')
+    if data[15]==1:
+        return portrait_v1(data,{(9000,1)} if wanted is None else wanted,palette)
+    if data[15]==2:
+        return portrait_v2(data,{(9000,1),(9000,1010)} if wanted is None else wanted)
+    raise ValueError('Unsupported portrait archive')
+
 
 def bop27_layout(roster):
     keys=bop27_roster(roster);slots=len(keys)
@@ -3143,10 +3394,7 @@ def bop27_select_art(layout):
         try:
             if key=='randomselect':raise ValueError('Random slot')
             directory=chars/key;refs=bop27_def(directory)
-            if key in BOP_ALIGNED_PORTRAITS:art=bop_aligned_portrait(directory,refs)
-            else:
-                art=bop27_portrait(bop27_path(directory,refs['sprite']).read_bytes())
-                if key=='tenjiro':art=bop_crossover_portrait(directory,refs,art)
+            art=selection_art(directory,refs)
             if key=='kaido':
                 menu=Path(__file__).resolve().parents[1]/'menu-background.png'
                 if not menu.is_file():menu=Path(__file__).with_name('menu-background.png')
@@ -5255,7 +5503,7 @@ BOP42_CAMERA='package main\n\n// V4.2 render-only subject framing. World-space d
 def patch_bop29(upstream,profiles):
     src=upstream/'engine/src'
     # Native entry-point anchors verified against the browser port, fail closed if they drift.
-    p=src/'system.go';s=p.read_text()
+    p=src/SYSTEM_GO;s=p.read_text()
     s=once(s,'// Run camera\n','bop29Tick(s)\n\t// Run camera\n','V4.2.3 director and explicit battle exit')
     s=once(s,'for !s.endMatch {','bop423FrameReady := false\n        for !s.endMatch {\n            if bopCupBrowser("battleExitPoll","")=="exit" {s.esc=true;s.endMatch=true;return false}','V4.2.3 explicit exit from native match loop')
     s=once(s,'// Render frame\n                s.renderFrame()','// Render frame\n                s.renderFrame()\n                if !bop423FrameReady && !s.frameSkip {bop423FrameReady=true; bopCupBrowser("nativeMatchReady",s.gameMode); bop29Event("nativeRules",s.gameMode,int(s.matchWins[0]),s.maxRoundTime); bop29Event("nativeControllers",s.gameMode,int(s.aiLevel[0]),int32(s.aiLevel[1])); bop29Event("nativeStage",s.gameMode,s.sel.selectedStageNo,s.curFramesPerCount)}','V4.2.3 first real rendered match frame')
@@ -5717,6 +5965,47 @@ def bop_aligned_portrait_selftest():
     print('Targeted portrait crop and silhouette static regression passed',flush=True)
 
 
+# Selected from the original packs. Some 9000,1 entries are blank,
+# monochrome or missing, and some 9000,3 banners show a different fighter.
+# Values are sprite number, horizontal focus, top and crop height.
+SELECTION_CROPS={
+    'nami_onigashima':(3,.48,0,1), 'gotenks_mikel':(3,.44,0,.97),
+    'jinbei_pintax':(2000,.5,0,1), 'itachi_salah':(2,.48,0,1),
+    'borushiki_mf':(3,.56,0,.71), 'smoker_kaiser':(1234,.5,0,1),
+    'goruto':(1,.5,0,1),
+    'jiraiya':(1,.54,0,.44), 'kabuto':(1,.35,0,.4),
+    'orochimaru':(1,.69,0,.43), 'raikage_ay':(1,.5,0,.45),
+    'rock_lee':(1,.47,0,.42), 'yamato_wood':(1,.43,0,.46),
+    'neji_gabrieldra':(1,.32,0,.47), 'neji_babydesu':(1,.5,0,.42),
+    'shikamaru_g6':(1,.5,0,.45), 'ben_master_control':(1,.5,0,.53),
+}
+
+def selection_art(folder,refs):
+    key=folder.name
+    if key in BOP_ALIGNED_PORTRAITS:return bop_aligned_portrait(folder,refs)
+    data=bop27_path(folder,refs['sprite']).read_bytes()
+    if key=='buutenks_ismael':
+        from PIL import Image
+        idle=bop_portrait_trim(bop27_portrait(data,{(0,0)}))
+        return idle.crop((0,0,idle.width,idle.width)).resize((384,384),Image.Resampling.NEAREST)
+    if key in ('zoro_wano','abyss_rugal'):
+        palette=bop27_path(folder,refs['pal1']).read_bytes()
+        art=bop27_portrait(data,{(9000,1)},palette)
+        return bop_portrait_closeup(art,.31 if key=='abyss_rugal' else .65,0,.55)
+    if key in SELECTION_CROPS:
+        number,center,top,height=SELECTION_CROPS[key]
+        art=bop27_portrait(data,{(9000,number)})
+        return bop_portrait_closeup(art,center,top,height)
+    try:
+        art=bop27_portrait(data)
+    except ValueError:
+        if key in ('kaido','kuma'):raise
+        # A standing frame is preferable to a missing card on future imports.
+        art=bop27_portrait(data,{(0,0)})
+        return bop_portrait_closeup(art)
+    return bop_crossover_portrait(folder,refs,art) if key=='tenjiro' else art
+
+
 def build_arena_ui(upstream):
     from PIL import Image, ImageOps, ImageDraw
     root=upstream/'bop-ui'; root.mkdir(exist_ok=True)
@@ -5728,10 +6017,7 @@ def build_arena_ui(upstream):
         try:
             refs=bop27_def(folder)
             if not refs or 'sprite' not in refs: raise ValueError('Missing sprite definition')
-            if key in BOP_ALIGNED_PORTRAITS:art=bop_aligned_portrait(folder,refs)
-            else:
-                art=bop27_portrait(bop27_path(folder,refs['sprite']).read_bytes())
-                if key=='tenjiro':art=bop_crossover_portrait(folder,refs,art)
+            art=selection_art(folder,refs)
             # Keep transparency and full artwork; CSS handles cinematic crops.
             art.thumbnail((512,512),Image.Resampling.LANCZOS)
             art.save(root/(key+'.webp'),'WEBP',quality=87,method=5)
@@ -5845,7 +6131,7 @@ def patch_bop422_touch(upstream):
     src=upstream/'engine/src'; p=src/'input.go'; text=p.read_text()
     text=once(text,'// Joystick\n\tvar joyIn [14]bool','if len(sys.inputRemap)>0 && in==sys.inputRemap[0] && sys.gameRunning {mask:=bop422TouchMask(); for i:=range keyIn {if mask & (1<<uint(i))!=0 {keyIn[i]=true}}}\n\t// Joystick\n\tvar joyIn [14]bool','V4.2.3 mobile logical inputs')
     p.write_text(text)
-    system=src/'system.go'; st=system.read_text()
+    system=src/SYSTEM_GO; st=system.read_text()
     st=once(st,'func (s *System) anyHardButton() bool {\n        // Button indices','func (s *System) anyHardButton() bool {\n        if s.gameRunning && bop423IntroTap() {bop29Event("nativeIntroTap","",0,0);return true}\n        // Button indices','V4.2.3 native intro skip from touch buttons')
     system.write_text(st)
     (src/'bop422_touch_js.go').write_text('''//go:build js && wasm
@@ -9406,9 +9692,9 @@ def bopben_track_go(source,profiles):
 def bopbuild_recipe(kind):
     import inspect
     groups={
-        'sprite':(bopbuild_sprite,fast_indexed_archive),
+        'sprite':(bopbuild_sprite,fast_indexed_archive,sprite_compressed_size,compress_blob_payload),
         'transparent-trim':(bop_crossover_trim,),
-        'sound':(bopbuild_sound,modern_snd,encode_clip,ogg_duration,optimize_wave,snd_entries,make_ogg_table),
+        'sound':(bopbuild_sound,modern_snd,encode_clip,encode_vorbis,verify_vorbis,ogg_duration,optimize_wave,snd_entries,ogg_crc),
         'texture':(bopbuild_texture,texture_candidates),
         'menu':(bopbuild_menu,menu_pack),
     }
@@ -9461,11 +9747,16 @@ def bopbuild_cached(kind, raw, compute):
             if tmp is not None:tmp.unlink(missing_ok=True)
     return result,report
 
+def sprite_compressed_size(raw):
+    # Measure with the same encoder as the final block transfer.
+    return len(compress_blob_payload(raw)[1])
+
+
 def bopbuild_sprite(raw):
     def compute():
         converted,result=fast_indexed_archive(raw)
         if result['converted']:
-            before=len(zlib.compress(raw,6));after=len(zlib.compress(converted,6))
+            before=sprite_compressed_size(raw);after=sprite_compressed_size(converted)
             if after<=before+min(before//100,512*1024):
                 result.update(before=before,after=after)
                 return converted,result

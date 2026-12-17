@@ -16,12 +16,14 @@ const manifest={version:2,groups:[],entries:[entry,{...entry,path:'copy.sff'}],
 async function launcher(index=manifest,blobs=new Map()){
  const disk=new Map(),db=new Map(),requests=[];
  const cache={
+  keys:async()=>[...disk.keys()].map(url=>({url})),
   match:async key=>disk.has(key)?new Response(disk.get(key)):undefined,
   put:async(key,res)=>disk.set(key,await res.arrayBuffer()),
   delete:async key=>disk.delete(key)
  };
  function transaction(){
   const tx={objectStore:()=>({
+   getAllKeys:()=>request([...db.keys()]),
    get:key=>request(db.get(key)),
    put:(value,key)=>request(db.set(key,value)),
    delete:key=>request(db.delete(key))
@@ -191,4 +193,103 @@ test('Cup replay follows stable keys when a fighter retires',async()=>{
  assert.equal(remap(updated),updated);
  const retired={...old,keys:{...old.keys,5:'yoriichi'}};
  assert.equal(remap(retired),retired);
+});
+
+
+test('fighter installation downloads only selected physical files and recovers eviction',async()=>{
+ const path='chars/a/a.sff',part={...entry,path:path+'.bopblock/000000',parent:path,offset:0};
+ const parent={...entry,path,ranges:[part],rangeBytes:entry.bytes,rawSha:entry.sha,sha:sha('virtual')};
+ const script={...entry,path:'chars/a/a.cns',sha:sha('member')};
+ const other={...entry,path:'chars/b/b.snd',sha:sha('unused')};
+ const pack={sha:sha('scripts'),bytes:7,members:[{sha:script.sha,offset:0,bytes:6}]};
+ const index={...manifest,entries:[parent,part,script,other],scriptpacks:{a:pack},groups:[
+  {id:'a',kind:'fighter',paths:[path,part.path,script.path]},
+  {id:'b',kind:'fighter',paths:[other.path]}]};
+ const fresh=await launcher(index,new Map([[url('scripts'),'scripts']]));
+ const plan=await fresh.api.fighterPlan(['a','a']);
+ assert.equal(plan.total,13);
+ assert.equal(fresh.requests.length,0);
+ await fresh.api.saveOffline(plan,()=>{});
+ assert.equal(fresh.requests.length,2);
+ assert.deepEqual(new Set(fresh.requests),new Set([url(asset),url('scripts')]));
+ assert.deepEqual([...await fresh.api.installedFighters()],['a']);
+ fresh.disk.delete(url(asset));
+ assert.equal((await fresh.api.installedFighters()).size,0);
+ fresh.db.set(url(asset),new Blob([asset]));
+ assert.equal((await fresh.api.fighterPlan(['a'])).total,0);
+ fresh.db.set(url(asset),new Blob(['broken']));
+ assert.equal((await fresh.api.fighterPlan(['a'])).total,6);
+});
+
+test('cancelling an installation leaves verified files available for resume',async()=>{
+ const fresh=await launcher();
+ const plan=await fresh.api.offlinePlan();
+ let stopped=false;
+ const result=await fresh.api.saveOffline(plan,()=>{stopped=true;},()=>stopped);
+ assert.equal(result.cancelled,true);
+ assert.equal(result.files,1);
+ const remaining=await fresh.api.offlinePlan();
+ assert.equal(remaining.total,plan.total-result.saved);
+ const resumed=await fresh.api.saveOffline(remaining,()=>{});
+ assert.equal(resumed.cancelled,false);
+ assert.equal((await fresh.api.offlinePlan()).total,0);
+});
+
+test('competition totals count only eligible pairs across the entire roster',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../bop-assets.js',import.meta.url),'utf8');
+ const select=runInNewContext(source.slice(source.indexOf('function competitionSelection('),source.indexOf('function setup(payload,'))+'\ncompetitionSelection');
+ const ids=new Set([0,1,2,3]),universes=new Map([[0,'A'],[1,'A'],[2,'B'],[3,'C']]);
+ assert.equal(select(ids,universes,'wars',1).description,'5 matches');
+ assert.equal(select(ids,universes,'lab',2).description,'12 matches');
+ assert.equal(select(ids,universes,'cup',1).description,'3 matches');
+ universes.delete(3);
+ assert.ok(select(ids,universes,'wars',1).warning);
+});
+
+test('whole-game install serves bundled scripts offline without duplicate transfers',async()=>{
+ const script={...entry,path:'chars/a/a.cns',sha:sha('member')};
+ const pack={sha:sha('member!'),bytes:7,members:[{sha:script.sha,offset:0,bytes:6}]};
+ const index={...manifest,entries:[script],scriptpacks:{a:pack},
+  groups:[{id:'a',kind:'fighter',paths:[script.path]}]};
+ const fresh=await launcher(index,new Map([[url('member!'),'member!']]));
+ await fresh.api.saveOffline(await fresh.api.offlinePlan(),()=>{});
+ assert.equal(fresh.requests.length,2);
+ assert.deepEqual(new Set(fresh.requests),new Set([url('member!'),url(engine)]));
+ assert.deepEqual([...await fresh.api.installedFighters()],['a']);
+ const result=await fresh.api.read(script,script.path);
+ assert.equal(new TextDecoder().decode(result),'member');
+ assert.equal(fresh.requests.length,2);
+ const duplicate={...script,path:'chars/b/b.cns'};
+ const other=await launcher({...index,entries:[script,duplicate]});
+ const plan=await other.api.offlinePlan();
+ assert.ok(plan.missing.some(e=>e.sha===script.sha));
+});
+
+test('roster fills a tall viewport, reaches the last card and works without observers',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../bop-assets.js',import.meta.url),'utf8');
+ const code=source.slice(source.indexOf('let rosterObserver;'),source.indexOf('function portraitFor(id)'));
+ const rows=Array.from({length:225},(_,i)=>({search:'fighter '+i}));
+ let visible=[],intersect;
+ const grid={isConnected:true,parentElement:{clientHeight:90,classList:{contains:()=>false}},
+  get scrollHeight(){return visible.length;},
+  get lastElementChild(){return visible.at(-1);},
+  replaceChildren(){visible=[];}};
+ const context={node:()=>({value:'',style:{},setAttribute(){},append(){}}),paintLocks(){}};
+ const draw=batch=>visible.push(...batch);
+ const create=env=>runInNewContext(code+'\nrosterList',env)(rows,grid,draw,()=>{});
+ create(context).render();
+ assert.deepEqual(visible,rows);
+ const list=create({...context,IntersectionObserver:class {
+  constructor(callback){intersect=callback;}
+  observe(){}
+  disconnect(){}
+ }});
+ list.render();
+ assert.equal(visible.length,96);
+ for(let i=0;i<3;i++)intersect([{target:grid.lastElementChild,isIntersecting:true}]);
+ assert.deepEqual(visible,rows);
 });
