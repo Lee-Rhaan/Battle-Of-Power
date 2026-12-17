@@ -64,6 +64,20 @@ class IncrementalBuild(unittest.TestCase):
         self.assertEqual(native.ogg_duration(payload,24000),1)
         subprocess.run(['ffmpeg','-v','error','-xerror','-i','pipe:0','-f','null','-'],input=payload,check=True)
 
+    @unittest.skipUnless(importlib.util.find_spec("soundfile"), "requires libsndfile")
+    def test_long_stereo_voice_uses_bounded_writes(self):
+        # Same channel count, rate, width and odd frame count as Broly 10010,0.
+        import wave
+        frames=6388483
+        data=io.BytesIO()
+        with wave.open(data,'wb') as clip:
+            clip.setparams((2,1,22050,0,'NONE','NONE'))
+            clip.writeframes(bytes([128,145])*frames)
+        result=native.encode_clip(data.getvalue())
+        self.assertEqual(result[:4],b'OggS')
+        self.assertEqual(native.ogg_duration(result,22050),frames/22050)
+        self.assertTrue(native.verify_vorbis(result,2,22050,frames*4))
+
     def test_menu_definition_carries_native_selection_metadata(self):
         folder=Path('content/chars/hero')
         folder.mkdir(parents=True)

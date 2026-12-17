@@ -1503,6 +1503,40 @@ def ogg_duration(data, rate):
     if off!=len(data) or not eos:raise ValueError('truncated Ogg')
     return last/rate
 
+# A single multi-minute write can overflow libsndfile's Vorbis analysis
+# buffer. Always pass small integral frames, including for stereo sources.
+AUDIO_BLOCK_FRAMES = 4096
+
+
+def encode_vorbis(clip,rate,channels,target):
+    import audioop
+    import soundfile as sf
+    stream=io.BytesIO()
+    state=None
+    samples=0
+    with sf.SoundFile(io.BytesIO(clip)) as source:
+        if source.channels!=channels or source.samplerate!=rate:
+            raise ValueError('Inconsistent WAV format')
+        with sf.SoundFile(stream,'w',target,channels,format='OGG',subtype='VORBIS',compression_level=.7) as encoder:
+            while pcm:=source.buffer_read(AUDIO_BLOCK_FRAMES,dtype='int16'):
+                if target!=rate:
+                    pcm,state=audioop.ratecv(pcm,2,channels,rate,target,state,1,1)
+                encoder.buffer_write(pcm,dtype='int16')
+                samples+=len(pcm)
+    return stream.getvalue(),samples
+
+
+def verify_vorbis(result,channels,target,expected_bytes):
+    import soundfile as sf
+    with sf.SoundFile(io.BytesIO(result)) as check:
+        if check.channels!=channels or check.samplerate!=target:
+            return False
+        decoded=0
+        while pcm:=check.buffer_read(AUDIO_BLOCK_FRAMES,dtype='int16'):
+            decoded+=len(pcm)
+        return decoded==expected_bytes
+
+
 def encode_clip(clip):
     # Use libsndfile in-process. Starting an encoder and decoder process for
     # each voice line dominated cold builds of the expanded roster.
@@ -1513,20 +1547,11 @@ def encode_clip(clip):
             dur=w.getnframes()/w.getframerate();rate=w.getframerate();channels=w.getnchannels()
             if dur<.28 or len(clip)<16000 or channels not in (1,2):return optimize_wave(clip)
         target=min(rate,24000)
-        with sf.SoundFile(io.BytesIO(clip)) as source:
-            pcm=source.buffer_read(-1,dtype='int16')
-        if target!=rate:
-            pcm,_=audioop.ratecv(pcm,2,channels,rate,target,None,1,1)
-        stream=io.BytesIO()
-        with sf.SoundFile(stream,'w',target,channels,format='OGG',subtype='VORBIS',compression_level=.7) as encoder:
-            encoder.buffer_write(pcm,dtype='int16')
-        result=stream.getvalue()
+        if not 8000<=target<=24000:return optimize_wave(clip)
+        result,expected_bytes=encode_vorbis(clip,rate,channels,target)
         if len(result)<128 or len(result)>=len(clip)*.85:return optimize_wave(clip)
         if abs(ogg_duration(result,target)-dur)>.02:return optimize_wave(clip)
-        with sf.SoundFile(io.BytesIO(result)) as check:
-            if (check.channels!=channels or check.samplerate!=target
-                    or len(check.buffer_read(-1,dtype='int16'))!=len(pcm)):
-                return optimize_wave(clip)
+        if not verify_vorbis(result,channels,target,expected_bytes):return optimize_wave(clip)
         return result
     except (ValueError,EOFError,wave.Error,sf.SoundFileError,OSError,audioop.error):
         try:return optimize_wave(clip)
@@ -3224,63 +3249,102 @@ def bop27_roster(roster):
         ref=line.split(',',1)[0].strip().replace('\\','/').removeprefix('chars/');key=ref.split('/')[0].lower();result.append(key)
     return result
 
-def bop27_portrait(data,wanted=None,palette=None):
-    from PIL import Image,ImageFile
-    if data[:12]!=b'ElecbyteSpr\0':raise ValueError('bad portrait archive')
-    if data[15]==1:
-        count,off=struct.unpack_from('<II',data,20)
-        for i in range(count):
-            nxt,size,x,y,g,n,link=struct.unpack_from('<IIhhHHH',data,off)
-            if ((g,n) in wanted if wanted is not None else g==9000 and n==1) and size:
-                oldflag=ImageFile.LOAD_TRUNCATED_IMAGES
-                try:
-                    ImageFile.LOAD_TRUNCATED_IMAGES=True
-                    with Image.open(io.BytesIO(data[off+32:nxt or off+32+size])) as im:
-                        im.load()
-                        if palette is not None and im.mode in ('L','P'):
-                            # Shared-palette PCX records omit their own colors.
-                            # ACT stores the 256 RGB triples in reverse order.
-                            if len(palette)<768:raise ValueError('Truncated ACT palette')
-                            im.putpalette(b''.join(palette[j:j+3] for j in range(765,-1,-3)))
-                        out=im.convert('RGBA')
-                        if im.mode=='P':out.putalpha(im.point([0]+[255]*255,'L'))
-                        return out
-                finally:ImageFile.LOAD_TRUNCATED_IMAGES=oldflag
-            off=nxt
-            if not off:break
-    elif data[15]==2:
-        so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
-        for i in range(count):
-            g,n,w,h,x,y,link,fmt,depth,off,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,so+28*i)
-            if not ((g,n) in wanted if wanted is not None else g==9000 and n in (1,1010)) or not size:continue
-            start=(to if flags&1 else lo)+off;raw=data[start:start+size]
-            if fmt in (10,11,12):
-                with Image.open(io.BytesIO(raw[4:])) as im:
-                    im.load()
-                    if im.mode!='P':return im.convert('RGBA')
-                    indices=im.tobytes()
-            elif fmt==20:indices=zlib.decompress(raw[4:])
-            elif fmt==0:indices=raw
-            elif fmt==2:
-                indices=bytearray();pos=4
-                while pos<len(raw):
-                    a=raw[pos];pos+=1
-                    if a&0xc0==0x40:
-                        if pos>=len(raw):raise ValueError('RLE portrait truncated')
-                        indices.extend([raw[pos]]*(a&0x3f));pos+=1
-                    else:indices.append(a)
-            else:raise ValueError('Unsupported portrait format '+str(fmt))
-            if len(indices)!=w*h:raise ValueError('portrait dimension mismatch')
-            for _ in range(12):
-                if pal>=pc:raise ValueError('invalid palette')
-                _,_,colors,link,off,size=struct.unpack_from('<4HII',data,po+pal*16)
-                if size:break
-                pal=link
-            else:raise ValueError('palette link cycle')
-            colors=data[lo+off:lo+off+size];rgb=[]
-            for j in range(256):rgb.extend(colors[j*4:j*4+3] if j*4+3<=len(colors) else b'\0\0\0')
-            im=Image.frombytes('P',(w,h),bytes(indices));im.putpalette(rgb);im.info['transparency']=0;return im.convert('RGBA')
+def pcx_portrait(payload,palette):
+    from PIL import Image, ImageFile
+    oldflag=ImageFile.LOAD_TRUNCATED_IMAGES
+    try:
+        ImageFile.LOAD_TRUNCATED_IMAGES=True
+        with Image.open(io.BytesIO(payload)) as im:
+            im.load()
+            if palette is not None and im.mode in ('L','P'):
+                # Shared-palette PCX records omit their own colors.
+                # ACT stores the 256 RGB triples in reverse order.
+                if len(palette)<768:raise ValueError('Truncated ACT palette')
+                im.putpalette(b''.join(palette[j:j+3] for j in range(765,-1,-3)))
+            out=im.convert('RGBA')
+            if im.mode=='P':out.putalpha(im.point([0]+[255]*255,'L'))
+            return out
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES=oldflag
+
+
+def portrait_v1(data,wanted,palette):
+    count,off=struct.unpack_from('<II',data,20)
+    for _ in range(count):
+        nxt,size,_,_,group,number,_=struct.unpack_from('<IIhhHHH',data,off)
+        if size and (group,number) in wanted:
+            return pcx_portrait(data[off+32:nxt or off+32+size],palette)
+        if not nxt:break
+        if nxt<=off:raise ValueError('Invalid sprite directory')
+        off=nxt
     raise ValueError('Large portrait missing')
+
+
+def portrait_palette(data,table,count,base,index):
+    for _ in range(12):
+        if index>=count:raise ValueError('invalid palette')
+        _,_,_,index,off,size=struct.unpack_from('<4HII',data,table+index*16)
+        if size:
+            colors=data[base+off:base+off+size]
+            rgb=bytearray(768)
+            for j in range(min(256,len(colors)//4)):
+                rgb[j*3:j*3+3]=colors[j*4:j*4+3]
+            return bytes(rgb)
+    raise ValueError('palette link cycle')
+
+
+def portrait_rle(raw):
+    indices=bytearray()
+    pos=4
+    while pos<len(raw):
+        value=raw[pos]
+        pos+=1
+        if value&0xc0==0x40:
+            if pos>=len(raw):raise ValueError('RLE portrait truncated')
+            indices.extend([raw[pos]]*(value&0x3f))
+            pos+=1
+        else:
+            indices.append(value)
+    return bytes(indices)
+
+
+def portrait_pixels(raw,fmt,width,height):
+    from PIL import Image
+    if fmt in (10,11,12):
+        with Image.open(io.BytesIO(raw[4:])) as im:
+            im.load()
+            if im.mode!='P':return im.convert('RGBA')
+            indices=im.tobytes()
+    elif fmt==20:indices=zlib.decompress(raw[4:])
+    elif fmt==0:indices=raw
+    elif fmt==2:indices=portrait_rle(raw)
+    else:raise ValueError('Unsupported portrait format '+str(fmt))
+    if len(indices)!=width*height:raise ValueError('portrait dimension mismatch')
+    return Image.frombytes('P',(width,height),indices)
+
+
+def portrait_v2(data,wanted):
+    sprites,count,palettes,palette_count,local,_,shared,_=struct.unpack_from('<8I',data,36)
+    for i in range(count):
+        group,number,w,h,_,_,_,fmt,_,off,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,sprites+28*i)
+        if not size or (group,number) not in wanted:continue
+        start=(shared if flags&1 else local)+off
+        im=portrait_pixels(data[start:start+size],fmt,w,h)
+        if im.mode!='P':return im
+        im.putpalette(portrait_palette(data,palettes,palette_count,local,pal))
+        im.info['transparency']=0
+        return im.convert('RGBA')
+    raise ValueError('Large portrait missing')
+
+
+def bop27_portrait(data,wanted=None,palette=None):
+    if len(data)<16 or data[:12]!=b'ElecbyteSpr\0':raise ValueError('bad portrait archive')
+    if data[15]==1:
+        return portrait_v1(data,{(9000,1)} if wanted is None else wanted,palette)
+    if data[15]==2:
+        return portrait_v2(data,{(9000,1),(9000,1010)} if wanted is None else wanted)
+    raise ValueError('Unsupported portrait archive')
+
 
 def bop27_layout(roster):
     keys=bop27_roster(roster);slots=len(keys)
@@ -9618,7 +9682,7 @@ def bopbuild_recipe(kind):
     groups={
         'sprite':(bopbuild_sprite,fast_indexed_archive,sprite_compressed_size,compress_blob_payload),
         'transparent-trim':(bop_crossover_trim,),
-        'sound':(bopbuild_sound,modern_snd,encode_clip,ogg_duration,optimize_wave,snd_entries,ogg_crc),
+        'sound':(bopbuild_sound,modern_snd,encode_clip,encode_vorbis,verify_vorbis,ogg_duration,optimize_wave,snd_entries,ogg_crc),
         'texture':(bopbuild_texture,texture_candidates),
         'menu':(bopbuild_menu,menu_pack),
     }

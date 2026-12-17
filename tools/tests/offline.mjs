@@ -219,3 +219,30 @@ test('fighter installation downloads only selected physical files and recovers e
  fresh.db.set(url(asset),new Blob(['broken']));
  assert.equal((await fresh.api.fighterPlan(['a'])).total,6);
 });
+
+test('cancelling an installation leaves verified files available for resume',async()=>{
+ const fresh=await launcher();
+ const plan=await fresh.api.offlinePlan();
+ let stopped=false;
+ const result=await fresh.api.saveOffline(plan,()=>{stopped=true;},()=>stopped);
+ assert.equal(result.cancelled,true);
+ assert.equal(result.files,1);
+ const remaining=await fresh.api.offlinePlan();
+ assert.equal(remaining.total,plan.total-result.saved);
+ const resumed=await fresh.api.saveOffline(remaining,()=>{});
+ assert.equal(resumed.cancelled,false);
+ assert.equal((await fresh.api.offlinePlan()).total,0);
+});
+
+test('competition totals count only eligible pairs across the entire roster',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../bop-assets.js',import.meta.url),'utf8');
+ const select=runInNewContext(source.slice(source.indexOf('function competitionSelection('),source.indexOf('function setup(payload,'))+'\ncompetitionSelection');
+ const ids=new Set([0,1,2,3]),universes=new Map([[0,'A'],[1,'A'],[2,'B'],[3,'C']]);
+ assert.equal(select(ids,universes,'wars',1).description,'5 matches');
+ assert.equal(select(ids,universes,'lab',2).description,'12 matches');
+ assert.equal(select(ids,universes,'cup',1).description,'3 matches');
+ universes.delete(3);
+ assert.ok(select(ids,universes,'wars',1).warning);
+});

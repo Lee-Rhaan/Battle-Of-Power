@@ -126,7 +126,6 @@ async function scriptRead(m,e,path,priority){indexScripts(m);const id=e.path.toL
 async function read(e,path,priority=1){
  if(e.ranges)throw Error('Range archive requires readDecoded: '+e.path);
  if(!e.bytes)return new Uint8Array();
- if(quiet.has(path))priority=0;
  const m=await manifest(),name=e.path.toLowerCase();
  if(!bypassCore.has(e.sha)&&m.corepack&&e.bytes<=65536&&
     (/^(data|font|external)\//.test(name)||/^chars\/.*\.(def|act)$/.test(name))){
@@ -205,7 +204,7 @@ async function readDecoded(e,path=e.path){
    if(old){const b=old.slice(e.offset,e.offset+e.raw);return b;}
    const streaming=parent?.raw>16*1024*1024&&/\.sff$/i.test(parent.path);
    if(streaming)return battlePiece(parent,e,path);
-   return decode(e,await getPiece(e,path,quiet.has(path)?0:1));
+   return decode(e,await getPiece(e,path,1));
   }
   const raw=await read(e,path);phase(path,'Decoding saved resources');try{return await decode(e,raw);}catch(err){await evict(e);return decode(e,await read(e,path));}
  }
@@ -225,7 +224,7 @@ async function readDecoded(e,path=e.path){
 // Background preparation is restricted to confirmed primary DEF assets. No
 // speculative full-character download on hover, menu or a slow/metered link.
 const fighterGroups=new Map();let groupIndex=null;
-const selectedWork=new Set(),quiet=new Set(),recentSelections=new Map();let selectionSerial=0,prewarmTail=Promise.resolve();
+const selectedWork=new Set(),recentSelections=new Map();let selectionSerial=0,prewarmTail=Promise.resolve();
 function constrained(){const n=navigator.connection;return !!(navigator.onLine===false||n?.saveData||['slow-2g','2g','3g'].includes(n?.effectiveType)||(Number.isFinite(n?.downlink)&&n.downlink>0&&n.downlink<=2));}
 async function savedPresent(e){const u=url(e);if(persisted.has(u))return true;const c=await cache();if(c)try{const r=await c.match(u);if(r)return true;}catch{}const b=await idbGet(u);return b instanceof Blob&&b.size===e.bytes;}
 async function prepareArchive(e,still,budget){
@@ -293,7 +292,7 @@ async function fighterFiles(){
   if(pack)files.set(pack.sha,pack);
   for(const path of g.paths){
    const e=rangeMap.get(path);
-   if(!e)throw Error('Missing fighter resource '+path);
+   if(!e)throw new Error('Missing fighter resource '+path);
    if(!e.ranges&&e.bytes&&!members.has(e.sha))files.set(e.sha,e);
   }
   if(files.size)groups.set(g.id,[...files.values()]);
@@ -303,7 +302,7 @@ async function fighterFiles(){
 }
 async function installedFighters(){
  const groups=await fighterFiles(),c=await cache();
- const keys=await c?.keys?.().catch(()=>[])||[];
+ const keys=c?.keys?await c.keys().catch(()=>[]):[];
  const saved=new Set(keys.map(r=>r.url));
  for(const k of await dbOp('files','readonly',s=>s.getAllKeys())||[])saved.add(k);
  return new Set([...groups].filter(([,files])=>files.every(e=>saved.has(url(e)))).map(([key])=>key));
@@ -312,7 +311,7 @@ async function fighterPlan(keys,cancelled=()=>false){
  const groups=await fighterFiles(),files=new Map();
  for(const key of keys){
   const entries=groups.get(key);
-  if(!entries)throw Error('Unknown fighter '+key);
+  if(!entries)throw new Error('Unknown fighter '+key);
   for(const e of entries)files.set(e.sha,e);
  }
  const missing=[];let total=0;
@@ -337,17 +336,17 @@ async function offlinePlan(onProgress){
  }
  return {missing,total,files:unique.size};
 }
-async function saveOffline(plan,onProgress){
- if(offlineRunning)throw Error('Offline download already running');
+async function saveOffline(plan,onProgress,cancelled=()=>false){
+ if(offlineRunning)throw new Error('Offline download already running');
  offlineRunning=true;offlineCancel=false;recentSelections.clear();
  let saved=0,files=0,next=0,failure;
  async function transfer(i){
   const label='Offline installation '+i;
-  while(!offlineCancel&&!failure&&next<plan.missing.length){
+  while(!offlineCancel&&!cancelled()&&!failure&&next<plan.missing.length){
    const e=plan.missing[next++];
    try{
     await shared(url(e),e.bytes,label,undefined,plan.fighter?1:0,e.sha);
-    if(!await verifiedSaved(e))throw Error('Device storage write failed verification');
+    if(!await verifiedSaved(e))throw new Error('Device storage write failed verification');
     saved+=e.bytes;files++;onProgress(saved,plan.total,files,plan.missing.length);
    }catch(e){failure=e;}
    finally{done(label);}
@@ -358,12 +357,15 @@ async function saveOffline(plan,onProgress){
   const count=plan.fighter&&!constrained()?2:1;
   await Promise.all(Array.from({length:count},(_,i)=>transfer(i)));
   if(failure)throw failure;
-  return {saved,files,cancelled:offlineCancel};
+  return {saved,files,cancelled:offlineCancel||cancelled()};
  }finally{offlineRunning=false;}
 }
 const nativeLoads=new Map();function nativePhase(name,begin){const p=String(name).replace(/\\/g,'/');if(!/(^|\/)(chars|stages)\//i.test(p))return;if(begin){const intro=document.getElementById('bop-load');if(started&&intro&&document.getElementById('bop-tools')?.hidden){intro.hidden=false;}const prev=nativeLoads.get(p);nativeLoads.set(p,{since:prev?.since||performance.now(),count:(prev?.count||0)+1});}else{const prev=nativeLoads.get(p);if(prev&&prev.count>1)prev.count--;else nativeLoads.delete(p);if(!nativeLoads.size){ahead.clear();const intro=document.getElementById('bop-load');if(intro)intro.hidden=true;}}}
 let decodeBusy=false;const decodeQueue=[];
-function pumpDecode(){if(decodeBusy||!decodeQueue.length)return;const i=decodeQueue.findIndex(j=>!quiet.has('/ikemen/'+j.e.path));const j=decodeQueue.splice(i<0?0:i,1)[0];decodeBusy=true;decodeOne(j.e,j.raw).catch(()=>decodeLocal(j.e,j.raw)).then(j.resolve,j.reject).finally(()=>{decodeBusy=false;pumpDecode();});}
+function pumpDecode(){
+ if(decodeBusy||!decodeQueue.length)return;
+ const j=decodeQueue.shift();
+ decodeBusy=true;decodeOne(j.e,j.raw).catch(()=>decodeLocal(j.e,j.raw)).then(j.resolve,j.reject).finally(()=>{decodeBusy=false;pumpDecode();});}
 function decode(e,raw){if(e.raw<=32768)return decodeOne(e,raw);return new Promise((resolve,reject)=>{decodeQueue.push({e,raw,resolve,reject});pumpDecode();});}
 async function decodeOne(e,raw){const start=performance.now();try{
  if(e.raw<=32768||typeof Worker==='undefined')return await decodeLocal(e,raw);
@@ -487,14 +489,66 @@ offlineButton.onclick=async()=>{offlineButton.disabled=true;msg.textContent='Che
 btn('Close',()=>panel.hidden=true);const link=el('a','Restart game');link.href='./';link.onclick=async e=>{e.preventDefault();if(await BOPConfirm('End this game session and restart?','Restart game','Restart'))location.href=link.href;};if(isDev)panel.append(link);const credits=el('a','Credits');credits.href='https://github.com/Nawaf-AlHussain/FightingGameEngine-Fiiight';credits.target='_blank';credits.rel='noopener';panel.append(credits);toggle.onclick=()=>panel.hidden=!panel.hidden;document.body.append(loading,toggle,panel,hud);
 // Display actual work, including cache reads, decompression and native sprite parsing.
 // No full-screen blocking overlay and no artificial loading delay.
-let lastLoadText='';setInterval(()=>{
- if(document.hidden)return;toggle.hidden=!started;const label=lastError&&isDev?'⚙ !':'⚙'+(window.BOPVersion?' V'+BOPVersion.installed.version+(BOPVersion.installed.run?' · #'+BOPVersion.installed.run:''):'');if(toggle.textContent!==label)toggle.textContent=label;
- const now=performance.now(),native=[...nativeLoads],visible=[...active].filter(([p,a])=>now-a.since>200&&!quiet.has(p)&&!p.startsWith('Next fighter:')&&(/(^|\/)(chars|stages)\//i.test(p)||p==='Fighting engine'));
- loading.hidden=!started||!panel.hidden||(!visible.length&&!native.length);
- if(!loading.hidden){const parent=visible.find(([p,a])=>a.text==='Preparing battle resources'&&a.source==='local');let a=parent?{...parent[1]}:visible[0]?.[1];let aggregate=false;if(parent){aggregate=true;const children=[...active].filter(([p])=>p.startsWith(parent[0]+' · ')).map(([,x])=>x);a.loaded=Math.min(a.total,a.loaded+children.reduce((n,c)=>n+c.loaded,0));if(children.some(x=>x.source==='network'))a.source='network';}const text=a?(a.source==='network'?'Downloading missing battle resources':a.text||'Preparing saved resources'):'Preparing sprites and textures';if(text!==lastLoadText){head.textContent='ENTER THE ARENA';detail.textContent=text;lastLoadText=text;}
-  if(a&&a.total>0&&a.loaded<a.total){meter.value=a.loaded/a.total;amount.textContent=(aggregate?'Ready · ':a.source==='network'?'Network · ':'Local · ')+mib(a.loaded)+' / '+mib(a.total);}else{meter.removeAttribute('value');amount.textContent='Preparing the fight…';}}
- else lastLoadText='';
- if(hud.hidden&&(!isDev||panel.hidden))return;const d=diagnostics(),f=frameStats;hud.textContent=`Game ${d.engineFps??'–'} FPS · Browser ${f.browserCallbacksPerSecond??'–'} Hz · p95 ${f.p95Ms??'–'}ms`;if(isDev&&!panel.hidden)stat.textContent=`Network ${mib(counters.network)} · Saved reads ${mib(counters.disk)} · ${counters.hits} hits · ${hud.textContent} · WASM allocated ${d.wasmAllocatedBytes?mib(d.wasmAllocatedBytes):'not exposed'} · VFS retained ${d.vfs?mib(d.vfs.bytes):'n/a'}${lastError?' · '+lastError:''}`;
+let lastLoadText='';
+function toolsLabel(){
+ if(lastError&&isDev)return '⚙ !';
+ const build=window.BOPVersion?.installed;
+ if(!build)return '⚙';
+ const run=build.run?' · #'+build.run:'';
+ return '⚙ V'+build.version+run;
+}
+function loadProgress(visible){
+ const parent=visible.find(([,item])=>item.text==='Preparing battle resources'&&item.source==='local');
+ if(!parent)return visible[0]?.[1];
+ const result={...parent[1],aggregate:true};
+ for(const [path,item] of active){
+  if(!path.startsWith(parent[0]+' · '))continue;
+  result.loaded=Math.min(result.total,result.loaded+item.loaded);
+  if(item.source==='network')result.source='network';
+ }
+ return result;
+}
+function loadDescription(item){
+ if(!item)return 'Preparing sprites and textures';
+ if(item.source==='network')return 'Downloading missing battle resources';
+ return item.text||'Preparing saved resources';
+}
+function showLoading(item){
+ const text=loadDescription(item);
+ if(text!==lastLoadText){
+  head.textContent='ENTER THE ARENA';
+  detail.textContent=text;
+  lastLoadText=text;
+ }
+ if(item?.total>0&&item.loaded<item.total){
+  meter.value=item.loaded/item.total;
+  const source=item.source==='network'?'Network':'Local';
+  amount.textContent=(item.aggregate?'Ready':source)+' · '+mib(item.loaded)+' / '+mib(item.total);
+ }else{
+  meter.removeAttribute('value');
+  amount.textContent='Preparing the fight…';
+ }
+}
+function updateDiagnostics(){
+ if(hud.hidden&&(!isDev||panel.hidden))return;
+ const d=diagnostics(),f=frameStats;
+ hud.textContent=`Game ${d.engineFps??'–'} FPS · Browser ${f.browserCallbacksPerSecond??'–'} Hz · p95 ${f.p95Ms??'–'}ms`;
+ if(!isDev||panel.hidden)return;
+ const memory=d.wasmAllocatedBytes?mib(d.wasmAllocatedBytes):'not exposed';
+ const retained=d.vfs?mib(d.vfs.bytes):'n/a';
+ stat.textContent=`Network ${mib(counters.network)} · Saved reads ${mib(counters.disk)} · ${counters.hits} hits · ${hud.textContent} · WASM allocated ${memory} · VFS retained ${retained}${lastError?' · '+lastError:''}`;
+}
+setInterval(()=>{
+ if(document.hidden)return;
+ toggle.hidden=!started;
+ const label=toolsLabel();
+ if(toggle.textContent!==label)toggle.textContent=label;
+ const now=performance.now();
+ const visible=[...active].filter(([p,a])=>now-a.since>200&&!p.startsWith('Next fighter:')&&(/(^|\/)(chars|stages)\//i.test(p)||p==='Fighting engine'));
+ loading.hidden=!started||!panel.hidden||(!visible.length&&!nativeLoads.size);
+ if(loading.hidden)lastLoadText='';
+ else showLoading(loadProgress(visible));
+ updateDiagnostics();
 },200);
 })();
 /* Battle of Power Cup — native results, connected knockout tree. */
@@ -823,7 +877,7 @@ let recorded=new Set(),crowned=false;
 function persistStats(){try{localStorage.setItem(STATS_KEY,JSON.stringify(battleStats));}catch{}}
 function recordResult(x){const [r,a,b,w]=x;if(!roster.has(a)||!roster.has(b)||(w!==a&&w!==b))return;const id=[r,a,b].join(':');if(recorded.has(id))return;recorded.add(id);battleStats.matches.push([Date.now(),name(a),name(b),name(w)]);battleStats.matches=battleStats.matches.slice(-3000);persistStats();}
 function recordChampion(id){if(crowned||!roster.has(Number(id)))return;crowned=true;battleStats.cups.push([Date.now(),name(id)]);battleStats.cups=battleStats.cups.slice(-500);persistStats();}
-function showStats(back){show('Battle intelligence','Actual recorded Cup outcomes · V2.8 onwards · stored on this device');const map=new Map(),get=n=>{if(!map.has(n))map.set(n,{n,w:0,l:0,c:0});return map.get(n);};for(const [,a,b,w] of battleStats.matches){get(w).w++;get(w===a?b:a).l++;}for(const [,w] of battleStats.cups)get(w).c++;const summary=node('div',`${battleStats.matches.length} decisive matches · ${battleStats.cups.length} completed cups`,'cup-kicker');content.append(summary);const grid=node('div',undefined,'cup-grid');for(const x of [...map.values()].sort((a,b)=>b.c-a.c||b.w-a.w||a.n.localeCompare(b.n))){const tile=node('div',undefined,'cup-fighter');const col=node('div');col.append(node('strong',x.n),node('div',`${x.w}W · ${x.l}L · ${x.w+x.l?Math.round(100*x.w/(x.w+x.l)):0}% wins · ${x.c} cups`,'cup-muted'));tile.append(col);grid.append(tile);}content.append(grid);if(!map.size)content.append(node('p','No completed matches recorded yet. Start a tournament to collect real results.'));const pairs=node('div',undefined,'cup-row'),a=node('select'),b=node('select'),result=node('p');a.setAttribute('aria-label','First fighter');b.setAttribute('aria-label','Second fighter');const names=[...map.keys()].sort();for(const n of names){for(const sel of [a,b]){const o=node('option',n);o.value=n;sel.append(o);}}if(names.length>=2){b.selectedIndex=1;const refresh=()=>{const aa=a.value,bb=b.value;let aw=0,bw=0;for(const [,p,q,w] of battleStats.matches){if((p===aa&&q===bb)||(q===aa&&p===bb)){if(w===aa)aw++;else if(w===bb)bw++;}}result.textContent=aa===bb?'Select two different fighters.':`${aa} ${aw} — ${bw} ${bb}`;};a.onchange=b.onchange=refresh;pairs.append(a,b);content.append(node('div','HEAD TO HEAD','cup-kicker'),pairs,result);refresh();}renderCombatAnalysis();const row=node('div',undefined,'cup-actions');row.append(button('Back',back,'primary'));content.append(row);}
+function showStats(back){show('Battle intelligence','Actual recorded Cup outcomes · V2.8 onwards · stored on this device');const map=new Map(),get=n=>{if(!map.has(n))map.set(n,{n,w:0,l:0,c:0});return map.get(n);};for(const [,a,b,w] of battleStats.matches){get(w).w++;get(w===a?b:a).l++;}for(const [,w] of battleStats.cups)get(w).c++;const summary=node('div',`${battleStats.matches.length} decisive matches · ${battleStats.cups.length} completed cups`,'cup-kicker');content.append(summary);const grid=node('div',undefined,'cup-grid');for(const x of [...map.values()].sort((a,b)=>b.c-a.c||b.w-a.w||a.n.localeCompare(b.n))){const tile=node('div',undefined,'cup-fighter');const col=node('div');col.append(node('strong',x.n),node('div',`${x.w}W · ${x.l}L · ${x.w+x.l?Math.round(100*x.w/(x.w+x.l)):0}% wins · ${x.c} cups`,'cup-muted'));tile.append(col);grid.append(tile);}content.append(grid);if(!map.size)content.append(node('p','No completed matches recorded yet. Start a tournament to collect real results.'));const pairs=node('div',undefined,'cup-row'),a=node('select'),b=node('select'),result=node('p');a.setAttribute('aria-label','First fighter');b.setAttribute('aria-label','Second fighter');const names=[...map.keys()].sort((x,y)=>x.localeCompare(y));for(const n of names){for(const sel of [a,b]){const o=node('option',n);o.value=n;sel.append(o);}}if(names.length>=2){b.selectedIndex=1;const refresh=()=>{const aa=a.value,bb=b.value;let aw=0,bw=0;for(const [,p,q,w] of battleStats.matches){if((p===aa&&q===bb)||(q===aa&&p===bb)){if(w===aa)aw++;else if(w===bb)bw++;}}result.textContent=aa===bb?'Select two different fighters.':`${aa} ${aw} — ${bw} ${bb}`;};a.onchange=b.onchange=refresh;pairs.append(a,b);content.append(node('div','HEAD TO HEAD','cup-kicker'),pairs,result);refresh();}renderCombatAnalysis();const row=node('div',undefined,'cup-actions');row.append(button('Back',back,'primary'));content.append(row);}
 
 // Competition suite. Historical Cup data is not mixed with balance-lab samples.
 const universe=new Map();let extraMode='cup',extraRows=[],extraTotal=0,extraTelemetry=null,labRows=[];
@@ -886,7 +940,8 @@ function extraUI(action,payload){
  if(action==='extraRecover')return recoverScreen(payload,true);
  if(action==='extraBegin'){competitionActive=true;const [mode,n]=payload.split('|');extraMode=mode;extraTotal=Number(n)||0;extraRows=[];extraTelemetry=null;return '';}
  if(action==='extraMatch'){const [a,b,n,t,attempt]=payload.split('|');extraTelemetry=null;show(modeNames[extraMode],`Fixture ${n}${Number(t)?' of '+t:''}${Number(attempt)>1?' · Draw replay '+attempt:''}`);extraMatchup(readIds(a),readIds(b));extraProgress();extraActions();return '';}
- if(action==='extraResult'){flightFinish('completed');window.BOP33SafeMode=false;const [a,b,s,n,t]=payload.split('|'),left=readIds(a),right=readIds(b),side=Number(s);if(![1,2].includes(side))return 'cancel';const r={left,right,side};extraRows.push(r);if(left.length===1&&right.length===1)saveCombat(left[0],right[0],side,extraMode);if(extraMode==='lab'&&left.length===1&&right.length===1){labRows.push({at:Date.now(),a:name(left[0]),b:name(right[0]),side,telemetry:extraTelemetry?{forms:extraTelemetry.forms,supers:extraTelemetry.supers,charges:extraTelemetry.charges,combos:extraTelemetry.combos,samples:extraTelemetry.samples,revision:COMBAT_REV}:null});labRows=labRows.slice(-4000);persistLab();}extraTelemetry=null;show(teamName(side===1?left:right)+' wins',modeNames[extraMode]);extraMatchup(left,right);extraProgress();renderRecent();extraActions();return '';}
+ if(action==='extraResult'){flightFinish('completed');window.BOP33SafeMode=false;const [a,b,s]=payload.split('|'),left=readIds(a),right=readIds(b),side=Number(s);if(![1,2].includes(side)){return 'cancel';}
+ const r={left,right,side};extraRows.push(r);if(left.length===1&&right.length===1)saveCombat(left[0],right[0],side,extraMode);if(extraMode==='lab'&&left.length===1&&right.length===1){labRows.push({at:Date.now(),a:name(left[0]),b:name(right[0]),side,telemetry:extraTelemetry?{forms:extraTelemetry.forms,supers:extraTelemetry.supers,charges:extraTelemetry.charges,combos:extraTelemetry.combos,samples:extraTelemetry.samples,revision:COMBAT_REV}:null});labRows=labRows.slice(-4000);persistLab();}extraTelemetry=null;show(teamName(side===1?left:right)+' wins',modeNames[extraMode]);extraMatchup(left,right);extraProgress();renderRecent();extraActions();return '';}
  if(action==='extraDraw'){flightFinish('draw');window.BOP33SafeMode=false;extraTelemetry=null;show('Draw',payload);extraProgress();extraActions();return '';}
  if(action==='extraSurvivors'){show('Arena survivors','Winning teams advance; surviving contenders are rotated into the next heat.');const grid=node('div',undefined,'cup-grid');for(const id of readIds(payload)){const card=node('div',undefined,'cup-fighter'),art=portraitFor(id);art.classList.add('arena-stat-art');card.append(art,node('strong',name(id)));grid.append(card);}content.append(grid);extraProgress();extraActions();return '';}
  if(action==='extraChampion'){competitionActive=false;show('Tournament of Power champion','Final surviving contender');const c=node('div',undefined,'cup-champion');c.append(teamArt([Number(payload)]),node('div','🏆','cup-trophy'),node('strong',name(payload)));content.append(c);renderRecent();extraActions(true);return '';}
@@ -895,6 +950,30 @@ function extraUI(action,payload){
  return 'cancel';
 }
 
+// Count each cross-universe pairing once without enumerating the full bracket.
+function competitionSelection(ids,universes,mode,repeats){
+ let warning=ids.size<2?' Select at least 2 fighters.':'';
+ let matches=Math.max(0,ids.size-1);
+ if(mode==='power'){
+  warning=ids.size<4?' Select at least 4 fighters.':'';
+  return {warning,description:'2v2 heats'};
+ }
+ if(mode==='lab')matches=ids.size*(ids.size-1)*repeats/2;
+ if(mode==='wars'){
+  const counts=new Map();
+  let total=0;
+  matches=0;
+  for(const id of ids){
+   const group=universes.get(id)||'Unassigned';
+   const seen=counts.get(group)||0;
+   matches+=total-seen;
+   counts.set(group,seen+1);
+   total++;
+  }
+  if(!matches||counts.has('Unassigned'))warning=' Select fighters from at least two assigned universes.';
+ }
+ return {warning,description:matches+' matches'};
+}
 function setup(payload,restore=null){
  refreshInstalled();
  panel?.classList.remove('arena-home','arena-select');competitionActive=false;universe.clear();portraitKeys.clear();extraMode='cup';extraRows=[];extraTelemetry=null;
@@ -909,14 +988,17 @@ function setup(payload,restore=null){
  const controls=node('div',undefined,'cup-row'),n=node('input');n.type='number';n.min=2;n.max=roster.size;n.value=restore?.amount??Math.min(8,roster.size);n.setAttribute('aria-label','Number of random participants');
  controls.append(button('Select all',()=>{chosen=new Set(roster.keys());update();}),button('Clear',()=>{chosen.clear();update();}),n,button('Random selection',()=>{let size=Math.max(2,Math.min(roster.size,Math.floor(Number(n.value)||2)));let a=[...roster.keys()];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}chosen=new Set(a.slice(0,size));update();}));
  const bar=node('div',undefined,'arena-controlbar');bar.append(count,controls);
- const list=rosterList([...roster].map(([id,label])=>({id,label,search:label+' '+universe.get(id)+' '+(portraitKeys.get(id)||'')})),grid,(rows,reset)=>{if(reset)boxes.clear();for(const {id,label} of rows){const l=node('label',undefined,'arena-fighter'),b=node('input');b.type='checkbox';b.setAttribute('aria-label','Select '+label);b.onchange=async()=>{
+ const list=rosterList([...roster].map(([id,label])=>({id,label,search:label+' '+universe.get(id)+' '+(portraitKeys.get(id)||'')})),grid,(rows,reset)=>{
+ if(reset){boxes.clear();}
+ for(const {id,label} of rows){const l=node('label',undefined,'arena-fighter'),b=node('input');b.type='checkbox';b.setAttribute('aria-label','Select '+label);b.onchange=async()=>{
  const key=portraitKeys.get(id);
  if(b.checked&&preview&&!installed.has(key)){
   b.checked=false;
   if(!await ensureFighters([key]))return;
   b.checked=true;
  }
- if(b.checked)chosen.add(id);else chosen.delete(id);update();
+ if(b.checked){chosen.add(id);}else{chosen.delete(id);}
+ update();
 };l.append(b);fillFighterCard(l,portraitFor(id),label,universe.get(id));lockCard(l,portraitKeys.get(id));grid.append(l);boxes.set(id,b);}},update);
  content.append(modes,hint,node('h2','Select your fighters'),bar,list.bar,grid);
  const opts=node('div',undefined,'cup-row'),[wl,w]=selectField('Format',[[2,'Best of 3'],[1,'Best of 1'],[3,'Best of 5']]),[tl,t]=selectField('Round timer',[[99,'99 sec'],[60,'60 sec'],[120,'120 sec'],[240,'240 sec']]),[sl,s]=selectField('Seeding',[['random','Random'],['manual','Selection order']]),[rl,reps]=selectField('Lab repeats per pair',[[2,'2 · alternating sides'],[4,'4 · alternating sides']]);
@@ -928,7 +1010,18 @@ function setup(payload,restore=null){
  if(validCheckpoint(checkpoint)){const cp=checkpoint;const resume=button(`Resume saved Cup · ${cp.results.length}/${cp.seeds.length-1}`,async()=>{
  if(preview&&!await ensureFighters(cp.seeds.map(id=>portraitKeys.get(id))))return;
  resumePending=JSON.parse(JSON.stringify(cp));cupRules={wins:cp.wins,seconds:cp.seconds};extraMode='cup';command=`start|${cp.wins}|${cp.seconds}|8|manual|${cp.seeds.join(',')}`;cover('Restoring saved tournament');hide();},'primary');content.append(resume);}else if(checkpoint)content.append(node('p','A saved Cup exists but its roster no longer matches this build. Start a new Cup.','cup-muted'));actions.append(button('Back',cancel),button('Battle intelligence',()=>{const saved=state();showStats(()=>setup(payload,saved));}),button('Lab history',()=>{const saved=state();show('Balance Laboratory','Historical balance test results');renderLab();const r=node('div',undefined,'cup-actions');r.append(button('Back',()=>setup(payload,saved),'primary'));content.append(r);}),start);content.append(actions);
- function update(){const ids=[...chosen];let pairs=0;for(let i=0;i<ids.length;i++)for(let j=i+1;j<ids.length;j++){const a=universe.get(ids[i]),b=universe.get(ids[j]);if(mode.value==='lab'||(a!=='Unassigned'&&b!=='Unassigned'&&a!==b))pairs++;}const fixtures=mode.value==='lab'?pairs*Number(reps.value):mode.value==='wars'?pairs:Math.max(0,ids.length-1);count.textContent=`${chosen.size} / ${roster.size} selected · ${mode.value==='power'?'2v2 heats':fixtures+' matches'}`;const invalid=chosen.size<2||mode.value==='power'&&chosen.size<4||mode.value==='wars'&&(!pairs||ids.some(id=>universe.get(id)==='Unassigned'));start.disabled=invalid;start.textContent=mode.value==='cup'?'Start Battle of Power Cup':'Start '+modeNames[mode.value];hint.textContent=modeInfo[mode.value][1]+(invalid&&chosen.size>0?(mode.value==='power'?' Select at least 4 fighters.':mode.value==='wars'?' Select fighters from at least two assigned universes.':' Select at least 2 fighters.'):'');sl.hidden=mode.value!=='cup';rl.hidden=mode.value!=='lab';for(const [key,b] of modeButtons)b.setAttribute('aria-pressed',String(key===mode.value));for(const [id,b] of boxes)b.checked=chosen.has(id);}
+ function update(){
+  const modeKey=mode.value;
+  const info=competitionSelection(chosen,universe,modeKey,Number(reps.value));
+  count.textContent=chosen.size+' / '+roster.size+' selected · '+info.description;
+  start.disabled=!!info.warning;
+  start.textContent=modeKey==='cup'?'Start Battle of Power Cup':'Start '+modeNames[modeKey];
+  hint.textContent=modeInfo[modeKey][1]+(chosen.size?info.warning:'');
+  sl.hidden=modeKey!=='cup';
+  rl.hidden=modeKey!=='lab';
+  for(const [key,b] of modeButtons){b.setAttribute('aria-pressed',String(key===modeKey));}
+  for(const [id,b] of boxes){b.checked=chosen.has(id);}
+ }
  reps.onchange=update;list.render();resumeRecycledCup();
 }
 function actions(txt='Cancel cup'){const row=node('div',undefined,'cup-actions');row.append(button(txt,cancel,txt==='Return to menu'?'primary':''));content.append(row);}
@@ -940,7 +1033,19 @@ function updateFullButton(){const b=document.getElementById('bop-home-fullscreen
 function stopFullGesture(){document.removeEventListener('click',fullGesture,true);document.removeEventListener('keydown',fullGesture,true);}
 async function enterFull(){if(!fullWanted||fullPending||document.fullscreenElement||!document.documentElement.requestFullscreen)return;fullPending=true;try{await document.documentElement.requestFullscreen();stopFullGesture();}catch{}finally{fullPending=false;updateFullButton();}}
 function fullGesture(e){if(!e.isTrusted||e.target?.closest?.('#bop-home-fullscreen'))return;if(fullWanted&&!document.fullscreenElement)void enterFull();}
-function initFull(){if(fullInitialized)return;fullInitialized=true;if(!document.fullscreenEnabled||!document.documentElement.requestFullscreen)return;document.addEventListener('fullscreenchange',()=>{if(document.fullscreenElement){stopFullGesture();}else if(!fullPending){fullWanted=false;stopFullGesture();}updateFullButton();});document.addEventListener('click',fullGesture,true);document.addEventListener('keydown',fullGesture,true);if(navigator.userActivation?.isActive)void enterFull();}
+function initFull(){
+ if(fullInitialized)return;
+ fullInitialized=true;
+ if(!document.fullscreenEnabled||!document.documentElement.requestFullscreen)return;
+ document.addEventListener('fullscreenchange',()=>{
+  if(document.fullscreenElement){stopFullGesture();}
+  else if(!fullPending){fullWanted=false;stopFullGesture();}
+  updateFullButton();
+ });
+ document.addEventListener('click',fullGesture,true);
+ document.addEventListener('keydown',fullGesture,true);
+ if(navigator.userActivation?.isActive)void enterFull();
+}
 async function toggleFull(){if(fullPending)return;try{if(document.fullscreenElement){fullWanted=false;stopFullGesture();await document.exitFullscreen();}else{fullWanted=true;await enterFull();}}catch{}finally{updateFullButton();}}
 const findHomeFighter=id=>homeRoster.find(f=>f.id===id);
 function validHomePalette(id,pal){return pal===0||!!findHomeFighter(id)?.pals.includes(pal);}
@@ -983,7 +1088,11 @@ function progressDialog(){
  const dialog=node('dialog',undefined,'download-dialog');
  const title=node('strong','Checking saved files…'),bar=node('progress'),stop=button('Cancel',cancelInstall);
  let cancelled=false;
- function cancelInstall(){cancelled=true;stop.disabled=true;stop.textContent='Stopping…';BOPAssets.cancelOffline();}
+ function cancelInstall(){
+  cancelled=true;
+  stop.disabled=true;
+  stop.textContent='Stopping…';
+ }
  dialog.addEventListener('cancel',e=>{e.preventDefault();cancelInstall();});
  dialog.append(title,bar,stop);document.body.append(dialog);dialog.showModal();
  return {dialog,title,bar,get cancelled(){return cancelled;}};
@@ -1006,7 +1115,7 @@ async function ensureFighters(list){
    const result=await BOPAssets.saveOffline(plan,saved=>{
     ui.bar.value=saved;
     ui.title.textContent=BOPAssets.mib(saved)+' of '+BOPAssets.mib(plan.total);
-   });
+   },()=>ui.cancelled);
    if(result.cancelled)return false;
   }
   for(const key of keys)installed.add(key);
@@ -1079,12 +1188,15 @@ function quickPicker(){
  lineup.append(slots[0],node('strong','VS','cup-vs'),slots[1]);content.append(lineup);
  const bar=node('div',undefined,'arena-controlbar select-bar'),heading=node('h2'),count=node('span',undefined,'arena-count');bar.append(heading,count);content.append(bar);
  const scroller=node('div',undefined,'select-scroll');scroller.tabIndex=0;scroller.setAttribute('role','region');scroller.setAttribute('aria-label','Fighter roster');const grid=node('div',undefined,'arena-roster'),cards=new Map();scroller.append(grid);content.append(scroller);
- const list=rosterList(homeRoster.map(f=>({...f,search:f.label+' '+f.universe+' '+f.key})),grid,(rows,reset)=>{if(reset)cards.clear();for(const f of rows){const b=button('',async()=>{
+ const list=rosterList(homeRoster.map(f=>({...f,search:f.label+' '+f.universe+' '+f.key})),grid,(rows,reset)=>{
+ if(reset){cards.clear();}
+ for(const f of rows){const b=button('',async()=>{
  if(preview&&!installed.has(f.key)&&!await ensureFighters([f.key]))return;
- if(side===0){if(homeA!==f.id)homeRules.pal[0]=0;homeA=f.id;if(homeB===null)side=1;}else{if(homeB!==f.id)homeRules.pal[1]=0;homeB=f.id;if(homeA===null)side=0;}update();},'arena-fighter home-pick');b.dataset.id=f.id;b.setAttribute('aria-label',f.label);const check=fillFighterCard(b,portrait(f.key,f.label),f.label,f.universe);lockCard(b,f.key);grid.append(b);cards.set(f.id,{b,check});}},update);content.insertBefore(list.bar,scroller);
+ if(side===0){if(homeA!==f.id)homeRules.pal[0]=0;homeA=f.id;if(homeB===null)side=1;}else{if(homeB!==f.id)homeRules.pal[1]=0;homeB=f.id;if(homeA===null)side=0;}update();},'arena-fighter home-pick');b.dataset.id=f.id;b.setAttribute('aria-label',f.label);const check=fillFighterCard(b,portrait(f.key,f.label),f.label,f.universe);lockCard(b,f.key);grid.append(b);cards.set(f.id,{b,check});}},update);scroller.before(list.bar);
  if(!homeRoster.length)scroller.append(node('p','No playable fighters are available. Return to the home menu.','cup-muted'));
  const footer=node('div',undefined,'arena-footer select-footer'),tools=node('div',undefined,'select-tools');
- const launch=button(homeMode==='watch'?'Watch battle':homeMode==='training'?'Start training':'Start fight',async()=>{
+ const launchText={watch:'Watch battle',training:'Start training'};
+ const launch=button(launchText[homeMode]||'Start fight',async()=>{
   if(launch.disabled||!homeMatchReady())return;
   const ids=[homeA,homeB];
   if(homeRules.team!=='single')ids.push(...homeRules.partners);
@@ -1100,7 +1212,7 @@ function quickPicker(){
   if(preview&&!await ensureFighters([a.key,b.key]))return;
   homeA=a.id;homeB=b.id;homeRules.pal=[0,0];side=1;update();}));
  const advanced=button('More options',()=>{homeScroll=scroller.scrollTop;homeAdvanced();});tools.append(advanced);footer.append(tools,launch);content.append(footer);
- const rulesSummary=node('p',undefined,'match-summary cup-muted');content.insertBefore(rulesSummary,bar);
+ const rulesSummary=node('p',undefined,'match-summary cup-muted');bar.before(rulesSummary);
  function update(){const ready=homeMatchReady();heading.textContent='Select '+titleOf(side);count.textContent=(ready?'Ready · ':'')+(Number(!!findHomeFighter(homeA))+Number(!!findHomeFighter(homeB)))+ ' / 2 selected';
   for(const [i,b] of slots.entries()){const id=i===0?homeA:homeB;const f=homeRoster.find(x=>x.id===id);if(slotValues[i]!==id){slotValues[i]=id;b.replaceChildren();if(f)b.append(portrait(f.key,f.label));b.append(node('small',titleOf(i)),node('strong',f?f.label:'Choose fighter'));}b.classList.toggle('active',i===side);b.setAttribute('aria-pressed',String(i===side));}
   for(const [id,{b,check}] of cards){const a=id===homeA,c=id===homeB;const selected=a||c;b.setAttribute('aria-pressed',String(selected));b.classList.toggle('picked',selected);check.textContent=a&&c?'1+2':a?'P1':c?'P2':'✓';b.dataset.side=a&&c?'both':a?'one':c?'two':'';}
@@ -1110,7 +1222,41 @@ function quickPicker(){
  list.render();scroller.scrollTop=homeScroll;
 }
 let lastLaunchError=null;
-function homeOpen(payload){flightFinish(battleExitPending?'interrupted':'engine-return');window.BOP33SafeMode=false;unlockBattle();uncover();battleControls(false);homeCommand='';homeRoster=[];homeStages=[];for(const row of payload.split('\n').filter(Boolean)){const [id,label,universe,key,pals]=row.split('\t');if(id==='@stage'){const n=Number(label);if(Number.isInteger(n)&&n>0&&universe)homeStages.push({id:n,label:universe});continue;}const n=Number(id);if(Number.isInteger(n)&&n>=0&&label)homeRoster.push({id:n,label,universe:universe||'Unassigned',key,pals:(pals||'').split(',').map(Number).filter(x=>Number.isInteger(x)&&x>0)});}engineReady=true;if(awaitingEngine){dispatchPending();return 'ok';}if(lastLaunchError&&homeModes[homeMode]&&homeA!==null&&homeB!==null){const error=lastLaunchError;lastLaunchError=null;quickPicker();content.insertBefore(node('p',error,'cup-muted'),content.children[3]||null);}else{lastLaunchError=null;homeDashboard();}initFull();if(memoryResumeToken())homeCommand='randomtest';return 'ok';}
+function readHomeRoster(payload){
+ homeRoster=[];
+ homeStages=[];
+ for(const row of payload.split('\n').filter(Boolean)){
+  const [id,label,universe,key,pals]=row.split('\t');
+  if(id==='@stage'){
+   const stage=Number(label);
+   if(Number.isInteger(stage)&&stage>0&&universe)homeStages.push({id:stage,label:universe});
+   continue;
+  }
+  const ref=Number(id);
+  if(!Number.isInteger(ref)||ref<0||!label)continue;
+  const palettes=(pals||'').split(',').map(Number).filter(x=>Number.isInteger(x)&&x>0);
+  homeRoster.push({id:ref,label,universe:universe||'Unassigned',key,pals:palettes});
+ }
+}
+function homeOpen(payload){
+ flightFinish(battleExitPending?'interrupted':'engine-return');
+ window.BOP33SafeMode=false;
+ unlockBattle();uncover();battleControls(false);homeCommand='';
+ readHomeRoster(payload);
+ engineReady=true;
+ if(awaitingEngine){dispatchPending();return 'ok';}
+ const error=lastLaunchError;
+ lastLaunchError=null;
+ if(error&&homeModes[homeMode]&&homeA!==null&&homeB!==null){
+  quickPicker();
+  content.insertBefore(node('p',error,'cup-muted'),content.children[3]||null);
+ }else{
+  homeDashboard();
+ }
+ initFull();
+ if(memoryResumeToken())homeCommand='randomtest';
+ return 'ok';
+}
 
 window.BOPCupUI=(action,payload='')=>{try{if(action==='displayMode')return window.BOPAssets.display.pacing;
  if(action==='displayStats'){window.BOPAssets.displayStats(payload);return '';}
