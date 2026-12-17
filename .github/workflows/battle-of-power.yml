@@ -645,6 +645,11 @@ jobs:
       # For a lightweight deployment, warm the native cache here while
       # publish verifies the remote assets. Full deployments already have
       # these files on the publisher, which saves them without a second download.
+      - name: Free runner space before downloading the full native archive
+        if: needs.promotion.outputs.asset_deploy == 'false'
+        # The two conversion caches are already saved. Keeping both the tar
+        # and extracted copies competes with site.tar and its extracted tree.
+        run: rm -rf -- _handoff/cache.tar .bop-media-cache .bop-range-cache
       - uses: actions/download-artifact@v4
         if: needs.promotion.outputs.asset_deploy == 'false'
         with:
@@ -655,6 +660,7 @@ jobs:
       - name: Verify full native qualification artifact
         if: needs.promotion.outputs.asset_deploy == 'false'
         env:
+          GH_TOKEN: ${{ github.token }}
           BOP_PROMOTION_RECEIPT: ${{ needs.promotion.outputs.receipt }}
         run: |
           python3 tools/build-promotion-v4.py unpack_native

@@ -1,0 +1,347 @@
+/* Shared by startup, menus and the in-game HTML overlays. All assets ship offline. */
+@font-face {
+  font-family: BopDisplay;
+  src: url('BarlowCondensed-BlackItalic.woff') format('woff');
+  font-display: swap;
+}
+:root {
+  --display: BopDisplay,Impact,sans-serif;
+  --navy: #0e2846;
+  --ocean: #116cab;
+  --frost: #eaf5ff;
+  --edge-blue: #ccdfef;
+  --rise: 0 3px 0 #c9dded,0 5px 12px #2c5a8810;
+  --action: linear-gradient(117deg,transparent 58%,#ffffff32 58% 66%,transparent 66% 68%,#ffffff30 68% 70%,transparent 70%),
+    linear-gradient(110deg,#a1e6ff,#61baff);
+  --paper: radial-gradient(#9ab9d42b 1px,transparent 1.2px) 0 0/8px 8px,linear-gradient(#f8fcff,#e9f2fa);
+}
+body #bop-cup-ui, #bop-dialog, body #bop-tools, body .download-dialog {
+  --muted:#49637c; --gold:var(--ocean); --line:var(--edge-blue);
+  color:var(--navy); color-scheme:light;
+}
+body #bop-cup-ui {background:var(--paper); background-attachment:fixed}
+body #bop-cup-ui:not(.arena-select,.glacier-home) {
+  padding: max(12px,env(safe-area-inset-top)) max(clamp(10px,3vw,34px),env(safe-area-inset-right))
+    max(10px,env(safe-area-inset-bottom)) max(clamp(10px,3vw,34px),env(safe-area-inset-left));
+}
+body #bop-cup-ui .arena-top {border-color:var(--line)}
+body #bop-cup-ui .cup-kicker,body #bop-cup-ui .arena-live {color:#24577e;letter-spacing:.09em}
+body #bop-cup-ui .arena-live:before {background:#24aeff;box-shadow:0 0 7px #56c3ff}
+body #bop-cup-ui h1,body #bop-cup-ui h2,#bop-dialog h2 {
+  font:clamp(32px,5vw,52px)/1 var(--display);letter-spacing:0;text-transform:uppercase;
+  color:var(--navy);text-shadow:none;
+}
+body #bop-cup-ui h2 {font-size:24px}
+body #bop-cup-ui :is(button,select,input[type=number]),#bop-dialog button,
+body #bop-tools :is(button,a,select),body #bop-battle-recovery button,body .download-dialog button {
+  background:white;border:1px solid var(--edge-blue);border-radius:12px;min-height:44px;
+  box-shadow:0 2px 0 #c5dbec80;color:var(--navy);font:750 14px system-ui;
+  cursor:pointer;touch-action:manipulation;box-sizing:border-box;
+}
+body #bop-cup-ui button.primary,#bop-dialog button.primary {
+  background:var(--action);color:var(--navy);box-shadow:inset 0 -3px #399fe3;
+  border:0;font:22px/1 var(--display);text-transform:uppercase;letter-spacing:.02em;
+}
+body #bop-cup-ui :is(button,summary,input):focus-visible,body #bop-cup-ui label:focus-within,#bop-dialog button:focus-visible {
+  outline:3px solid #217bc0;outline-offset:-3px;
+}
+body #bop-cup-ui .arena-footer {
+  background:#fffffffa;border:1px solid var(--line);border-radius:17px;
+  padding:7px 8px max(8px,env(safe-area-inset-bottom));box-shadow:0 -5px 22px #1b416014;
+}
+body #bop-cup-ui .arena-footer:not(.select-footer) {
+  margin-top:12px;flex-wrap:nowrap;
+}
+body #bop-cup-ui .arena-footer:not(.select-footer) button.primary {
+  flex:1;padding:10px 6px;min-width:0;font-size:clamp(16px,5.1vw,22px);
+}
+body #bop-cup-ui .arena-footer.select-footer {border-radius:0;border-width:1px 0 0}
+
+/* A tournament ticket, then the three individual battle modes. */
+body #bop-cup-ui.glacier-home .mode-dock {
+  grid-template-columns:1.7fr 1fr 1fr 1fr;align-items:stretch;gap:7px;
+  border-radius:22px;background:linear-gradient(#fff,#f9fcff);
+  box-shadow:0 10px 26px #28598631,inset 0 0 0 1px #fff,0 0 0 1px #bfd8ea;
+}
+body #bop-cup-ui.glacier-home .mode-dock button {
+  position:relative;overflow:hidden;height:clamp(64px,10vh,102px);border-radius:15px;
+  border:1px solid #c7daea;box-shadow:inset 0 -3px #cedfee,0 2px 4px #2a588916;
+  background:linear-gradient(117deg,transparent 65%,#fff9 65% 70%,transparent 70% 72%,#fff9 72% 74%,transparent 74%),
+    linear-gradient(#fff,#e9f3fc);
+  transition:transform .14s,filter .14s;
+}
+body #bop-cup-ui.glacier-home .mode-dock button[data-mode=randomtest] {
+  display:flex;flex-direction:column;align-items:flex-start;justify-content:center;
+  padding:0 0 0 4%;gap:3px;isolation:isolate;
+  background:#b3e9ff url('cup.webp') right 45%/auto 118% no-repeat;
+  border-color:#78c6fb;box-shadow:inset 0 -4px #148add99,0 3px 9px #209de72b;
+}
+body #bop-cup-ui.glacier-home .mode-dock button[data-mode=randomtest]:before {
+  content:'';position:absolute;inset:0;z-index:-1;
+  background:linear-gradient(105deg,#d8f6ff 3%,#b5ecff 29%,#a4e6ff00 65%);
+}
+body #bop-cup-ui.glacier-home .mode-dock button[data-mode=randomtest] strong {
+  font-size:clamp(19px,min(2.6vw,4.4vh),45px);text-shadow:1px 2px 0 #fff8;letter-spacing:-.01em;
+}
+body #bop-cup-ui .mode-dock [data-mode=randomtest] small {
+  font:850 clamp(8px,.75vw,13px)/1.2 system-ui;letter-spacing:.06em;text-transform:uppercase;color:#184a72;
+}
+body #bop-cup-ui.glacier-home .mode-dock button[data-mode=randomtest]:after,
+body #bop-cup-ui.glacier-home .mode-dock [data-mode=randomtest] .home-symbol {display:none}
+body #bop-cup-ui.glacier-home .mode-dock button[data-mode=freebattle] {
+  background:var(--action);border-color:#6abaf6;box-shadow:inset 0 -3px #329fe6;
+}
+body #bop-cup-ui.glacier-home .mode-dock [data-mode=freebattle]:after {
+  content:'';width:.8em;height:.6em;background:currentColor;
+  clip-path:polygon(0 39%,64% 39%,46% 0,66% 0,100% 50%,66% 100%,46% 100%,64% 61%,0 61%);
+}
+@media (orientation:portrait),(max-width:560px) {
+  body #bop-cup-ui.glacier-home .mode-dock {grid-template-columns:1fr 1fr}
+  body #bop-cup-ui.glacier-home .mode-dock button {height:clamp(48px,6.5vh,77px)}
+  body #bop-cup-ui.glacier-home .mode-dock button[data-mode=watch] {grid-column:auto}
+  body #bop-cup-ui.glacier-home .mode-dock button[data-mode=freebattle] {grid-column:1/-1;font-size:clamp(24px,6.8vw,36px)}
+  body #bop-cup-ui.glacier-home .mode-dock button[data-mode=randomtest] {
+    height:clamp(74px,11.8vh,140px);background-size:auto 115%;padding-left:5%;
+  }
+  body #bop-cup-ui.glacier-home .mode-dock button[data-mode=randomtest] strong {font-size:clamp(27px,8vw,52px)}
+  body #bop-cup-ui .mode-dock [data-mode=randomtest] small {font-size:clamp(8px,2.1vw,12px)}
+}
+@media (max-height:480px) and (orientation:landscape) {
+  body #bop-cup-ui.glacier-home .mode-dock {grid-template-columns:1.72fr 1fr 1fr 1fr;gap:4px}
+  body #bop-cup-ui.glacier-home .mode-dock button:nth-child(n) {height:clamp(48px,15vh,74px);grid-column:auto;font-size:2.52vw}
+  body #bop-cup-ui.glacier-home .mode-dock button[data-mode=randomtest] strong {font-size:3.05vw}
+  body #bop-cup-ui .mode-dock [data-mode=randomtest] small {display:none}
+}
+
+/* Selection and confirmations share one keyboard-accessible dialog. */
+#bop-dialog[hidden], select.bop-option-model {display:none!important}
+#bop-dialog {
+  position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;
+  background:#08274e75;backdrop-filter:blur(6px);padding:14px;box-sizing:border-box;touch-action:pan-y;
+}
+#bop-dialog .bop-dialog-card, body .download-dialog,body #bop-battle-recovery {
+  box-sizing:border-box;width:min(100%,460px);max-height:88dvh;
+  background:linear-gradient(145deg,#e4f6ff,#fff 35%,#f9fcff);border:1px solid #fff;
+  border-radius:23px;padding:20px;color:var(--navy);box-shadow:0 22px 68px #102f5866;
+  font:14px/1.5 system-ui;
+}
+#bop-dialog .bop-dialog-card {display:flex;flex-direction:column;overflow:auto}
+#bop-dialog h2 {font-size:30px;margin:6px 0 16px}
+#bop-dialog small {font:800 10px system-ui;letter-spacing:.14em;color:#236293}
+#bop-dialog p,body #bop-battle-recovery p {color:#425f79;overflow-wrap:anywhere;margin:0 0 15px}
+#bop-dialog .bop-dialog-actions {display:flex;gap:8px;justify-content:flex-end;padding-top:10px}
+#bop-dialog .bop-dialog-actions button {flex:1;min-width:0;padding:9px}
+#bop-dialog :is(.universe-list,.option-list) {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:8px;overflow:auto;
+  overscroll-behavior:contain;min-height:66px;padding:2px 4px 5px;
+}
+#bop-dialog .universe-list {grid-template-columns:repeat(2,minmax(0,1fr))}
+#bop-dialog .bop-option {
+  display:flex;align-items:center;text-align:left;gap:9px;min-width:0;
+  padding:11px;border-radius:12px;overflow-wrap:anywhere;
+}
+#bop-dialog .universe-list button {
+  background:linear-gradient(110deg,color-mix(in srgb,var(--accent) 23%,white),white);
+  border-color:color-mix(in srgb,var(--accent) 65%,white);padding:10px 7px;font-size:13px;
+}
+#bop-dialog .bop-option[aria-selected=true] {background:#d3efff;box-shadow:0 0 0 2px #209aed;color:#0e4977}
+#bop-dialog .bop-option[aria-selected=true]:after {content:'';width:8px;height:8px;flex:none;border-radius:50%;background:#0783d3;margin-left:auto}
+.universe-mark {
+  display:inline-grid;place-items:center;flex:none;border-radius:50%;width:36px;height:36px;
+  background:linear-gradient(150deg,white -22%,var(--accent) 66%);box-shadow:inset 0 -2px #082c5224,0 2px 4px #0f446121;
+  color:#102d47;
+}
+.universe-mark svg {display:block;width:68%;height:68%}
+body #bop-cup-ui .bop-option-trigger,body #bop-tools .bop-option-trigger {
+  width:100%;display:flex;align-items:center;gap:7px;min-width:0;
+  padding:9px 12px;text-align:left;background:#eef5fc;border-radius:10px;box-shadow:none;
+}
+.bop-option-trigger span:last-child {flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bop-option-trigger:after {
+  content:'';flex:none;width:6px;height:6px;transform:rotate(45deg);margin:0 3px 4px;
+  border:solid currentColor;border-width:0 2px 2px 0;
+}
+body #bop-cup-ui .roster-search .bop-option-trigger {width:min(46%,225px);flex:none;font-size:14px;padding:5px 8px}
+body #bop-cup-ui .roster-search .universe-mark {height:25px;width:25px}
+@media(max-width:370px) {
+  #bop-dialog .bop-dialog-card {padding:14px}
+  #bop-dialog .universe-list button {gap:5px;font-size:12px}
+  .universe-mark {width:29px;height:29px}
+  body #bop-cup-ui .roster-search .bop-option-trigger {width:49%;font-size:12px;gap:4px}
+}
+
+/* Universe colours stay on the card edge. Blue tags and checkmarks show selection. */
+body #bop-cup-ui .arena-roster .arena-fighter {
+  display:flex;flex-direction:column;justify-content:flex-start;gap:0;
+  min-width:0;min-height:0;aspect-ratio:auto;padding:0;border-radius:12px;
+  background:color-mix(in srgb,var(--accent) 12%,white);
+  border:2px solid var(--accent);box-shadow:0 3px 7px #12365a14;contain-intrinsic-size:auto 152px;
+}
+body #bop-cup-ui .arena-roster .arena-fighter .arena-portrait {
+  position:static;display:block;width:100%;height:auto;aspect-ratio:1;object-fit:cover;border-radius:9px;filter:none;
+}
+body #bop-cup-ui .arena-roster .arena-fighter .arena-info {
+  min-width:0;position:static;display:grid;align-content:center;flex:1;width:100%;
+  background:none;min-height:32px;text-align:center;padding:4px 2px;color:var(--navy);
+}
+body #bop-cup-ui .arena-roster .arena-info strong {font:clamp(15px,1.35vw,21px)/1 var(--display);letter-spacing:.01em}
+body #bop-cup-ui .arena-roster .arena-info small,
+body #bop-cup-ui .arena-fighter:has(input:not(:checked)) .arena-check {display:none}
+body #bop-cup-ui .arena-roster .arena-fighter:is(.picked,:has(input:checked)) {
+  border-color:#1389dd;box-shadow:0 0 0 1px #1389dd,0 4px 12px #1688e54d;background:#d6efff;
+}
+body #bop-cup-ui .arena-roster .arena-fighter:has(input:checked) .arena-check {
+  display:grid;place-items:center;background:#137ecc;color:white;border:2px solid white;
+  height:24px;width:24px;border-radius:50%;right:4px;top:4px;
+}
+body #bop-cup-ui .arena-roster .needs-download .download-lock {
+  background:#10233fc9;border-color:#ffffffaa;color:white;backdrop-filter:blur(3px);
+}
+@media(hover:hover){
+  body #bop-cup-ui .arena-roster .arena-fighter:hover {border-color:var(--ocean)}
+}
+
+/* Competition selection, bracket and results. */
+body #bop-cup-ui.competition-setup h1 {
+  background:linear-gradient(103deg,#c1eaff 12%,transparent 55%),#c1eaff url('cup.webp') right 40%/auto 136% no-repeat;
+  border:1px solid #9fdafe;box-shadow:var(--rise);border-radius:17px;
+  font-size:clamp(30px,6vw,64px);padding:clamp(16px,3vh,36px) 4%;
+  text-shadow:1px 2px #fff9;
+}
+body #bop-cup-ui .arena-mode {
+  position:relative;isolation:isolate;
+  background:#fff;border:2px solid white;border-radius:14px;padding:0;
+  display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:0;
+  min-height:0;box-shadow:var(--rise);text-align:left;overflow:hidden;
+}
+body #bop-cup-ui .arena-mode .arena-mode-art {
+  position:relative;inset:auto;z-index:0;display:flex;overflow:hidden;
+  height:clamp(68px,16vw,146px);background:white;isolation:isolate;
+}
+body #bop-cup-ui .arena-mode .arena-mode-art img {
+  position:static;width:54%;height:100%;object-position:50% 34%;object-fit:cover;
+  filter:none;opacity:1;transform:none;flex:none;
+}
+body #bop-cup-ui .arena-mode .arena-mode-art img+img {margin-left:-8%;transform:scaleX(-1);clip-path:polygon(0 0,84% 0,100% 100%,0 100%)}
+body #bop-cup-ui .arena-mode .arena-mode-art:after {
+  content:'';position:absolute;inset:0;background:white;clip-path:polygon(53% 0,55% 0,47% 100%,45% 100%);
+}
+body #bop-cup-ui .arena-mode strong {
+  text-transform:uppercase;font:clamp(16px,2.4vw,29px)/1 var(--display);text-shadow:none;color:var(--navy);
+  letter-spacing:0;max-width:100%;margin:7px 8px 0;
+}
+body #bop-cup-ui .arena-mode small {margin:3px 8px 8px;font:700 clamp(10px,1vw,13px)/1.1 system-ui;color:#476583;text-transform:none;letter-spacing:0}
+body #bop-cup-ui .arena-mode[aria-pressed=true] {border-color:#1589df;background:#d4f0ff;box-shadow:0 3px 12px #128be547}
+body #bop-cup-ui .arena-mode[aria-pressed=true]:after {content:'SELECTED';position:absolute;top:6px;left:7px;background:#137dc7;color:white;letter-spacing:.04em;font:800 9px system-ui;border-radius:5px;padding:3px 6px}
+body #bop-cup-ui .mode-hint {color:#354f6a;font-size:13px;line-height:1.35;margin:13px 0}
+body #bop-cup-ui .arena-options {background:white;border-color:var(--line);border-radius:12px;margin:10px 0}
+body #bop-cup-ui .arena-options summary {color:var(--ocean);letter-spacing:.05em;font-size:13px;padding:2px}
+body #bop-cup-ui .record-actions {margin:10px 0 0;display:flex;gap:8px}
+body #bop-cup-ui .record-actions button {flex:1}
+body #bop-cup-ui .arena-count {color:#245379}
+body #bop-cup-ui .arena-controlbar .cup-row {gap:5px}
+body #bop-cup-ui .arena-controlbar button {padding:6px 8px;font-size:12px}
+body #bop-cup-ui .arena-controlbar input[type=number] {font:700 16px system-ui;padding:3px;width:50px;text-align:center}
+body #bop-cup-ui.competition-setup .roster-search {
+  display:flex;align-items:center;gap:7px;position:sticky;top:0;z-index:3;
+  flex-wrap:nowrap;padding:6px 0;background:#eef6fc;
+}
+body #bop-cup-ui.competition-setup .roster-search .home-symbol {
+  width:18px;height:18px;left:10px;top:50%;transform:translateY(-50%);color:#3f709d;filter:none;z-index:1;opacity:1;pointer-events:none;
+}
+body #bop-cup-ui.competition-setup .roster-search input {
+  padding-left:34px;font:600 16px system-ui;color:var(--navy);background:white;
+  border:1px solid var(--line);height:44px;border-radius:10px;
+}
+body #bop-cup-ui.competition-setup .roster-search input::placeholder {color:var(--muted)}
+body #bop-cup-ui.competition-setup .arena-roster {grid-template-columns:repeat(auto-fill,minmax(min(28%,126px),1fr));gap:clamp(7px,1vw,14px)}
+@media(max-width:650px) {
+  body #bop-cup-ui.competition-setup .roster-search .cup-muted:not(.no-results) {position:absolute;clip-path:inset(50%);width:1px;height:1px}
+  body #bop-cup-ui.competition-setup .roster-search .no-results {position:absolute;top:100%;background:var(--frost);padding:3px}
+  body #bop-cup-ui.competition-setup .arena-roster:empty {min-height:50px}
+  body #bop-cup-ui .arena-controlbar .cup-row {display:grid;grid-template-columns:auto auto 44px 1fr;width:100%}
+  body #bop-cup-ui .arena-controlbar input[type=number] {width:44px}
+  body #bop-cup-ui .arena-controlbar button {padding:5px;font-size:12px}
+  body #bop-cup-ui.competition-setup .arena-footer {padding:6px}
+}
+@media(max-height:500px) and (orientation:landscape) {
+  body #bop-cup-ui.competition-setup .arena-modes {grid-template-columns:repeat(4,minmax(0,1fr))}
+  body #bop-cup-ui .arena-mode .arena-mode-art {height:64px}
+  body #bop-cup-ui .arena-mode strong {font-size:16px}
+  body #bop-cup-ui.competition-setup h1 {padding-block:10px}
+}
+body #bop-cup-ui :is(.cup-grid .cup-fighter,.cup-bracket-scroll,.cup-tile) {color:var(--navy);background:white;border-color:var(--line)}
+body #bop-cup-ui .cup-bracket-scroll {scrollbar-color:#79b9e5 #fff;background:var(--paper)}
+body #bop-cup-ui :is(.cup-progress,.arena-metric,.cup-line) {background:#d1e0ed}
+body #bop-cup-ui :is(.cup-progress>div,.arena-metric>i,.cup-line.won) {background:linear-gradient(110deg,#73d6ff,#188de4)}
+body #bop-cup-ui .cup-tile.active {border-color:#1689df;box-shadow:0 0 0 2px #8ed8ff,0 4px 15px #107aca36}
+body #bop-cup-ui .cup-tile .cup-tile-head {background:#ecf4fa;color:#39546a}
+body #bop-cup-ui .cup-coltitle,body #bop-cup-ui .cup-slot:is(.lost,.pending) {color:#536e82}
+body #bop-cup-ui .cup-slot {border-color:var(--line)}
+body #bop-cup-ui .cup-slot.win,body #bop-cup-ui .cup-tile.active .cup-tile-head {background:#b7e5ff;color:var(--navy)}
+body #bop-cup-ui :is(.cup-matchup,.cup-champion) {background:linear-gradient(115deg,#a6d9ff,#fff,#c5e9fe);border-color:#91cfff;border-radius:18px}
+body #bop-cup-ui :is(.cup-side,.cup-champion):after {background:linear-gradient(transparent 32%,#ffffffeb 86%)}
+body #bop-cup-ui :is(.cup-side span,.cup-side small,.cup-champion strong,.cup-matchup .cup-vs) {color:var(--navy);text-shadow:none}
+body #bop-cup-ui :is(.cup-side span,.cup-champion strong,.cup-matchup .cup-vs) {font:clamp(19px,3vw,37px)/1 var(--display)}
+
+/* Match rules, settings and download feedback. */
+body #bop-cup-ui .match-option-fighter,body #bop-cup-ui .match-option-fighter:last-child {
+  gap:9px;border:1px solid #acd6f5;border-radius:15px;background:linear-gradient(118deg,#c9eaff,white);box-shadow:var(--rise);
+}
+body #bop-cup-ui .match-option-fighter .arena-portrait {width:clamp(42px,13vw,72px);height:auto;aspect-ratio:1;flex-basis:auto;border-radius:10px}
+body #bop-cup-ui .match-option-label small {color:var(--ocean);font-weight:900}
+body #bop-cup-ui .match-option-label strong {font:clamp(17px,2.4vw,26px)/1 var(--display);text-transform:uppercase}
+body #bop-cup-ui .match-rule-grid label {
+  background:white;color:#325579;border-radius:15px;padding:12px;border-color:var(--line);
+  gap:8px;box-shadow:0 3px 12px #2545640a;min-width:0;
+}
+body #bop-cup-ui .match-rule-grid .bop-option-trigger {font-size:15px}
+body #bop-cup-ui .home-grid .home-tile[data-mode=options] {
+  --tile-accent:#2088dd;background:linear-gradient(120deg,white,#deefff);
+  border-color:var(--line);border-radius:16px;box-shadow:var(--rise);min-height:116px;
+}
+body #bop-cup-ui .home-grid .home-tile:before {background:none}
+body #bop-cup-ui .home-grid .home-tile .home-symbol {opacity:.18;filter:none}
+body #bop-cup-ui .home-grid .home-tile strong {font:clamp(20px,4vw,35px)/1 var(--display);color:var(--navy);text-shadow:none;letter-spacing:0}
+body #bop-cup-ui .home-grid .home-tile small {color:#355372}
+body #bop-cup-ui .home-grid {margin-bottom:14px;flex:none;grid-auto-rows:clamp(140px,22vh,240px)}
+body #bop-tools,body #bop-tools.bop-full-tools {background:var(--paper);border-color:var(--edge-blue);box-shadow:0 10px 28px #092e5230}
+body #bop-tools.bop-full-tools>strong,body .download-dialog strong,body #bop-battle-recovery strong {
+  font:28px/1 var(--display);text-transform:uppercase;display:block;
+}
+body #bop-tools.bop-full-tools :is(button,select,a) {background:white;border-color:var(--edge-blue);color:var(--navy)}
+body :is(#bop-toggle,#bop-battle-exit,#bop-controls-toggle,#bop-battle-rotate) {
+  color:var(--navy);background:#ffffffe8;border-color:#afd6f3;box-shadow:0 3px 10px #0b2d4c35;
+}
+body .download-dialog::backdrop {background:#08274e75;backdrop-filter:blur(5px)}
+body .download-dialog {width:min(86vw,420px)}
+body .download-dialog progress,body #bop-load progress {accent-color:#1199ed;color-scheme:light;height:12px}
+body .download-dialog button {width:100%;padding:10px}
+
+/* The real engine progress UI stays visible during startup and between fights. */
+body #overlay,body #bop-transition {
+  color:var(--navy);background:linear-gradient(#ffffff33,#fffffff5 46%,#e9f6fffa 66%,#daedffaa),
+    url('cover.webp') center 40%/cover no-repeat;
+}
+body #overlay h1,body #bop-transition strong,body #bop-load strong {
+  font:clamp(26px,5vw,48px)/1 var(--display);color:var(--navy);text-transform:uppercase;letter-spacing:0;
+}
+body #overlay #progress-track {background:#bed9ed}
+body #overlay #progress-bar,body #bop-transition i,body #bop-load .bop-rule {background:linear-gradient(90deg,#61d6ff,#128df7)}
+body #bop-transition i {width:min(52vw,320px);height:5px;border-radius:9px}
+body #overlay :is(#status,#credit),body #bop-transition small,body #bop-load small,body #bop-load .bop-kicker {color:var(--ocean)}
+body #bop-load {
+  background:var(--paper);color:var(--navy);border:1px solid #bddbf1;border-radius:21px;
+  box-shadow:0 18px 60px #0c325635;
+}
+body #bop-load strong {font-size:clamp(24px,5vw,36px)}
+body #bop-load .bop-rule {height:3px;border-radius:4px;width:36%;margin:12px auto}
+body #bop-load small {font:600 12px/1.4 system-ui}
+body #bop-version-start a {color:#085da5!important}
+body #bop-version-start {background:white!important;color:var(--navy)!important;border-color:var(--edge-blue)!important}
+@media(prefers-reduced-motion:no-preference){
+  #bop-dialog .bop-dialog-card,body .download-dialog[open] {animation:arena-arrive .2s ease-out}
+  body #bop-transition i {animation:arena-sweep 1s ease-in-out infinite alternate}
+  @keyframes arena-arrive {from{opacity:0;transform:translateY(10px)}}
+  @keyframes arena-sweep {from{transform:scaleX(.45);opacity:.6}}
+}

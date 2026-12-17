@@ -46,9 +46,10 @@ def check_menu(page):
 
     for width, height in SIZES:
         page.set_viewport_size(dict(width=width, height=height))
+        assert page.locator('.mode-dock button').first.get_attribute('data-mode') == 'randomtest'
         fits('.home-tile, .full-toggle')
         button('Fight').tap()
-        fits('.home-slot, .roster-search input, .roster-search select, .select-footer button')
+        fits('.home-slot, .roster-search input, .roster-search button, .select-footer button')
         assert page.locator('.select-scroll').evaluate(
             'el => el.clientHeight >= 80 && el.scrollWidth <= el.clientWidth')
         assert button('Start fight').is_disabled()
@@ -67,9 +68,13 @@ def check_menu(page):
         page.wait_for_function("n => document.querySelectorAll('.home-pick').length > n", arg=count)
 
     search = page.get_by_role('searchbox')
-    universe = page.get_by_label('Filter by universe')
+    universe = page.locator('.roster-search select')
     assert universe.locator('option').all_text_contents() == ['All universes', 'Naruto', 'Other']
-    universe.select_option(label='Naruto')
+    dialog = page.locator('#bop-dialog')
+    button('Filter by universe').tap()
+    assert dialog.locator('.universe-mark svg').count() == 3
+    dialog.get_by_role('button', name='Naruto', exact=True).tap()
+    assert universe.input_value() == 'Naruto'
     search.fill('shanks')
     assert cards.count() == 0 and page.locator('.no-results').is_visible()
     search.fill('pain')
@@ -83,7 +88,8 @@ def check_menu(page):
     page.locator('.slot-painting img').wait_for()
     assert not button('Pain').locator('.download-lock').is_visible()
     assert button('Start fight').is_disabled()
-    universe.select_option('')
+    button('Filter by universe').tap()
+    dialog.get_by_role('button', name='All universes', exact=True).tap()
     search.fill('shanks')
     button('Shanks').tap()
     assert button('Start fight').is_enabled()
@@ -108,6 +114,37 @@ def check_menu(page):
     assert button('Shanks').locator('.arena-check').inner_text() == '1+2'
     button('Start fight').tap()
     assert page.evaluate("BOPCupUI('homePoll')") == 'quick|freebattle|1|1'
+    assert page.locator('#bop-transition').is_visible()
+    page.evaluate('BOPStartEngine()')
+    button('Fight').tap()
+    button('More options').tap()
+    button('Team mode').tap()
+    dialog.get_by_role('button', name='Cancel').tap()
+    button('Apply options').tap()
+    button('Back').tap()
+    button('Competitions').tap()
+    assert page.evaluate("BOPCupUI('homePoll')") == 'randomtest'
+    page.evaluate(r"""BOPCupUI('setup', BOPRoster.map((f, id) =>
+        [id, f.label, f.universe, f.key].join('\t')).join('\n'))""")
+    modes = page.locator('.arena-mode')
+    assert modes.count() == 4
+    modes.nth(2).tap()
+    assert modes.nth(2).get_attribute('aria-pressed') == 'true'
+    page.locator('.arena-options summary').tap()
+    assert button('Lab history').is_visible()
+    button('Random selection').tap()
+    assert page.locator('.arena-count').inner_text().startswith('8 / ')
+    button('Clear').tap()
+    page.locator('#bop-cup-ui').evaluate('el => el.scrollTop = el.scrollHeight')
+    button('Filter by universe').tap()
+    dialog.get_by_role('button', name='Other', exact=True).tap()
+    assert page.locator('.arena-fighter').first.evaluate('el => el.getBoundingClientRect().top < innerHeight')
+    button('Filter by universe').tap()
+    dialog.get_by_role('button', name='Naruto', exact=True).tap()
+    fighter = page.locator('.arena-roster .arena-fighter')
+    assert fighter.count() == 1
+    fighter.tap()
+    assert fighter.locator('input').is_checked()
 
 
 def main():

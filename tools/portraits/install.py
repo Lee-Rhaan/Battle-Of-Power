@@ -40,7 +40,7 @@ def install(site, source=SOURCE):
     # Apply after native cache restoration, before hashing the offline shell.
     theme = ui / 'glacier'
     theme.mkdir(exist_ok=True)
-    for asset in ('cover.webp', 'scenes.webp', 'BarlowCondensed-BlackItalic.woff', 'OFL.txt',
+    for asset in ('cover.webp', 'scenes.webp', 'cup.webp', 'arena.css', 'BarlowCondensed-BlackItalic.woff', 'OFL.txt',
                   *(f'duel-{n}.webp' for n in range(1, 7))):
         shutil.copyfile(source / 'glacier' / asset, theme / asset)
     for path in portraits:

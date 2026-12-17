@@ -314,7 +314,7 @@ class IncrementalBuild(unittest.TestCase):
         original.write_bytes(b'original')
         (ui / images[0].name).write_bytes(b'pack-art')
         self.assertEqual(portraits.install(Path('.')), len(images))
-        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt'):
+        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css'):
             self.assertTrue((ui / 'glacier' / asset).is_file())
         self.assertEqual(original.read_bytes(), b'original')
         paths = [str(p) for p in ui.rglob('*.webp') if p != original]
@@ -325,7 +325,7 @@ class IncrementalBuild(unittest.TestCase):
             for path, start, size in pack['members']:
                 members[Path(path).relative_to(ui)] = data[start:start + size]
         expected = {Path(p.name): p.read_bytes() for p in images}
-        for asset in ('cover.webp', 'scenes.webp', *(f'duel-{n}.webp' for n in range(1, 7))):
+        for asset in ('cover.webp', 'scenes.webp', 'cup.webp', *(f'duel-{n}.webp' for n in range(1, 7))):
             path = Path('glacier') / asset
             expected[path] = (portraits.SOURCE / path).read_bytes()
         self.assertEqual(members, expected)
@@ -396,6 +396,31 @@ class IncrementalBuild(unittest.TestCase):
         self.assertNotEqual(current, expected)
         native.zip_index_path().write_text('truncated')
         self.assertEqual(self.package(), (changed, current))
+
+    def test_native_download_retry_requires_exact_full_digest(self):
+        path = Path("site.tar")
+        path.write_bytes(b"short")
+        r = dict(run=123, site_sha=hashlib.sha256(b"complete").hexdigest(),
+                 tar_sha=hashlib.sha256(b"publish").hexdigest())
+
+        def download(args, **kwargs):
+            self.assertIn("bop-site-123", args)
+            self.assertFalse(path.exists())
+            (Path(args[-1]) / path.name).write_bytes(b"complete")
+
+        with patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"), patch.object(
+                promotion.subprocess, "run", side_effect=download) as retry:
+            promotion.verify_archive(path, r, True)
+            promotion.verify_archive(path, r, True)
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                promotion.verify_archive(path, r, False)
+            retry.assert_called_once()
+            retry.side_effect = lambda args, **kwargs: (Path(args[-1]) / path.name).write_bytes(b"publish")
+            path.write_bytes(b"short")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                promotion.verify_archive(path, r, True)
+            self.assertEqual(retry.call_count, 2)
+            self.assertFalse(path.exists())
 
     def test_only_authenticated_cache_data_can_be_promoted(self):
         archive = Path('_handoff/cache.tar')
