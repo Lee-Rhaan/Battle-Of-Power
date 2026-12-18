@@ -11,6 +11,10 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 - While spectating, use **Match menu → Hide controls** for a clean view. The match menu stays visible so you can restore the controls at any time.
 - After the Cup, save the winner’s poster, review the bracket or play the last three captured finishes. Clips stay in memory in the current tab and disappear on reload or when a new competition starts.
 
+## Fighter visuals
+
+Character selection previews all 203 fighters with illustrated stances. In **Settings → Cinematic director**, select **Enhanced sprites** for contour reconstruction and battle lighting, or **Classic sprites** for the original look. Fights use one style throughout. The [art and animation inventory](docs/fighter-art.md) shows which moves have new drawings and how the build handles incomplete sets.
+
 ## Living arenas
 
 The expansion adds ten locations each for Dragon Ball, Naruto, One Piece, Bleach, Demon Slayer and Jujutsu Kaisen, plus twelve guest locations. Each new arena includes an original AI-generated portrait painting and a separate landscape panorama. The first 27 arena IDs are unchanged.

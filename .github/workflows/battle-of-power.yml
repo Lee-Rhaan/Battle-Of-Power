@@ -258,6 +258,9 @@ jobs:
         run: |
           if [ "$BOP_FORCE_REBUILD" = true ]; then unset BOP_MEDIA_CACHE; fi
           python3 tools/optimize-native.py prepare _fiiight
+      - name: Verify remastered fighter coverage against the installed roster
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
+        run: python3 tools/fighter_art.py _fiiight
       - name: Verify native Go patches
         if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
         run: |

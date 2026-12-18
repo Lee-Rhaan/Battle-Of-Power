@@ -21,6 +21,8 @@ function preference(key,list,initial){
  return initial;
 }
 let quality=preference('detail',modes,1),light=preference('light',lights,0);
+const artModes=['Classic sprites','Enhanced sprites'];
+let art=preference('fighter-art',artModes,1);
 const switches=['Off','On'];
 let music=preference('score',switches,1),replay=preference('replay',switches,1);
 function settings(content){
@@ -41,17 +43,55 @@ function settings(content){
   content.append(section);
  }
  group('Battle detail','detail',modes,quality,i=>quality=i);
+ group('Fighter art','fighter-art',artModes,art,i=>art=i);
  group('Arena lighting','light',lights,light,i=>light=i);
  group('Adaptive music','score',switches,music,i=>music=i);
  group('Instant replay','replay',switches,replay,i=>replay=i);
- content.append(el('small','cup-muted','Replays run on Balanced and Cinematic. Reduced motion disables replays and camera effects.'));
+ content.append(el('small','cup-muted','Enhanced sprites apply the same lighting and contour treatment to stances, moves and transformations. Performance mode uses classic sprites. Reduced motion disables replays and camera effects.'));
+}
+let drawingIndex;
+async function illustrate(slot,key){
+ if(!/^[a-z0-9_-]+$/.test(key))return;
+ try{
+  const selected=slot.firstElementChild;
+  drawingIndex??=fetch('bop-ui/cels/index.json').then(response=>response.json());
+  const frames=(await drawingIndex)[key];
+  if(!frames)return;
+  const [file,rects]=frames;
+  if(!/^[a-z0-9_-]+\.webp$/.test(file)||!rects.length)return;
+  const sheet=new Image();
+  sheet.src='bop-ui/cels/'+file;
+  await sheet.decode();
+  if(!slot.isConnected||slot.firstElementChild!==selected)return;
+  const drawing=el('canvas','slot-drawing');
+  drawing.setAttribute('aria-hidden','true');
+  drawing.width=520;
+  drawing.height=560;
+  const ctx=drawing.getContext('2d');
+  if(!ctx)return;
+  const scale=Math.min(...rects.map(([, ,w,h])=>Math.min(518/w,557/h)));
+  slot.append(drawing);
+  let i=0;
+  function frame(){
+   if(!drawing.isConnected||slot.closest('[hidden]'))return;
+   const [x,y,w,h]=rects[i];
+   ctx.clearRect(0,0,drawing.width,drawing.height);
+   ctx.drawImage(sheet,x,y,w,h,(520-w*scale)/2,558-h*scale,w*scale,h*scale);
+   i=(i+1)%rects.length;
+   if(!motion.matches&&quality>0)setTimeout(frame,165);
+  }
+  frame();
+ }catch{
+  // An uncached illustration never blocks selection or removes the portrait.
+  drawingIndex=null;
+ }
 }
 function filterArenas(list){
  const worlds=new Set(cinema.themes.map(row=>row[1]));
  const filter=el('select','arena-filter');
  filter.setAttribute('aria-label','Filter arenas by universe');
  filter.add(new Option('All universes',''));
- for(const world of [...worlds].sort())filter.add(new Option(world,world));
+ for(const world of [...worlds].sort((a,b)=>a.localeCompare(b,'en')))filter.add(new Option(world,world));
  filter.onchange=()=>{
   for(const button of list.children){
    const tag=button.querySelector('.venue-tag');
@@ -408,7 +448,7 @@ window.BOPArenaFrame=(buffer,names,arena,...view)=>{
   for(const p of players)update(p,words,now,detail);
   const sample=cinema.update(match.stagecraft,players,words,arena,view,now,detail,light);
   paint(now,detail);
-  return 1+detail+(sample?4:0);
+  return 1+detail+(sample?4:0)+(art===0||quality===0?8:0);
  }catch(error){
   end();console.warn('Using native fight display',error);return false;
  }
@@ -417,5 +457,5 @@ window.BOPArenaFrame=(buffer,names,arena,...view)=>{
 function celebrate(...args){
  window.BOPPodium?.(...args,quality>0&&!motion.matches);
 }
-window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,celebrate};
+window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,illustrate,celebrate};
 })();

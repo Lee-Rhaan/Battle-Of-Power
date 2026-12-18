@@ -1,23 +1,126 @@
 #ifdef GL_ES
 uniform bool bopSmooth;
+// Contour strength, contrast, chroma and horizontal light direction.
+// A zero contour selects the unmodified draw path for non-fighter sprites.
+uniform vec4 bopGrade;
+uniform vec4 bopCel;
+uniform vec4 bopRadiance;
 
-// Resolve each palette index separately. Mixing the indices would introduce
-// unrelated costume colours and fetches across tile boundaries cause halos.
-vec4 bopSample(vec2 pixel) {
-    vec2 safePixel = clamp(pixel, vec2(0.0), bopRegion.zw - 1.0);
-    float index = texelFetch(tex, ivec2(bopRegion.xy + safePixel), 0).r;
-    vec4 color = texture(pal, vec2(index * 0.9966, 0.5));
+// All reconstruction uses premultiplied colors. R8 texels are indices, not
+// intensities. Each neighbor needs its own lookup in the selected costume.
+vec4 bopSample(vec2 pixel, vec2 extent) {
+    vec2 address = clamp(pixel, vec2(0.0), extent - 1.0);
+    vec4 raw = texelFetch(tex, ivec2(bopRegion.xy + address), 0);
+    if (isRgba) return mask == -1 ? vec4(raw.rgb, 1.0) : raw;
+    vec4 color = texture(pal, vec2(raw.r * 0.9966, 0.5));
     if (mask == -1) color.a = 1.0;
     return vec4(color.rgb * color.a, color.a);
 }
 
+vec4 bopBilinear(vec4 a, vec4 b, vec4 c, vec4 d, vec2 weight) {
+    return mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
+}
+
 vec4 bopResolve(vec2 uv) {
-    vec2 pixel = uv * bopRegion.zw - 0.5;
+    vec2 extent = bopRegion.zw;
+    vec2 pixel = uv * extent - 0.5;
     vec2 base = floor(pixel);
     vec2 blend = smoothstep(vec2(0.08), vec2(0.92), fract(pixel));
-    vec4 upper = mix(bopSample(base), bopSample(base + vec2(1, 0)), blend.x);
-    vec4 lower = mix(bopSample(base + vec2(0, 1)), bopSample(base + vec2(1)), blend.x);
-    vec4 color = mix(upper, lower, blend.y);
+    vec4 color = bopBilinear(bopSample(base, extent), bopSample(base + vec2(1, 0), extent),
+                             bopSample(base + vec2(0, 1), extent), bopSample(base + vec2(1), extent), blend);
     return vec4(color.rgb / max(color.a, 0.001), color.a);
+}
+
+const vec3 bopLuma = vec3(0.24, 0.66, 0.10);
+float bopDelta(vec4 x, vec4 y) {
+    vec4 diff = abs(x - y);
+    return dot(diff.rgb, bopLuma) + diff.a;
+}
+
+// Find a continuous stroke across a source cell. A pair of similarly
+// colored diagonals is ambiguous, so use their surrounding colors to
+// distinguish a thin line from a checkerboard. Avoid bridging across eyes.
+vec4 bopContour(vec4 a, vec4 b, vec4 c, vec4 d, vec2 f, float width, float context) {
+    vec2 weight = smoothstep(vec2(0.5 - width), vec2(0.5 + width), f);
+    vec4 grid = bopBilinear(a, b, c, d, weight);
+    float crossCost = bopDelta(a, d) - bopDelta(b, c);
+    crossCost += context * (1.0 - smoothstep(0.0, 0.22, abs(crossCost)));
+    if (crossCost < 0.0) {
+        vec4 swap = a; a = b; b = swap;
+        swap = c; c = d; d = swap;
+        f.x = 1.0 - f.x;
+    }
+    // Piecewise linear coverage perpendicular to the stroke, with
+    // matched weights on all four cell edges. Smooth the inside of the
+    // stroke gently to keep narrow strokes and highlights at small scales.
+    vec2 edge = min(f, 1.0 - f);
+    float distance = f.x + f.y - 1.0;
+    float band = width * (1.0 + 0.4 * min(edge.x, edge.y));
+    float coverage = smoothstep(0.5 - band, 0.5 + band, abs(distance));
+    float t = (f.y - max(0.0, distance)) / max(0.0001, 1.0 - abs(distance));
+    vec4 stroke = mix(b, c, smoothstep(0.08, 0.92, t));
+    vec4 reconstructed = mix(stroke, distance < 0.0 ? a : d, coverage);
+    float certainty = smoothstep(0.025, 0.21, abs(crossCost));
+    float agreement = 1.0 - smoothstep(0.04, 0.38, bopDelta(b, c));
+    float join = mix(0.54, 1.0, agreement);
+    return mix(grid, reconstructed, certainty * join * min(1.0, bopGrade.x + agreement * 0.24));
+}
+
+vec3 bopShade(vec3 rgb, float height, vec2 normal, float ridge) {
+    float luma = dot(rgb, bopLuma);
+    vec3 pigment = mix(vec3(luma), rgb, bopGrade.z);
+    // A gentle S curve protects ink black and white costume highlights.
+    pigment += (luma - 0.5) * (luma * (1.0 - luma)) * bopGrade.y;
+    float light = dot(normal, vec2(bopGrade.w * 0.78, -0.63));
+    float rim = smoothstep(0.04, 0.9, light);
+    float sky = 0.055 - 0.12 * height;
+    vec3 fill = bopRadiance.rgb * (rim * 0.46 + bopRadiance.a);
+    return clamp(pigment * (1.0 + sky + ridge * 0.18) + fill * (1.0 - pigment), 0.0, 1.0);
+}
+
+// WebGL uploads browser-decoded images with straight alpha. Suppress
+// faint matte noise, light the exposed edge and return premultiplied RGBA.
+vec4 bopIllustration(vec2 uv) {
+    vec2 pos = bopCel.xy + uv * bopCel.zw;
+    vec4 color = texture(tex, pos);
+    vec2 edge = vec2(bopGrade.w, -1.0) * 2.5 / vec2(textureSize(tex, 0));
+    float exposed = color.a - texture(tex, clamp(pos + edge, bopCel.xy, bopCel.xy + bopCel.zw)).a;
+    float opacity = smoothstep(0.11, 0.96, color.a);
+    vec2 normal = vec2(bopGrade.w, -1.0) * max(exposed, 0.0);
+    vec3 rgb = bopShade(color.rgb, uv.y, normal, 0.0);
+    return vec4(rgb * opacity, opacity);
+}
+
+// Reconstruct at actual output resolution, including fractional camera zoom.
+// The outer ring estimates line continuity, silhouette and surface relief.
+vec4 bopRemaster(vec2 uv) {
+    vec2 extent = bopRegion.z > 0.0 ? bopRegion.zw : vec2(textureSize(tex, 0));
+    vec2 pixel = uv * extent - 0.5;
+    vec2 base = floor(pixel);
+    vec2 f = fract(pixel);
+    float width = clamp(0.192 + 0.38 * max(fwidth(pixel.x), fwidth(pixel.y)), 0.24, 0.48);
+    vec4 a = bopSample(base, extent);
+    vec4 b = bopSample(base + vec2(1, 0), extent);
+    vec4 c = bopSample(base + vec2(0, 1), extent);
+    vec4 d = bopSample(base + vec2(1), extent);
+    if (a.a + b.a + c.a + d.a == 0.0) return vec4(0.0);
+    vec4 west = bopSample(base + vec2(-1, 0), extent);
+    vec4 west2 = bopSample(base + vec2(-1, 1), extent);
+    vec4 east = bopSample(base + vec2(2, 0), extent);
+    vec4 east2 = bopSample(base + vec2(2, 1), extent);
+    vec4 north = bopSample(base + vec2(0, -1), extent);
+    vec4 north2 = bopSample(base + vec2(1, -1), extent);
+    vec4 south = bopSample(base + vec2(0, 2), extent);
+    vec4 south2 = bopSample(base + vec2(1, 2), extent);
+    vec4 surround = (west + west2 + east + east2 + north + north2 + south + south2) * 0.125;
+    float context = bopDelta(surround, (b + c) * 0.5) - bopDelta(surround, (a + d) * 0.5);
+    vec4 color = bopContour(a, b, c, d, f, width, context * 0.28);
+    if (color.a < 0.001) return vec4(0.0);
+    vec4 dx = bopBilinear(west - b, a - east, west2 - d, c - east2, f);
+    vec4 dy = bopBilinear(north - c, north2 - d, a - south, b - south2, f);
+    vec2 normal = vec2(dx.a, dy.a);
+    float ridge = dot((dx.rgb * bopGrade.w - dy.rgb), bopLuma);
+    vec3 rgb = bopShade(color.rgb / color.a, uv.y, normal, ridge);
+    return vec4(isRgba ? rgb * color.a : rgb, color.a);
 }
 #endif

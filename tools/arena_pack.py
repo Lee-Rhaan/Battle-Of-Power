@@ -220,8 +220,10 @@ def portrait_hooks(patch):
     # Preserve the logical game resolution. Only the projection, raster bounds
     # and default clipping window extend above and below the normal playfield.
     render = 'render.go'
-    patch(render, 'type RenderParams struct {', 'type RenderParams struct {\n\tbopActor, bopBackdrop bool')
-    patch(render, 'initRenderSpriteQuad(&rp)', 'initRenderSpriteQuad(&rp)\n\tbopFrameSprite(&rp)')
+    patch(render, 'type RenderParams struct {', 'type RenderParams struct {\n\tbopDraw *SpriteData\n\tbopUV [4]float32')
+    pipeline = 'gfx.SetSpritePipeline(rp.customShader.name)'
+    patch(render, pipeline, pipeline+'\n\tbopBindArt(&rp)')
+    patch(render, 'initRenderSpriteQuad(&rp)', 'initRenderSpriteQuad(&rp)\n\tbopPrepareCel(&rp)\n\tbopFrameSprite(&rp)')
     projection = 'gfx.OrthographicProjectionMatrix(0, float32(sys.scrrect[2]), 0, float32(sys.scrrect[3]), -65535, 65535)'
     patch(render, projection, projection.replace(', 0, float32(sys.scrrect[3])',
           ', -float32(bopPadding), float32(sys.scrrect[3]+bopPadding)'), 2)
@@ -237,15 +239,15 @@ def portrait_hooks(patch):
         patch(render, f'0 > {a} || 0 > {b}', f'float32(bopPadding) > {a} || float32(bopPadding) > {b}')
 
     animation = 'anim.go'
-    patch(animation, 'type SpriteData struct {', 'type SpriteData struct {\n\tbopEffect bool')
+    patch(animation, 'type SpriteData struct {', 'type SpriteData struct {\n\tbopEffect bool\n\tbopOwner int')
     marker = 'sd.screen = e.space == Space_screen'
-    patch('char.go', marker, marker+'\n\tsd.bopEffect = true')
+    patch('char.go', marker, marker+'\n\tsd.bopEffect = true\n\tif !sd.screen && e.anim_ffx=="" {sd.bopOwner = e.spritePN+1}')
     patch(animation, 'isReflection bool, shader CustomShaderRenderData) {',
-          'isReflection bool, shader CustomShaderRenderData, backdrop ...bool) {')
+          'isReflection bool, shader CustomShaderRenderData, draw ...*SpriteData) {')
     patch(animation, 's.fLength, 0, false, s.customShader)',
-          's.fLength, 0, false, s.customShader, s.bopEffect && (s.screen || s.priority < 0))')
-    patch(animation, 'blendAlpha:     blendAlpha,',
-          'blendAlpha:     blendAlpha,\n\t\tbopActor: len(backdrop)>0, bopBackdrop: len(backdrop)>0 && backdrop[0],')
+          's.fLength, 0, false, s.customShader, s)')
+    draw_sprite = '\n\tRenderSprite(rp)\n}'
+    patch(animation, draw_sprite, '\n\tif len(draw)>0 {rp.bopDraw=draw[0]}'+draw_sprite)
 
     web = 'render_webgl2.go'
     patch(web, 'realY := sys.scrrect[3] - (y + height)', 'realY := bopScissorY(sys.scrrect[3], y, height)')
@@ -287,7 +289,7 @@ def bridge(src):
                 }
         }''')
     match = 'func (s *System) runMatch() (reload bool) {'
-    patch(system, match, match+'\n        defer releasePortrait()')
+    patch(system, match, match+'\n        defer releasePortrait()\n        defer bopReleaseArt()')
     portrait_hooks(patch)
     prepare = 'if s.envcol_time == 0 {\n                // Determine fill color'
     patch(system, prepare, 'preparePortrait(s, x, y, scl)\n        '+prepare)
@@ -303,6 +305,7 @@ def bridge(src):
     patch('char.go', 'sys.spriteList.add(charSD)',
           'bopArenaRim(c, charSD)\n\t\t\tsys.spriteList.add(charSD)')
     shutil.copyfile(ROOT/'engine/bop_tactics.go', src/'bop_tactics.go')
+    shutil.copyfile(ROOT/'engine/bop_fighter_js.go', src/'bop_fighter_js.go')
     shutil.copyfile(ROOT/'engine/bop_view.go', src/'bop_view.go')
     shutil.copyfile(ROOT/'engine/bop_arena_js.go', src/'bop_arena_js.go')
     (src/'bop_arena_native.go').write_text('''//go:build !js
@@ -314,10 +317,26 @@ func releasePortrait() {}
 func preparePortrait(*System, float32, float32, float32) {}
 func bopDrawPortrait(*System) bool {return false}
 func bopArenaRim(*Char, *SpriteData) {}
+func bopBindArt(*RenderParams) {}
+func bopPrepareCel(*RenderParams) {}
+func bopReleaseArt() {}
 func bopArenaFrame(*System, float32, float32, float32) bool {return false}
 ''')
 
 
+def sky_light(upstream):
+    import json
+    import runpy
+    art = runpy.run_path(str(ROOT/'fighter_art.py'))
+    lines = ['package main', 'var bopSky = map[string][3]float32{']
+    for i, (title, _) in enumerate(SCENES, 1):
+        with Image.open(ART/f'{i:02}.webp') as image:
+            lines.append(json.dumps(title) + ':' + art['go_vector'](art['ambient'](image)) + ',')
+    lines.append('}')
+    (upstream/'engine/src/bop_sky.go').write_text('\n'.join(lines)+'\n')
+
+
 def install(upstream):
+    sky_light(upstream)
     bridge(upstream/'engine/src')
     stages(upstream/'content')

@@ -24,6 +24,12 @@ def serve(route):
         route.fulfill(path=ROOT / path)
     elif path == '03.webp':
         route.fulfill(path=ROOT / 'tools/venues/portrait' / path)
+    elif path == 'bop-ui/cels/index.json':
+        cels = ROOT / 'tools/engine/cels'
+        sheets = json.loads((cels/'sheets.json').read_text())
+        route.fulfill(json={key: [key+'-0.webp', sheets[key]['0']] for key in ('pain','shanks')})
+    elif path in ('bop-ui/cels/pain-0.webp', 'bop-ui/cels/shanks-0.webp'):
+        route.fulfill(path=ROOT / 'tools/engine/cels' / Path(path).name)
     elif path.startswith('bop-ui/'):
         asset = ART / path.removeprefix('bop-ui/')
         if asset.is_file() and ART in asset.resolve().parents:
@@ -113,6 +119,9 @@ def check_menu(page):
     assert page.locator('.slot-painting img').evaluate_all(
         'els => els.map(el => [el.getAttribute("src"), el.style.left])') == [
             ['bop-ui/glacier/duel-1.webp', '0%'], ['bop-ui/glacier/duel-1.webp', '-100%']]
+    page.locator('.slot-drawing').nth(1).wait_for()
+    assert page.locator('.slot-drawing').evaluate_all('''canvases => canvases.every(c =>
+        c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3 && v>240))''')
     # A missing wide illustration still leaves a working AI banner.
     page.route('**/duel-2.webp', lambda route: route.abort())
     button('Edit Your fighter').tap()
@@ -229,7 +238,16 @@ def check_menu(page):
         window.drawScore=(tall=false)=>BOPArenaFrame(new Uint8Array(data.buffer),
             'pain\tPain\nshanks\tShanks\n','Blossom Gate',640,635,0,0,tall);
     }""")
-    assert page.evaluate('drawScore()')
+    assert page.evaluate('drawScore()') == 2
+    assert page.evaluate('''() => {
+        const panel = document.createElement('div');
+        BOPLive.settings(panel);
+        const select = name => [...panel.querySelectorAll('button')].find(b => b.textContent === name).click();
+        select('Classic sprites');
+        const original = drawScore();
+        select('Enhanced sprites');
+        return [original, drawScore(), localStorage.getItem('bop-fighter-art')];
+    }''') == [10, 2, 'Enhanced sprites']
     assert page.evaluate('BOPArenaFrame()') is False
     assert not page.locator('.live-hud').is_visible()
     page.emulate_media(reduced_motion='reduce')
