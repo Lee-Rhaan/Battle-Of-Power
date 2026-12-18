@@ -155,8 +155,14 @@ class IncrementalBuild(unittest.TestCase):
         stages = roster.read_text().split('[ExtraStages]')[1].split('[Options]')[0].splitlines()
         self.assertEqual(stages[1:3], ['stages/stage0-720.def', 'stages/bop-21.def'])
         self.assertNotIn('stages/takezo.def', stages)
-        self.assertEqual(len(stages[2:]), 21)
-        for path, (name, *_) in zip(stages[3:]+stages[2:3], arenas.SCENES, strict=True):
+        self.assertEqual(len(stages[2:]), 27)
+        for path, (name, *_) in zip(stages[3:23]+stages[2:3]+stages[23:], arenas.SCENES, strict=True):
+            scenery = arenas.scenery_paths(path)
+            self.assertEqual(len(scenery), 2)
+            for material in scenery:
+                with arenas.Image.open(content/material) as texture:
+                    self.assertEqual(texture.size, (504, 504))
+                    texture.verify()
             stage = content/path
             self.assertIn(f'name = "{name}"', stage.read_text())
             pack = stage.with_suffix('.sff').read_bytes()

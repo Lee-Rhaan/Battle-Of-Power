@@ -11,18 +11,71 @@
  body.live-match #stage:before {mask-image:linear-gradient(#000,transparent 24%,transparent 74%,#000)}
  .live-match .live-hud {filter:drop-shadow(0 1px 2px #0f335530)}
 }
-body.clean-view #bop-match-menu {opacity:0;pointer-events:none}
-body.clean-view:after {
- content:'Tap for match menu';pointer-events:none;position:fixed;z-index:108;bottom:max(5%,env(safe-area-inset-bottom));
- left:50%;transform:translateX(-50%);padding:8px 15px;border-radius:20px;white-space:nowrap;
- background:#051327e6;color:white;font:700 13px system-ui;animation:view-hint 2.3s ease-out forwards
+@media(orientation:portrait) and (pointer:coarse){
+body.live-match #stage {background:#0b1d38;isolation:isolate;overflow:hidden}
+body.live-match #stage:before,body.live-match #stage:after {content:none}
+body.live-match #stage #ikemen-canvas {position:relative;z-index:1;box-shadow:none}
+.live-scenery {
+ position:absolute;inset:0;overflow:hidden;pointer-events:none;display:none;
+ --edge:calc(50% - 28.125vw);--pan:0px;--wash:transparent;
+ background:linear-gradient(var(--glow),#08172b)
 }
-@keyframes view-hint{0%,70%{opacity:1}100%{opacity:0}}
+.live-match .live-scenery {display:block}
+.arena-sky,.arena-ground {
+ position:absolute;left:-28px;right:-28px;background-size:cover;background-position:center;
+ will-change:transform
+}
+.arena-sky {
+ top:-12px;height:calc(var(--edge) + 21vw);transform:translateX(calc(var(--pan)*.42));
+ background-image:radial-gradient(ellipse at 42% 65%,var(--glow),#194577)
+}
+.arena-ground {
+ bottom:0;height:calc(var(--edge) + 8vw);transform:translateX(var(--pan));
+ background-image:linear-gradient(#293e5a,#081830)
+}
+.live-scenery:after {
+ content:'';position:absolute;inset:0;
+ background:linear-gradient(#0211243d,transparent 26%,transparent 64%,#07172b55 82%,#020b1a94),var(--wash)
+}
+.live-scenery[data-weather=grid] :is(.arena-sky,.arena-ground) {
+ background:linear-gradient(#77ceff58 1px,transparent 1px) center/9vw 9vw,
+ linear-gradient(90deg,#77ceff58 1px,transparent 1px) center/9vw 9vw,linear-gradient(#092267,#1647c2)
+}
+.live-scenery[data-weather=shadow] .arena-ground {filter:hue-rotate(45deg)}
+.live-scenery[data-weather=dust] .arena-ground {filter:saturate(.6)}
+.live-scenery[data-weather=falls] .arena-ground {filter:saturate(.65) brightness(1.1)}
+.live-scenery[data-weather=ash] .arena-ground {filter:sepia(.36) brightness(.75)}
+.live-scenery[data-weather=lanterns] .arena-ground {filter:saturate(1.35)}
+@media(prefers-reduced-motion:no-preference){
+ .live-scenery.moving .arena-sky {animation:cloud-travel 24s ease-in-out infinite alternate}
+ .live-scenery.moving .arena-ground {transition:transform .12s linear}
+ .moving .arena-ground:before {
+  content:'';position:absolute;inset:0;
+  background:radial-gradient(ellipse at 50% 0,var(--glow),transparent 67%);opacity:calc(.1 + var(--heat,0) * .35)
+ }
+ .moving.strike .arena-ground:before {animation:reflect-hit .52s ease-out}
+ @keyframes reflect-hit {from{opacity:.62}to{opacity:.1}}
+ @keyframes cloud-travel {from{translate:-10px 0}to{translate:10px 10px}}
+}
+
+ body.live-match #ikemen-canvas {mask-image:linear-gradient(transparent,#000 7% 93%,transparent)}
+ .live-match .live-hud {filter:drop-shadow(0 3px 4px #010b24a3)}
+ .live-match .live-stage {
+  background:#051934d9;color:white;border:1px solid #caf1ff9c;
+  padding:.28em .95em;border-radius:2em;letter-spacing:.04em;text-shadow:0 1px 3px #030c23
+ }
+ .live-match .live-score {color:white;text-shadow:0 1px 3px #001632}
+}
+body #bop-dialog .arena-gallery .download-lock {
+ display:none;position:absolute;left:9px;top:9px;z-index:1;width:26px;height:26px;
+ color:white;background:#06152dea;border:1px solid #d8eeff;border-radius:50%
+}
+body #bop-dialog .arena-gallery .needs-download .download-lock {display:grid;place-items:center}
 body #bop-cup-ui .live-switch {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(27%,155px),1fr))}
 body #bop-dialog .arena-gallery .stage-thumb {
  position:relative;overflow:hidden;isolation:isolate;min-width:0;width:100%;aspect-ratio:2.12
 }
-body #bop-dialog .arena-gallery .stage-thumb[data-weather] {background-image:url(tour.webp);background-size:300% 700%}
+body #bop-dialog .arena-gallery .stage-thumb[data-weather] {background-image:url(tour.webp);background-size:300% 900%}
 .venue-tag {
  position:absolute;bottom:0;left:0;padding:4px 7px;color:white;background:#071b36e6;
  border-right:3px solid var(--sky);font:800 clamp(9px,1.8vw,11px)/1.2 system-ui;border-radius:0 5px 0 0

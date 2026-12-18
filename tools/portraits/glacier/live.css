@@ -157,7 +157,14 @@ body #bop-cup-ui .victory-card:after {display:none}
 .victory-chip:nth-child(4n){background:white}
 @keyframes cup-rain {to{top:110%;transform:rotate(650deg) translateX(23px)}}
 .away .live-face span {transform:scaleX(-1)}
-body #bop-touch-pad .bop-dpad {grid-template:repeat(3,minmax(0,1fr))/repeat(3,minmax(0,1fr));font-size:calc(var(--pad)*.147);font-variant-emoji:text}
+body #bop-touch-pad .bop-dpad {grid-template:repeat(3,minmax(0,1fr))/repeat(3,minmax(0,1fr));font-size:calc(var(--pad)*.147);}
+body #bop-touch-pad .bop-dpad span:not(:nth-child(3)) {font-size:0}
+body #bop-touch-pad .bop-dpad span:not(:nth-child(3)):before {
+ content:'';width:30%;aspect-ratio:1;background:currentColor;clip-path:polygon(50% 0,100% 94%,0 94%);grid-area:1/1
+}
+body #bop-touch-pad .bop-dpad span:nth-child(2):before {transform:rotate(-90deg)}
+body #bop-touch-pad .bop-dpad span:nth-child(4):before {transform:rotate(90deg)}
+body #bop-touch-pad .bop-dpad span:nth-child(5):before {transform:rotate(180deg)}
 @media (orientation:portrait) and (max-aspect-ratio:2/3) {
  .live-hud {--banner:min(49vw,calc(50dvh - 45vw - 55px));filter:drop-shadow(0 3px 3px #133a7059)}
  .live-team .live-fighter:first-child .live-face {
@@ -185,4 +192,9 @@ body #bop-touch-pad .bop-dpad {grid-template:repeat(3,minmax(0,1fr))/repeat(3,mi
 }
 @media (orientation:portrait) and (max-aspect-ratio:1/2){
  .live-hud {--banner:min(55vw,calc(50dvh - 45vw - 60px))}
+}
+@media (orientation:portrait) and (pointer:coarse) and (max-aspect-ratio:2/3) {
+ .live-hud {--banner:min(38vw,calc(50dvh - 45vw - 55px))}
+ .live-team .live-fighter:first-child .live-face {width:104%;border-radius:3vw 3vw 0 0}
+ .live-hud:has(.live-fighter+.live-fighter){--banner:min(30vw,calc(50dvh - 57vw - 55px))}
 }
