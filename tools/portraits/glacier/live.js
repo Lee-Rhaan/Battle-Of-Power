@@ -335,7 +335,7 @@ function paint(now,detail){
  cinema.paint(ctx,match.stagecraft,now,detail);
  let transform='';
  if(detail){
-  const focus=clamp((focusUntil-now)/350);
+  const focus=Math.max(clamp((focusUntil-now)/350),match.stagecraft.heat*.35);
   if(focus){
    const xs=players.map(p=>p.x);
    const left=Math.min(...xs),right=Math.max(...xs);

@@ -14,7 +14,10 @@ function show(title,message,options,selected,okLabel,decorate){if(active){return
  if(/(^| )arena$/i.test(title))list.classList.add('arena-gallery');
  c.append(list);
  for(const o of options){const b=make('button',o.label,'bop-option');b.type='button';b.disabled=o.disabled;b.setAttribute('aria-selected',String(o.value===selected));b.onclick=()=>close(o.value);decorate?.(b,o.value);
- if(/(^| )arena$/i.test(title))window.BOPLive?.thumbnail(b,o.label);
+ if(list.classList.contains('arena-gallery')){
+  window.BOPLive?.thumbnail(b,o.label);
+  window.BOPMaps?.decorate(b,o.label);
+ }
  list.append(b);}}const actions=make('div',null,'bop-dialog-actions');const no=make('button','Cancel');no.type='button';no.dataset.dialogCancel='1';no.onclick=()=>close(null);actions.append(no);if(!options){const yes=make('button',okLabel||'Confirm','primary');yes.type='button';yes.dataset.dialogConfirm='1';yes.onclick=()=>close(true);actions.append(yes);}c.append(actions);root.replaceChildren(c);root.hidden=false;(c.querySelector('[aria-selected=true]')||no).focus();});}
 window.BOPConfirm=(message,title='Confirm action',okLabel='Confirm')=>show(title,message,null,null,okLabel).then(v=>v===true);
 window.BOPOptionPicker=(s,label,decorate)=>{
@@ -34,7 +37,15 @@ window.BOPOptionPicker=(s,label,decorate)=>{
  b.onclick=async()=>{
   const options=Array.from(s.options,o=>({value:o.value,label:o.textContent,disabled:o.disabled}));
   const v=await show(title,'',options,s.value,null,decorate);
-  if(v!==null&&v!==s.value){s.value=v;s.dispatchEvent(new Event('change',{bubbles:true}));}
+  if(v===null)return;
+  if(v&&v!=='0'&&/(^| )arena$/i.test(title)&&window.BOPMaps?.enabled){
+   const label=options.find(o=>o.value===v)?.label;
+   if(!await BOPMaps.choose(label)){
+    if(b.isConnected)b.click();
+    return;
+   }
+  }
+  if(v!==s.value){s.value=v;s.dispatchEvent(new Event('change',{bubbles:true}));}
  };
  sync();queueMicrotask(sync);
  new MutationObserver(sync).observe(s,{attributes:true,childList:true,subtree:true});
@@ -195,7 +206,7 @@ async function read(e,path,priority=1){
  if(!e.bytes)return new Uint8Array();
  const m=await manifest(),name=e.path.toLowerCase();
  if(!bypassCore.has(e.sha)&&m.corepack&&e.bytes<=65536&&
-    (/^(data|font|external)\//.test(name)||/^chars\/.*\.(def|act)$/.test(name))){
+    (/^stages\/.*\.def$/.test(name)||/^(data|font|external)\//.test(name)||/^chars\/.*\.(def|act)$/.test(name))){
   const b=await coreRead(e,path,priority);
   if(b)return b;
  }
@@ -394,18 +405,56 @@ async function fighterFiles(){
  installIndex={manifest:m,groups};
  return groups;
 }
-async function installedFighters(){
- const groups=await fighterFiles(),c=await cache();
+// Stage definitions are small and ship with menu metadata. Install the
+// selected stage's physical artwork only, deduplicating shared materials.
+async function arenaFiles(){
+ const m=await manifest(),groups=new Map();
+ for(const [path,refs] of Object.entries(m.stageDeps||{})){
+  const key=/^stages\/(bop-\d+|stage0-720)\.def$/i.exec(path)?.[1];
+  if(!key)continue;
+  const files=new Map();
+  for(const ref of refs){
+   if(/\.def$/i.test(ref))continue;
+   const entry=rangeMap.get(ref);
+   if(!entry)throw new Error('Missing arena resource '+ref);
+   if(entry.ranges){
+    for(const part of entry.ranges)addResource(files,rangeMap.get(part.path));
+   }else addResource(files,entry);
+  }
+  if(files.size)groups.set(key,[...files.values()]);
+ }
+ return groups;
+}
+async function arenaArt(key){
+ const files=(await arenaFiles()).get(key)||[];
+ const art={};
+ for(const entry of files){
+  const kind=/\/(sky|ground)-\d+\.webp$/.exec(entry.path)?.[1];
+  if(!kind)continue;
+  const label='Arena scenery';
+  try{
+   const raw=await stored(url(entry),entry.bytes,label,entry.sha);
+   if(raw)art[kind]=new Blob([await decode(entry,raw)],{type:'image/webp'});
+  }finally{done(label);}
+ }
+ return art;
+}
+async function installedGroups(source){
+ const groups=await source(),c=await cache();
  const keys=c?.keys?await c.keys().catch(()=>[]):[];
  const saved=new Set(keys.map(r=>r.url));
  for(const k of await dbOp('files','readonly',s=>s.getAllKeys())||[])saved.add(k);
  return new Set([...groups].filter(([,files])=>files.every(e=>saved.has(url(e)))).map(([key])=>key));
 }
-async function fighterPlan(keys,cancelled=()=>false,signal){
- const groups=await interruptible(fighterFiles(),signal,30000),files=new Map();
+const installedFighters=()=>installedGroups(fighterFiles);
+const installedArenas=()=>installedGroups(arenaFiles);
+const fighterPlan=(...args)=>groupPlan(fighterFiles,'fighter',...args);
+const arenaPlan=(...args)=>groupPlan(arenaFiles,'arena',...args);
+async function groupPlan(source,kind,keys,cancelled=()=>false,signal){
+ const groups=await interruptible(source(),signal,30000),files=new Map();
  for(const key of keys){
   const entries=groups.get(key);
-  if(!entries)throw new Error('Unknown fighter '+key);
+  if(!entries)throw new Error('Unknown '+kind+' '+key);
   for(const e of entries)files.set(e.sha,e);
  }
  const missing=[];let total=0;
@@ -413,7 +462,7 @@ async function fighterPlan(keys,cancelled=()=>false,signal){
   if(cancelled())break;
   if(!await storageWait(verifiedSaved(e),signal)){missing.push(e);total+=e.bytes;}
  }
- return {missing,total,files:files.size,fighter:true};
+ return {missing,total,files:files.size,[kind]:true};
 }
 async function offlinePlan(onProgress){
  const m=await manifest(),unique=new Map();
@@ -452,11 +501,12 @@ async function saveOffline(plan,onProgress,cancelled=()=>false,controller=new Ab
  offlineRunning=true;offlineController=controller;recentSelections.clear();
  const {signal}=controller;
  let saved=0,files=0,next=0,failure;
- const count=plan.fighter&&!constrained()?2:1;
+ const partial=plan.fighter||plan.arena;
+ const count=partial&&!constrained()?2:1;
  const labels=Array.from({length:count},(_,i)=>'Offline installation '+i);
  // Show streamed bytes even on slow connections, but count a file as saved
  // only after reading it back and verifying its digest.
- const progress=plan.fighter&&setInterval(()=>{
+ const progress=partial&&setInterval(()=>{
   const pending=labels.reduce((sum,label)=>sum+(active.get(label)?.loaded||0),0);
   onProgress(saved,plan.total,files,plan.missing.length,pending);
  },250);
@@ -465,7 +515,7 @@ async function saveOffline(plan,onProgress,cancelled=()=>false,controller=new Ab
    if(signal.aborted||cancelled()||failure)break;
    const e=plan.missing[next++];
    try{
-    await installFile(e,label,plan.fighter?1:0,signal);
+    await installFile(e,label,partial?1:0,signal);
     if(!await storageWait(verifiedSaved(e),signal))throw new Error('Device storage write failed verification');
     saved+=e.bytes;files++;onProgress(saved,plan.total,files,plan.missing.length);
    }catch(e){if(!signal.aborted){failure=e;controller.abort();}}
@@ -591,7 +641,7 @@ function ready(instance){started=true;wasmMemory=instance?.exports?.mem||instanc
 function diagnostics(){return {release:'7.0.0',started,display:{...display,stats:lastDisplayStats},blocksAhead:ahead.size,gpuState:{...gpuStats},bufferBudget:bufferBudget(),counters:{...counters},frameStats,nativeLoads:[...nativeLoads.keys()],canvas:document.getElementById('ikemen-canvas')?{width:document.getElementById('ikemen-canvas').width,height:document.getElementById('ikemen-canvas').height}:null,engineFps:Number.isFinite(globalThis.__ikemenFPS)?Math.round(globalThis.__ikemenFPS):null,wasmAllocatedBytes:wasmMemory?.buffer?.byteLength||null,fs:globalThis.__fsLazyStats||null,vfs:globalThis.__bopVfsStats?.()||null,cacheWarning,lastError,errors:[...errors],active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-60),userAgent:navigator.userAgent};}
 window.addEventListener('pointerdown',()=>{navigator.storage?.persist?.().catch(()=>{});},{once:true});
 function releaseBattleTransient(){ahead.clear();recentSelections.clear();clearLegacy();warm.clear();warmBytes=0;clearTimeout(warmTimer);scriptResident.clear();try{globalThis.__bopTrimVfs?.(Math.min(bufferBudget(),12*1024**2));}catch{}}
-window.BOPAssets={displayProfile,displayStats,display,releaseBattleTransient,manifest,read,decode,readDecoded,canReuse,engine,warmEngine,instantiate,selected,nativePhase,phase,done,report,evict,ready,diagnostics,active,mib,bufferBudget,installGpuStateCache,installedFighters,fighterPlan,offlinePlan,saveOffline,cancelOffline};
+window.BOPAssets={displayProfile,displayStats,display,releaseBattleTransient,manifest,read,decode,readDecoded,canReuse,engine,warmEngine,instantiate,selected,nativePhase,phase,done,report,evict,ready,diagnostics,active,mib,bufferBudget,installGpuStateCache,installedFighters,fighterPlan,installedArenas,arenaPlan,arenaArt,offlinePlan,saveOffline,cancelOffline};
 window.addEventListener('error',e=>{if(e.message)report('Browser',e.message);});window.addEventListener('unhandledrejection',e=>report('Runtime',e.reason));
 if(document.documentElement.dataset.bopLauncher!==undefined)return;
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearLegacy();recentSelections.clear();warm.clear();warmBytes=0;clearTimeout(warmTimer);scriptResident.clear();globalThis.__bopTrimVfs?.();}});
@@ -730,7 +780,8 @@ function arenaSuffix(id,roundStages){
  }
  return id && homeStages.some(stage=>stage.id===id)?'|arena='+id:'';
 }
-function restoreCup(cp){
+async function restoreCup(cp){
+ if(preview&&!await prepareArenas([cp.stage||0,...(cp.roundStages||[])]))return;
  resumePending=structuredClone(cp);
  cupRules={wins:cp.wins,seconds:cp.seconds,stage:cp.stage||0,roundStages:cp.roundStages};
  extraMode='cup';
@@ -780,12 +831,6 @@ function syncTouch(){
 function makeTouchPad(){const p=node('div');p.id='bop-touch-pad';p.hidden=true;const style=node('style');style.textContent=`#bop-touch-pad[hidden]{display:none!important}#bop-touch-pad{position:fixed;inset:0;pointer-events:none;z-index:2147482996;--pad:min(36vw,158px)}#bop-touch-pad button,#bop-touch-pad .bop-dpad{touch-action:none;user-select:none;-webkit-user-select:none;pointer-events:auto;color:#efedf1;background:#14151dc0;border:1px solid #85879465;font:750 15px system-ui;box-shadow:0 2px 12px #0007}#bop-touch-pad .bop-dpad{position:absolute;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 34px);left:12px;width:var(--pad);height:var(--pad);border-radius:50%;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);place-items:center;font-size:22px}#bop-touch-pad .bop-actions{position:absolute;right:12px;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 34px);display:grid;grid-template-columns:repeat(3,min(13vw,54px));gap:4px;transform:rotate(-12deg)}#bop-touch-pad button{border-radius:50%;aspect-ratio:1;transform:rotate(12deg)}#bop-touch-pad button.pressed{background:#80c8ff;color:#121923}#bop-touch-pad .bop-start{position:absolute;top:calc(env(safe-area-inset-top,0px) + 22px);left:50%;transform:translateX(-50%);aspect-ratio:auto;border-radius:22px;padding:10px 20px;font-size:12px}@media(orientation:landscape){#bop-touch-pad{--pad:min(25vh,130px)}#bop-touch-pad .bop-actions{grid-template-columns:repeat(3,min(12vh,48px))}}`;document.head.append(style);
 const d=node('div',undefined,'bop-dpad');d.setAttribute('aria-label','Movement pad');for(const [txt,row,col] of [['▲',1,2],['◀︎',2,1],['○',2,2],['▶︎',2,3],['▼',3,2]]){const a=node('span',txt);a.style.gridArea=`${row}/${col}`;d.append(a);}const pos=e=>{const r=d.getBoundingClientRect(),x=(e.clientX-r.left-r.width/2)/(r.width/2),y=(e.clientY-r.top-r.height/2)/(r.height/2);return (y<-.2?1:0)|(y>.2?2:0)|(x<-.2?4:0)|(x>.2?8:0);};const release=e=>{touchPointers.delete(e.pointerId);syncTouch();};d.onpointerdown=e=>{e.preventDefault();d.setPointerCapture(e.pointerId);touchPointers.set(e.pointerId,pos(e));syncTouch();};d.onpointermove=e=>{if(touchPointers.has(e.pointerId)){e.preventDefault();touchPointers.set(e.pointerId,pos(e));syncTouch();}};d.onpointerup=d.onpointercancel=d.onlostpointercapture=release;p.append(d);const cluster=node('div',undefined,'bop-actions');const key=(label,bit,cls='')=>{const b=button(label,()=>{},cls);b.setAttribute('aria-label',label);b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);touchPointers.set(e.pointerId,1<<bit);if(bit>=4&&bit<=10){skipTapUntil=performance.now()+500;}b.classList.add('pressed');syncTouch();};b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{release(e);b.classList.remove('pressed');};return b;};for(const [label,bit] of [['X',7],['Y',8],['Z',9],['A',4],['B',5],['C',6]]){cluster.append(key(label,bit));}p.append(cluster,key('START',10,'bop-start'));document.body.append(p);return p;}
 let controlsToggle,hideSpectatorControls=false,matchMenu,matchDrawer;
-function revealMenu(){
- if(!document.body.classList.contains('clean-view'))return;
- document.body.classList.remove('clean-view');
-}
-document.addEventListener('pointerdown',revealMenu,true);
-document.addEventListener('keydown',revealMenu,true);
 function closeMatchMenu(){
  if(matchDrawer?.open)matchDrawer.close();
  matchMenu?.setAttribute('aria-expanded','false');
@@ -812,7 +857,6 @@ function makeMatchMenu(){
  controlsToggle=button('',()=>{
   hideSpectatorControls=!hideSpectatorControls;
   updateTouch();
-  document.body.classList.toggle('clean-view',hideSpectatorControls);
  });
  controlsToggle.id='bop-controls-toggle';
  controlsToggle.setAttribute('aria-controls','bop-touch-pad');
@@ -851,7 +895,6 @@ function updateTouch(){
  const playing=battleVisible&&!battleExitPending;
  const watching=playing&&(competitionActive||matchMode==='watch');
  if(matchMenu)matchMenu.hidden=!playing;
- if(!watching)revealMenu();
  if(controlsToggle){
   controlsToggle.hidden=!watching;
   controlsToggle.textContent=hideSpectatorControls?'Show controls':'Hide controls';
@@ -1592,6 +1635,11 @@ function setup(payload,restore=null){
  advanced.append(schedule);
  const actions=node('div',undefined,'arena-footer');const start=button('Start Battle of Power Cup',async()=>{if(start.disabled)return;
  if(preview&&!await ensureFighters([...chosen].map(id=>portraitKeys.get(id))))return;
+ const stages=[Number(arena.value)];
+ if(mode.value==='cup'){
+  for(const select of schedule.querySelectorAll('select'))if(select.value!=='')stages.push(Number(select.value));
+ }
+ if(preview&&!await prepareArenas(stages))return;
  extraMode=mode.value;
  const fighters=[...chosen].join(',');
  if(extraMode==='cup'){
@@ -1713,6 +1761,7 @@ let installGeneration=0;
 async function refreshInstalled(){
  if(!preview)return;
  const generation=++installGeneration;
+ void refreshArenas();
  try{
   const result=await BOPAssets.installedFighters();
   if(generation===installGeneration&&!installBusy){installed=result;paintLocks();}
@@ -1728,19 +1777,76 @@ function progressDialog(){
  dialog.append(title,bar,stop);document.body.append(dialog);dialog.showModal();
  return {dialog,title,bar,controller,get cancelled(){return controller.signal.aborted;}};
 }
-async function ensureFighters(list){
+const ensureFighters=list=>installSelection(list,false);
+const arenaKey=label=>window.BOPCinema?.arenaKey(label);
+let savedArenas=new Set();
+function paintArenaLock(button){
+ const locked=!savedArenas.has(button.dataset.arenaKey);
+ button.classList.toggle('needs-download',locked);
+ button.setAttribute('aria-description',locked?'Download required':'Downloaded');
+}
+function paintArenaLocks(){
+ document.querySelectorAll('[data-arena-key]').forEach(paintArenaLock);
+}
+async function refreshArenas(){
+ if(!preview)return;
+ const generation=installGeneration;
+ try{
+  const saved=await BOPAssets.installedArenas();
+  if(generation!==installGeneration||installBusy)return;
+  savedArenas=saved;
+  paintArenaLocks();
+ }catch(error){console.warn('Checking saved arenas',error);}
+}
+window.BOPMaps={
+ enabled:Boolean(preview),
+ decorate(button,label){
+  const key=arenaKey(label);
+  if(!key||!preview)return;
+  button.dataset.arenaKey=key;
+  const lock=node('span',undefined,'download-lock');
+  lock.setAttribute('aria-hidden','true');
+  button.append(lock);
+  paintArenaLock(button);
+ },
+ choose(label){
+  const key=arenaKey(label);
+  return key?installSelection([key],true,label):true;
+ }
+};
+function autoArena(){
+ const pool=homeStages.filter(stage=>savedArenas.has(arenaKey(stage.label)));
+ return String(pool.length?pool[Math.floor(Math.random()*pool.length)].id:0);
+}
+async function prepareArenas(ids){
+ if(!preview)return true;
+ const keys=ids.map(id=>arenaKey(homeStages.find(s=>s.id===id)?.label)).filter(Boolean);
+ if(ids.includes(0)){
+  await refreshArenas();
+  // The launcher can start a quick fight before native IDs are available.
+  const first=savedArenas.values().next().value;
+  if(!keys.length)keys.push(first||(homeMode==='training'?'stage0-720':'bop-1'));
+ }
+ if(!keys.length)return true;
+ const title=homeStages.find(s=>arenaKey(s.label)===keys[0])?.label||
+  (keys[0]==='stage0-720'?'Training Room':window.BOPCinema.themes[Number(keys[0].slice(4))-1]?.[0]);
+ return installSelection(keys,true,new Set(keys).size===1?title:'tournament arenas');
+}
+async function installSelection(list,arena,title){
  if(!preview)return true;
  const keys=[...new Set(list)];
  if(!keys.length||installBusy)return false;
  installBusy=true;
- const ui=progressDialog();
+ const ui=progressDialog(),savedKeys=arena?savedArenas:installed;
+ ++installGeneration;
  try{
-  const plan=await BOPAssets.fighterPlan(keys,()=>ui.cancelled,ui.controller.signal);
+  const planner=arena?BOPAssets.arenaPlan:BOPAssets.fighterPlan;
+  const plan=await planner(keys,()=>ui.cancelled,ui.controller.signal);
   if(ui.cancelled)return false;
   if(plan.total){
-   for(const key of keys)installed.delete(key);
+   for(const key of keys)savedKeys.delete(key);
    ui.dialog.close();
-   const label=keys.length===1?preview.find(f=>f.key===keys[0])?.label:keys.length+' fighters';
+   const label=title||(keys.length===1?preview.find(f=>f.key===keys[0])?.label:keys.length+' fighters');
    if(!await BOPConfirm('Save '+BOPAssets.mib(plan.total)+' on this device to play. Existing files are reused.','Download '+label+'?','Download'))return false;
    ui.dialog.showModal();ui.title.textContent='Downloading…';ui.bar.max=plan.total;ui.bar.value=0;
    const result=await BOPAssets.saveOffline(plan,(saved,total,files,count,pending=0)=>{
@@ -1750,15 +1856,15 @@ async function ensureFighters(list){
    },()=>ui.cancelled,ui.controller);
    if(result.cancelled)return false;
   }
-  for(const key of keys)installed.add(key);
+  for(const key of keys)savedKeys.add(key);
   return true;
  }catch(e){
   if(ui.cancelled)return false;
   ui.dialog.close();
-  await BOPConfirm(e.message+'. Check your connection and free space, then tap the fighter to retry.','Download incomplete','OK');
+  await BOPConfirm(e.message+'. Check your connection and free space, then try again.','Download incomplete','OK');
   return false;
  }finally{
-  ui.dialog.remove();installBusy=false;paintLocks();void refreshInstalled();
+  ui.dialog.remove();installBusy=false;paintLocks();paintArenaLocks();void refreshInstalled();
  }
 }
 function requestEngine(action){
@@ -1833,6 +1939,7 @@ function homeDashboard(){
 }
 function homeSettings(){homeShow('Settings','Make the arena yours.');const grid=node('div',undefined,'home-grid');for(const [icon,label,sub,act] of [['screen','Display & storage','Rendering quality · offline assets · refresh version',()=>{const tools=document.getElementById('bop-tools');if(tools){tools.classList.add('bop-full-tools');tools.hidden=false;tools.scrollTop=0;}}],['gear','Native game settings','Controls · audio · gameplay options',()=>homeSend('options')],['film','Cinematic director','Battle detail · lighting · sound',directorSettings]]){const b=button('',act,'home-tile');b.dataset.mode='options';b.setAttribute('aria-label',label);b.append(modeSymbol(icon),node('strong',label),node('small',sub));grid.append(b);}content.append(grid,button('Back to home',homeDashboard));}
 function homeAdvanced(openArena=false){
+ void refreshArenas();
  if(preview&&!engineReady)return requestEngine({type:'advanced',arena:openArena,a:findHomeFighter(homeA)?.key,b:findHomeFighter(homeB)?.key});
  homeShow('Match options','Keep your selected fighters and customise the match.');
  const optionsPreview=node('div',undefined,'match-option-preview');for(const [i,id] of [homeA,homeB].entries()){const f=findHomeFighter(id),c=node('div',undefined,'match-option-fighter');if(f){c.append(portrait(f.key,f.label));}
@@ -1940,6 +2047,7 @@ function quickPicker(){
   const ids=[homeA,homeB];
   if(homeRules.team!=='single')ids.push(...homeRules.partners);
   if(preview&&!await ensureFighters(ids.map(id=>findHomeFighter(id).key)))return;
+  if(preview&&!await prepareArenas([homeRules.stage]))return;
   homeSend(homeMatchCommand());
  },'primary');
  const random=button('Random fighters',async()=>{
@@ -2060,6 +2168,7 @@ function championActions(payload){
 }
 
 window.BOPCupUI=(action,payload='')=>{try{if(action==='displayMode')return window.BOPAssets.display.pacing;
+ if(action==='autoArena')return autoArena();
  if(action==='displayStats'){window.BOPAssets.displayStats(payload);return '';}
  if(action==='battleExitPoll'){if(!battleExitPending||battleExitSent){return '';}battleExitSent=true;return 'exit';}
  if(action==='nativeMatchReady'){window.BOPAssets.releaseBattleTransient();if(!battleExitPending){battleControls(true);uncover();}return '';}

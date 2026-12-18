@@ -12,7 +12,10 @@ const themes=[
  ['Midnight Crossing','Jujutsu Kaisen','rain','#e765ff'],['Infinity Hall','Demon Slayer','lanterns','#ffa842'],
  ['Shadow Dominion','Solo Leveling','shadow','#bb73ff'],['Starfall','Marvel','stars','#ffb47a'],
  ['Stormspire','DC','storm','#8cd3ff'],['Underground Pit','Baki','pit','#ffdb9a'],
- ['Crown Coliseum','Championship','stadium','#ffdf86']
+ ['Crown Coliseum','Championship','stadium','#ffdf86'],
+ ['Aurora Keep','Frostlands','snow','#89ffea'],['Temple of Dawn','Lost empire','leaves','#ffec83'],
+ ['Sky Circuit','Stratosphere','speed','#80faff'],['Sunken Court','Deep ocean','bubbles','#96faff'],
+ ['Ember Shrine','Caldera','lava','#ff9237'],['Astral Archive','Observatory','stars','#ffde93']
 ];
 const lightNames=['Original','Morning','Sunset','Moonlight','Rain','Storm','Devastated'];
 const tints=['','#fff3b31c','#fc672f29','#18276856','#07264142','#15143555','#96391538'];
@@ -33,9 +36,81 @@ const node=(tag,cls,text)=>{
  if(text)e.textContent=text;
  return e;
 };
+// The gallery is part of the shell. Full-resolution materials are read
+// only from verified local storage and released when the match ends.
+function arenaKey(label){
+ const i=themes.findIndex(row=>row[0]===label);
+ if(i>=0)return 'bop-'+(i+1);
+ if(/training|stage0/i.test(label))return 'stage0-720';
+ return '';
+}
+const portrait=matchMedia('(orientation:portrait) and (pointer:coarse)');
+function clearScenery(s){
+ for(const url of s.urls)URL.revokeObjectURL(url);
+ s.urls=[];
+ s.backdrop.remove();
+}
+async function loadScenery(s,arena){
+ clearScenery(s);
+ const layer=s.backdrop=node('div','live-scenery');
+ const sky=node('div','arena-sky'),ground=node('div','arena-ground');
+ const [, ,weather,color]=themes[s.scene]||['','','grid','#6cb9ff'];
+ layer.setAttribute('aria-hidden','true');
+ layer.style.setProperty('--glow',color);
+ layer.dataset.weather=weather;
+ s.motion=s.lighting=s.offset=s.lastHeat=undefined;
+ s.nextPan=0;
+ layer.append(sky,ground);
+ s.game.before(layer);
+ const key=arenaKey(arena);
+ if(!key||weather==='grid'||!window.BOPAssets?.arenaArt)return;
+ const art=await window.BOPAssets.arenaArt(key);
+ if(s.backdrop!==layer||!layer.isConnected)return;
+ for(const [target,blob] of [[sky,art.sky],[ground,art.ground]]){
+  if(!blob)continue;
+  const url=URL.createObjectURL(blob);
+  s.urls.push(url);
+  target.style.backgroundImage='url("'+url+'")';
+ }
+}
+function scenery(s,arena,now){
+ const changed=s.arena!==arena;
+ if(changed){
+  s.arena=arena;s.scene=themes.findIndex(row=>row[0]===arena);
+ }
+ if(!portrait.matches){
+  if(s.backdrop.isConnected)clearScenery(s);
+  return;
+ }
+ if(changed||!s.backdrop.isConnected){
+  loadScenery(s,arena).catch(error=>console.warn('Arena margins',error));
+ }
+ const layer=s.backdrop;
+ if(s.lighting!==s.light){
+  s.lighting=s.light;
+  layer.style.setProperty('--wash',tints[s.light]||'transparent');
+ }
+ if(s.motion!==s.detail){
+  s.motion=s.detail;
+  layer.classList.toggle('moving',s.detail>0);
+ }
+ const level=Math.round(s.heat*20)/20;
+ if(s.lastHeat!==level){
+  s.lastHeat=level;
+  layer.style.setProperty('--heat',level);
+ }
+ if(!s.detail||now<s.nextPan)return;
+ s.nextPan=now+48;
+ // The foreground tracks the camera more closely than the clouds.
+ const offset=Math.round(Math.max(-1,Math.min(1,(s.center-640)/500))*24);
+ if(s.offset!==offset){
+  s.offset=offset;
+  layer.style.setProperty('--pan',offset+'px');
+ }
+}
 function gallery(thumb,i){
  const [,world,weather,color]=themes[i];
- thumb.style.backgroundPosition=(i%3*50)+'% '+Math.floor(i/3)*100/6+'%';
+ thumb.style.backgroundPosition=(i%3*50)+'% '+Math.floor(i/3)*100/(Math.ceil(themes.length/3)-1)+'%';
  thumb.style.setProperty('--sky',color);
  thumb.dataset.weather=weather;
  thumb.append(node('span','venue-tag',world));
@@ -65,7 +140,7 @@ function arc(ctx,x,y,r,phase){
  ctx.stroke();
 }
 function particles(ctx,kind,color,now,detail){
- const rain=kind==='storm'||kind==='rain',down=rain||['leaves','petals','falls','light','stars'].includes(kind);
+ const rain=kind==='storm'||kind==='rain',down=rain||['leaves','petals','falls','light','stars','snow'].includes(kind);
  const count=(rain?62:18)*detail;
  ctx.save();ctx.fillStyle=ctx.strokeStyle=color;
  for(let i=0;i<count;i++){
@@ -75,6 +150,13 @@ function particles(ctx,kind,color,now,detail){
   const dy=(t*velocity+i*91)%724,y=down?dy:724-dy;
   ctx.globalAlpha=.28+(i%4)*.14;
   if(rain){line(ctx,x,y,x-5,y+19);continue;}
+  if(kind==='bubbles'){
+   ctx.beginPath();ctx.arc(x,y,2+i%5,0,tau);ctx.stroke();continue;
+  }
+  if(kind==='speed'){
+   const tail=(i*151+now*.44)%1460-150;
+   line(ctx,tail,y,tail+92,y-8);continue;
+  }
   const r=kind==='petals'||kind==='leaves'?6:2.6;
   ctx.beginPath();ctx.ellipse(x,y,r,1.6,Math.sin(t*4),0,tau);ctx.fill();
  }
@@ -130,7 +212,10 @@ function paintSky(ctx,s,now,detail){
 function scar(s,x,now,strong){
  if(s.scars.length>=14)s.scars.shift();
  const world=(x-s.center)/s.unit;
- if(strong)s.wave={start:now,world};
+ if(strong){
+  s.wave={start:now,world};
+  s.backdrop.classList.add('strike');
+ }
  s.scars.push({world,at:now,size:strong?35:19});
 }
 function drawScar(ctx,s,mark,now){
@@ -215,7 +300,7 @@ function impactFront(ctx,s,now){
  const wave=s.wave;
  if(!wave)return;
  const t=(now-wave.start)/760;
- if(t>=1){s.wave=null;return;}
+ if(t>=1){s.wave=null;s.backdrop.classList.remove('strike');return;}
  const [,,weather,color]=themes[s.scene]||['','','dust','#dcf5ff'];
  const water=['surf','rain','falls','storm'].includes(weather);
  const x=s.center+wave.world*s.unit;
@@ -232,9 +317,41 @@ function impactFront(ctx,s,now){
  }
  ctx.restore();
 }
+// Build tension from real combat, with a short attack and a slower release.
+// Only the presentation changes. The simulation keeps its original timing.
+function intensity(s,data,now){
+ const dt=Math.min(100,now-s.lastFrame);
+ s.lastFrame=now;
+ if(!s.detail||s.state!==2){
+  s.heat=0;s.burstUntil=0;
+  return;
+ }
+ let hits=0;
+ for(const p of s.players)hits=Math.max(hits,data[p.at+6]);
+ const target=now<s.burstUntil?1:clamp((hits-2)/11+(s.pressure ? .48 : 0));
+ s.heat+=(target-s.heat)*(1-Math.exp(-dt/(target>s.heat?145:650)));
+ if(s.heat<.01)s.heat=0;
+}
+function rush(ctx,s,now,detail){
+ const amount=clamp((s.heat-.42)/.58);
+ if(!amount)return;
+ const color=themes[s.scene]?.[3]||'#b5eaff';
+ ctx.save();ctx.strokeStyle=color;
+ // Keep motion at the edges so attacks and life bars remain clear.
+ for(let i=0;i<18*detail;i++){
+  const angle=i*2.4,x=Math.cos(angle)*795,y=Math.sin(angle)*470;
+  const phase=(now/620+i*.618)%1,outer=1.14-.27*phase;
+  const inner=outer-amount*(.14+.08*Math.sin(i));
+  ctx.globalAlpha=amount*.56*Math.sin(phase*Math.PI);
+  ctx.lineWidth=1+i%3;
+  line(ctx,640+x*outer,360+y*outer,640+x*inner,360+y*inner);
+ }
+ ctx.restore();
+}
 function paint(ctx,s,now,detail){
  paintSky(ctx,s,now,detail);
  if(!detail)return;
+ rush(ctx,s,now,detail);
  wreckage(ctx,s,now,detail);
  impactFront(ctx,s,now);
  for(const p of s.players){
@@ -248,7 +365,10 @@ function landed(s,p,now){
 }
 function contact(s,p,kind,now){
  if(kind!=='guard')p.impact=now+200;
- if(kind==='heavy'||kind==='slam')scar(s,p.x,now,kind==='slam');
+ if(kind==='heavy'||kind==='slam'){
+  scar(s,p.x,now,kind==='slam');
+  s.burstUntil=Math.max(s.burstUntil,now+(kind==='slam'?330:150));
+ }
  if(kind==='heavy'&&s.stadium)crowd(s,.038);
 }
 function card(s,title,subtitle,art,duration,kind){
@@ -277,6 +397,7 @@ function entrance(s){
 }
 function event(s,p,kind,now){
  if(!s.detail)return;
+ if(['clash','dualSuper','super'].includes(kind))s.burstUntil=now+620;
  if(kind==='clash'||kind==='dualSuper'){
   s.clash=now+380;
   const opponent=s.players.find(f=>f.side!==p.side);
@@ -323,7 +444,7 @@ function crowd(s,volume){
 const bass=[55,55,65.41,49,43.65,43.65,49,41.2];
 function score(s,now){
  if(now<s.nextBeat||s.state!==2||!s.music)return;
- const fast=s.pressure||s.lastRound&&(s.round>1||s.options.final);
+ const fast=s.heat>.6||s.pressure||s.lastRound&&(s.round>1||s.options.final);
  s.nextBeat=now+(fast?200:310);
  const audio=soundBus(s);
  if(!audio)return;
@@ -420,7 +541,7 @@ function finishRound(s,flags,now){
 }
 function setup(options){
  const s={
-  options,scars:[],cutAt:0,roarUntil:0,nextBeat:0,beat:0,recordAt:0,
+  options,backdrop:node('div',''),urls:[],nextPan:0,scars:[],cutAt:0,roarUntil:0,nextBeat:0,beat:0,recordAt:0,
   music:options.music,scene:-1,round:0,center:640,unit:4,ground:635,
   ring:[],layer:node('div','cinema-layer'),replay:node('div','instant-replay'),
   monitor:screen(448,''),caption:node('b','')
@@ -433,7 +554,8 @@ function attach(s,game,fx){
  s.fx=fx;s.game=game;
  document.body.append(s.layer,s.replay);
 }
-function newRound(s,data){
+function newRound(s,data,now){
+ s.heat=s.burstUntil=0;s.lastFrame=now;s.backdrop.classList.remove('strike');
  s.round=data[0];s.entered=false;s.resolved=false;
  s.wave=null;s.finish=null;s.insert=null;s.ring=[];s.finishAt=0;s.cutAt=0;s.clash=0;
  s.replay.hidden=true;s.layer.replaceChildren();
@@ -441,12 +563,13 @@ function newRound(s,data){
  s.recording=s.options.replay;
 }
 function update(s,players,data,arena,view,now,detail,light){
- if(s.round!==data[0])newRound(s,data);
+ if(s.round!==data[0]||s.lastFrame===undefined)newRound(s,data,now);
  s.state=data[1];s.detail=detail;s.light=light;s.players=players;
- s.arena=arena;s.scene=themes.findIndex(row=>row[0]===arena);
- s.stadium=s.options.final||s.scene>=19;
  s.pressure=players.some(p=>p.fraction>0&&p.fraction<.24)||data[2]>=0&&data[2]<=10;
  if(view[2]>0)[s.center,s.ground,s.unit]=view;
+ intensity(s,data,now);
+ scenery(s,arena,now);
+ s.stadium=s.options.final||s.scene===19||s.scene===20;
  entrance(s);
  if(s.state===2&&s.layer.querySelector('.intro'))s.layer.replaceChildren();
  score(s,now);
@@ -466,8 +589,9 @@ function update(s,players,data,arena,view,now,detail,light){
 }
 function stop(s){
  if(!s)return;
+ clearScenery(s);
  clearTimeout(s.remove);s.layer.remove();s.replay.remove();s.bus?.disconnect();
  if(active===s)active=null;
 }
-window.BOPCinema={themes,lightNames,gallery,setup,attach,stop,update,event,paint,contact,landed,highlights,resetReel};
+window.BOPCinema={themes,arenaKey,lightNames,gallery,setup,attach,stop,update,event,paint,contact,landed,highlights,resetReel};
 })();

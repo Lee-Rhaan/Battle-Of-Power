@@ -21,6 +21,8 @@ def serve(route):
             '<body><script src="bop-assets.js"></script></body></html>'))
     elif path == 'bop-assets.js':
         route.fulfill(path=ROOT / path)
+    elif path in ('sky-2.webp', 'ground-2.webp'):
+        route.fulfill(path=ROOT / 'tools/venues/expanse' / path)
     elif path.startswith('bop-ui/'):
         asset = ART / path.removeprefix('bop-ui/')
         if asset.is_file() and ART in asset.resolve().parents:
@@ -125,18 +127,34 @@ def check_menu(page):
     button('Shanks').tap()
     assert button('Shanks').locator('.arena-check').inner_text() == '1+2'
     button('Start fight').tap()
+    button('Download').tap()
+    assert page.evaluate("BOPCupUI('autoArena')") == '5'
     assert page.evaluate("BOPCupUI('homePoll')") == 'quick|freebattle|1|1'
     assert page.locator('#bop-transition').is_visible()
     page.evaluate('BOPStartEngine()')
     button('Fight').tap()
     button('Arena').tap()
-    assert dialog.locator('.stage-thumb[data-weather]').count() == 21
+    assert dialog.locator('.stage-thumb[data-weather]').count() == 27
     assert dialog.locator('.arena-gallery').evaluate('''list =>
         list.scrollHeight>list.clientHeight && [...list.querySelectorAll('.stage-thumb')].every(
             thumb=>thumb.offsetHeight+16<=thumb.parentElement.offsetHeight)''')
-    dialog.get_by_role('button', name='Crown Coliseum', exact=True).tap()
+    crown = dialog.get_by_role('button', name='Crown Coliseum', exact=True)
+    assert crown.locator('.download-lock').is_visible()
+    assert not dialog.get_by_role('button', name='High Seas').locator('.download-lock').is_visible()
+    crown.tap()
+    dialog.get_by_role('button', name='Cancel').tap()
+    crown.tap()
+    button('Download').tap()
     assert button('Arena').inner_text() == 'Crown Coliseum'
     button('Arena').tap()
+    assert not crown.locator('.download-lock').is_visible()
+    archive = dialog.get_by_role('button', name='Astral Archive', exact=True)
+    assert archive.locator('.download-lock').is_visible()
+    archive.tap()
+    button('Download').tap()
+    assert button('Arena').inner_text() == 'Astral Archive'
+    button('Arena').tap()
+    assert not archive.locator('.download-lock').is_visible()
     dialog.get_by_role('button', name='Mountain').tap()
     assert button('Arena').inner_text() == 'Mountain'
     button('Team mode').tap()
@@ -178,7 +196,7 @@ def check_menu(page):
     assert strip.locator('button').first.get_attribute('aria-label') == 'Remove Pain'
     modes.first.tap()
     button('Arena').tap()
-    assert dialog.locator('.stage-thumb[data-weather]').count() == 21
+    assert dialog.locator('.stage-thumb[data-weather]').count() == 27
     dialog.get_by_role('button', name='Mountain').tap()
     button('Filter by universe').tap()
     dialog.get_by_role('button', name='All universes', exact=True).tap()
@@ -227,6 +245,8 @@ def check_menu(page):
     assert page.locator('.live-fill').last.get_attribute('data-level') == 'low'
     for width, height in SIZES:
         page.set_viewport_size(dict(width=width,height=height))
+        assert page.evaluate('drawScore()')
+        assert page.locator('.live-scenery').count() == int(height > width)
         fits('#bop-match-menu')
         assert page.locator('.live-life,.live-meter,.live-face,.live-time').evaluate_all(
             '''els=>els.every(e=>{const b=e.getBoundingClientRect();return b.left>=0 &&
@@ -235,9 +255,22 @@ def check_menu(page):
         button('Match menu').tap()
         button('Hide controls').tap()
         assert not page.locator('#bop-touch-pad').is_visible()
-        assert page.locator('body.clean-view').count() == 1
-        page.touchscreen.tap(width // 2, height // 2)
-        assert page.locator('body.clean-view').count() == 0
+        assert button('Match menu').evaluate('''el=>{
+            const css=getComputedStyle(el);
+            return css.opacity==='1' && css.pointerEvents!=='none';
+        }''')
+        if width==390:
+            page.evaluate('liveData[14]=18')
+            page.wait_for_function('''()=>drawScore() &&
+                Number(document.querySelector('.live-scenery').style.getPropertyValue('--heat'))>.8''')
+            page.emulate_media(reduced_motion='reduce')
+            assert page.evaluate('drawScore()') == 1
+            assert page.locator('.live-scenery').evaluate("e=>e.style.getPropertyValue('--heat')") == '0'
+            page.emulate_media(reduced_motion='no-preference')
+            page.evaluate('liveData[14]=3;drawScore()')
+            assert page.locator('.live-face').first.bounding_box()['height'] <= .41*width
+            page.wait_for_function('''()=>['sky','ground'].every(kind=>
+                document.querySelector('.arena-'+kind).style.backgroundImage.includes('blob:'))''')
         button('Match menu').tap()
         button('Show controls').tap()
         assert page.locator('#bop-touch-pad').is_visible()
@@ -329,10 +362,17 @@ def main():
         page.goto('https://menu.test/')
         page.evaluate("""() => {
             const saved = new Set(BOPRoster.slice(1).map(f => f.key));
+            const maps = new Set();
+            BOPAssets.installedArenas = async () => new Set(maps);
+            BOPAssets.arenaPlan = async keys => ({arena:true,keys,total:keys.every(k=>maps.has(k))?0:1});
+            BOPAssets.arenaArt = async () => ({
+                sky:await (await fetch('/sky-2.webp')).blob(),
+                ground:await (await fetch('/ground-2.webp')).blob()
+            });
             BOPAssets.installedFighters = async () => new Set(saved);
             BOPAssets.fighterPlan = async keys => ({keys, total:keys.every(k => saved.has(k)) ? 0 : 1});
             BOPAssets.saveOffline = async plan => {
-                plan.keys.forEach(key => saved.add(key));
+                plan.keys.forEach(key => (plan.arena?maps:saved).add(key));
                 return {cancelled:false};
             };
             window.BOPStartEngine = () => BOPCupUI('homeOpen', '@stage\\t4\\tMountain\\n' +

@@ -603,6 +603,7 @@ def core_member(entry):
     # in the menu avoids pulling one combat program per unselected fighter.
     path=entry['path'].lower()
     return 0<entry['bytes']<=65536 and (path.startswith(('data/','font/','external/'))
+        or path.startswith('stages/') and path.endswith('.def')
         or path.startswith('chars/') and path.endswith(('.def','.act')))
 
 
@@ -649,6 +650,8 @@ def package(web):
                 range_report.append({'file':path,'oldBytes':entry['bytes'],'newBytes':entry['rangeBytes'],'blocks':len(entry['ranges'])})
                 print('Resumable archive:',range_report[-1],flush=True)
         groups,select=catalogue(z,entries,stages)
+        import runpy
+        scenery_paths=runpy.run_path(str(Path(__file__).with_name('arena_pack.py')))['scenery_paths']
         stage_deps={}
         for stage in stages:
             refs=[names[stage.casefold()]]
@@ -663,6 +666,7 @@ def package(web):
                     for candidate in (ref,str(PurePosixPath(stage).parent/ref)):
                         if candidate.casefold() in names:
                             refs.append(names[candidate.casefold()]);break
+            refs.extend(names[path] for path in scenery_paths(stage))
             stage_deps[stage.casefold()]=list(dict.fromkeys(refs))
     # Catch malicious/accidental sidecar collisions and excessive future content before publishing.
     indexed={e['path'].casefold():e for e in entries}
@@ -2139,6 +2143,13 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             print('Native startup, roster selection and return to home passed without starting a match', flush=True)
             return
 
+        def select_first_stage():
+            option=page.locator('#bop-dialog .bop-option').nth(1)
+            option.click()
+            page.wait_for_function("""()=>document.querySelector('#bop-dialog:not([hidden]) [data-dialog-confirm]')
+                ||Number(document.querySelector('.bop-option-trigger[aria-label=Arena]').previousElementSibling.value)>0""")
+            if btn(NAV_DOWNLOAD).is_visible():btn(NAV_DOWNLOAD).click()
+            page.wait_for_function("()=>Number(document.querySelector('.bop-option-trigger[aria-label=Arena]').previousElementSibling.value)>0",timeout=90000)
         def reset_trace(): page.evaluate('()=>{window.__bopNavSmoke.calls=[];window.__bopNavSmoke.events=[];delete window.__bopNavSmoke.matchWatch;}')
         def wait_native(mode,expected_ai,wins=None,seconds=None,stage_id=None,skip_intro_input=True):
             page.wait_for_function("""()=>window.__bopNavSmoke.calls.some(x=>x[0]==='nativeMatchReady'||x[0]==='homeRejected')""",timeout=180000)
@@ -2190,11 +2201,17 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
                 btn(NAV_MORE_OPTIONS).click()
                 for field,value in [('Round timer','60 seconds'),('Rounds to win','1 win')]:
                     page.locator('.bop-option-trigger[aria-label="'+field+'"]').click();page.locator('#bop-dialog').get_by_role('button',name=value,exact=True).click()
-                stage=page.locator('.bop-option-trigger[aria-label="Arena"]');stage.click();choices=page.locator('#bop-dialog .bop-option');assert choices.count()>1,'No native selectable arena';choices.nth(1).click()
+                stage=page.locator('.bop-option-trigger[aria-label="Arena"]');stage.click();choices=page.locator('#bop-dialog .bop-option');assert choices.count()>1,'No native selectable arena'
+                select_first_stage()
                 stage_id=page.evaluate("()=>Number([...document.querySelectorAll('#bop-cup-ui select')].find(s=>s.parentElement.textContent.startsWith('Arena')).value)")
                 assert stage_id>0,stage_id
                 btn(NAV_APPLY_OPTIONS).click()
-            btn(launch).click();wait_native(mode.lower(),ai,1 if custom else None,60 if custom else None,stage_id);exit_to_home()
+            btn(launch).click()
+            if mode=='Training':
+                page.wait_for_function("""()=>document.querySelector('#bop-dialog:not([hidden]) [data-dialog-confirm]')
+                  ||window.__bopNavSmoke.calls.some(x=>x[0]==='command')""",timeout=180000)
+                if btn(NAV_DOWNLOAD).is_visible():btn(NAV_DOWNLOAD).click()
+            wait_native(mode.lower(),ai,1 if custom else None,60 if custom else None,stage_id);exit_to_home()
             print('REAL WASM navigation passed:',mode,'custom' if custom else 'default',flush=True)
         # Reproduce the actual reported stall: do not touch any attack button.
         if group in ('all','navigation') and 'akuma' in universal_ids and 'sagat' in universal_ids:
@@ -2285,7 +2302,7 @@ def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal
             page.get_by_role('button',name='Clear',exact=True).click()
             cards=page.locator('#bop-cup-ui .arena-fighter');assert cards.count()>=2;cards.nth(0).click();cards.nth(1).click()
             page.locator('.bop-option-trigger[aria-label="Arena"]').click()
-            page.locator('#bop-dialog .bop-option').nth(1).click()
+            select_first_stage()
             stage_id=int(page.locator('.competition-arena select').input_value())
             assert stage_id>0
             btn('Start Battle of Power Cup').click();wait_native('cup',[True,True],1,240,stage_id)
@@ -6447,7 +6464,12 @@ end
     end''','V2.9.5 preset team selection')
     st=once(st,'function start.f_setStage(num, assigned)', '''function start.f_setStage(num, assigned)
     local rules=main.bopMatchRules
-    if rules and rules.stage>0 then num=rules.stage; assigned=true end''','V2.9.5 assigned stage')
+    if rules and rules.stage>0 then
+        num=rules.stage; assigned=true
+    elseif not assigned or rules and rules.stage==0 then
+        local saved=tonumber(bopCupUI('autoArena',''))
+        if saved and saved>0 and main.t_selStages[saved] then num=saved; assigned=true end
+    end''','V2.9.5 assigned stage')
     st=once(st,'function start.f_setRounds(roundTime, t_rounds)', '''function start.f_setRounds(roundTime, t_rounds)
     local rules=main.bopMatchRules
     if rules then

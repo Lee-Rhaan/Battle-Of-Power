@@ -17,8 +17,28 @@ SCENES = [
     ('Ashen District', 'sand'), ('Imperial Harbor', 'deck'), ('Cloud Kingdom', 'stone'),
     ('Spirit Citadel', 'stone'), ('Silver Expanse', 'silver'), ('Midnight Crossing', 'wet'),
     ('Infinity Hall', 'deck'), ('Shadow Dominion', 'wet'), ('Starfall', 'alloy'),
-    ('Stormspire', 'wet'), ('Underground Pit', 'sand'), ('Crown Coliseum', 'alloy'),
+    ('Stormspire', 'wet'), ('Underground Pit', 'pit'), ('Crown Coliseum', 'alloy'),
+    ('Aurora Keep', 'ice'), ('Temple of Dawn', 'jungle'), ('Sky Circuit', 'race'),
+    ('Sunken Court', 'marble'), ('Ember Shrine', 'magma'), ('Astral Archive', 'library'),
 ]
+
+
+# Sky, floor and native panorama travel separately so a second arena
+# with the same material reuses the first download.
+FLOORS = {'deck': 0, 'wet': 1, 'stone': 7, 'grass': 3, 'sand': 4, 'alloy': 5,
+          'silver': 6, 'pit': 8, 'ice': 9, 'jungle': 10, 'race': 11,
+          'marble': 12, 'magma': 13, 'library': 14}
+
+def scenery_paths(stage):
+    stem = Path(stage).stem
+    if not stem.startswith('bop-') or not stem[4:].isdigit():
+        return []
+    i = int(stem[4:])-1
+    if not 0 <= i < len(SCENES):
+        return []
+    floor = 2 if SCENES[i][0] == 'Blossom Gate' else FLOORS[SCENES[i][1]]
+    return [f'stages/expanse/sky-{i}.webp',
+            f'stages/expanse/ground-{floor}.webp']
 
 
 def archive(images):
@@ -45,10 +65,14 @@ def stages(content):
     anchor = b'\nstages/takezo.def'
     if text.count(anchor) != 1:
         raise ValueError('Expected the original ExtraStages list')
-    # Put the new coliseum in the retired slot. The original six IDs
+    # Put the new coliseum in the retired slot. All previous IDs
     # therefore stay stable for v6 Cup checkpoints, including round overrides.
+    for texture in (ART/'expanse').glob('*.webp'):
+        target = content/'stages/expanse'/texture.name
+        target.parent.mkdir(exist_ok=True)
+        shutil.copyfile(texture, target)
     paths = []
-    for i in [len(SCENES)-1, *range(len(SCENES)-1)]:
+    for i in [20, *range(20), *range(21, len(SCENES))]:
         title, surface = SCENES[i]
         with Image.open(ART/f'{i+1:02}.webp') as bg, Image.open(ART/(surface+'.webp')) as floor:
             if bg.size != (1120, 450) or floor.size != (1254, 200):
@@ -135,6 +159,22 @@ def bridge(src):
             raise ValueError('Unexpected arena hook in '+name+': '+before)
         target.write_text(code.replace(before, after))
 
+    # HTML provides stage previews. Leave an empty animation table for the
+    # native selector in both eager and queued boot modes. Loader.loadStage
+    # still opens the complete SFF when a match is actually started.
+    hook = 'func (s *Select) preloadStageAssets(ref int) error {'
+    patch('system.go', hook, hook+'''
+        if ref > 0 && ref <= len(s.stagelist) {
+                stage := s.stagelist[ref-1]
+                file := strings.ToLower(filepath.Base(stage.def))
+                if strings.HasPrefix(file, "bop-") || file == "stage0-720.def" {
+                        if stage.sff == nil {
+                                stage.sff = newSff()
+                                stage.anims.updateSff(stage.sff)
+                        }
+                        return nil
+                }
+        }''')
     patch('system.go', 'gfx.EndFrame()', 'gfx.EndFrame()\n                bopArenaPresented()')
     draw = 's.draw(dx, dy, dscl)'
     patch('system.go', draw, 'bopArenaActive = bopArenaFrame(s, dx, dy, dscl)\n                '+draw)
