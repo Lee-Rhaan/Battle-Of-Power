@@ -15,7 +15,79 @@ const themes=[
  ['Crown Coliseum','Championship','stadium','#ffdf86'],
  ['Aurora Keep','Frostlands','snow','#89ffea'],['Temple of Dawn','Lost empire','leaves','#ffec83'],
  ['Sky Circuit','Stratosphere','speed','#80faff'],['Sunken Court','Deep ocean','bubbles','#96faff'],
- ['Ember Shrine','Caldera','lava','#ff9237'],['Astral Archive','Observatory','stars','#ffde93']
+ ['Ember Shrine','Caldera','lava','#ff9237'],['Astral Archive','Observatory','stars','#ffde93'],
+ ["Kame Island","Dragon Ball","surf","#90faff"],
+ ["Kami's Lookout","Dragon Ball","light","#ffe6ac"],
+ ["Namek Rupture","Dragon Ball","lava","#ff9241"],
+ ["Capsule City","Dragon Ball","speed","#80faff"],
+ ["Hokage Monument","Naruto","leaves","#c7ff65"],
+ ["Valley of the End","Naruto","falls","#a2f5ff"],
+ ["Hidden Sand","Naruto","dust","#ffc079"],
+ ["Hidden Rain","Naruto","rain","#98acff"],
+ ["Marineford","One Piece","surf","#90faff"],
+ ["Sabaody Grove","One Piece","bubbles","#74ffe6"],
+ ["Wano Flower Capital","One Piece","lanterns","#ffa842"],
+ ["Water Seven","One Piece","surf","#90faff"],
+ ["Las Noches","Bleach","shadow","#bb73ff"],
+ ["Seireitei Heights","Bleach","orbs","#75ecff"],
+ ["Mount Fujikasane","Demon Slayer","petals","#ffbada"],
+ ["Swordsmith Village","Demon Slayer","snow","#bfeaff"],
+ ["Shibuya Eclipse","Jujutsu Kaisen","storm","#ed9bff"],
+ ["UA High","My Hero Academia","leaves","#c7ff65"],
+ ["City A Invasion","One Punch Man","ash","#ff9851"],
+ ["Shinshinkai Dojo","Baki","leaves","#c7ff65"],
+ ["Wall Maria","Attack on Titan","ash","#ff9851"],
+ ["World Tree","Sword Art Online","orbs","#75ecff"],
+ ["Central Command","Fullmetal Alchemist","storm","#ed9bff"],
+ ["Magnolia Guild","Fairy Tail","light","#ffe6ac"],
+ ["Hage Village","Black Clover","leaves","#c7ff65"],
+ ["Heavens Arena","Hunter x Hunter","speed","#80faff"],
+ ["Twelve Houses","Saint Seiya","stars","#ffde93"],
+ ["Morioh Coast","JoJo's Bizarre Adventure","surf","#90faff"],
+ ["World Martial Arts Ring","Dragon Ball","light","#ffe6ac"],
+ ["Hyperbolic Time Chamber","Dragon Ball","orbs","#75ecff"],
+ ["World of Void","Dragon Ball","stars","#ffde93"],
+ ["Sacred World of the Kai","Dragon Ball","petals","#ffbada"],
+ ["King Kai's Planet","Dragon Ball","light","#ffe6ac"],
+ ["Cell Games","Dragon Ball","dust","#ffc079"],
+ ["Ichiraku After Hours","Naruto","lanterns","#ffa842"],
+ ["Forest of Death","Naruto","shadow","#bb73ff"],
+ ["Great Naruto Bridge","Naruto","surf","#90faff"],
+ ["Uchiha Hideout","Naruto","ash","#ff9851"],
+ ["Hidden Cloud","Naruto","light","#ffe6ac"],
+ ["Training Ground Three","Naruto","falls","#a2f5ff"],
+ ["Enies Lobby","One Piece","falls","#a2f5ff"],
+ ["Impel Down","One Piece","storm","#ed9bff"],
+ ["Whole Cake Island","One Piece","petals","#ffbada"],
+ ["Zou","One Piece","leaves","#c7ff65"],
+ ["Alubarna","One Piece","dust","#ffc079"],
+ ["Fish-Man Island","One Piece","bubbles","#74ffe6"],
+ ["Urahara Shop","Bleach","leaves","#c7ff65"],
+ ["Sokyoku Hill","Bleach","dust","#ffc079"],
+ ["Silbern","Bleach","snow","#bfeaff"],
+ ["Karakura High","Bleach","orbs","#75ecff"],
+ ["Inner World","Bleach","rain","#98acff"],
+ ["Hueco Mundo Gate","Bleach","shadow","#bb73ff"],
+ ["Forest of Menos","Bleach","orbs","#75ecff"],
+ ["Royal Palace","Bleach","lanterns","#ffa842"],
+ ["Butterfly Mansion","Demon Slayer","petals","#ffbada"],
+ ["Mugen Train","Demon Slayer","ash","#ff9851"],
+ ["Mount Natagumo","Demon Slayer","shadow","#bb73ff"],
+ ["Yoshiwara","Demon Slayer","lanterns","#ffa842"],
+ ["Mount Sagiri","Demon Slayer","falls","#a2f5ff"],
+ ["Ubuyashiki Ruins","Demon Slayer","lava","#ff9241"],
+ ["Tsuzumi Garden","Demon Slayer","leaves","#c7ff65"],
+ ["Haganezuka Dojo","Demon Slayer","light","#ffe6ac"],
+ ["Tokyo Jujutsu High","Jujutsu Kaisen","leaves","#c7ff65"],
+ ["Sugisawa High","Jujutsu Kaisen","shadow","#bb73ff"],
+ ["Shibuya Underground","Jujutsu Kaisen","speed","#80faff"],
+ ["Malevolent Shrine","Jujutsu Kaisen","lava","#ff9241"],
+ ["Horizon of the Captivating Skandha","Jujutsu Kaisen","surf","#90faff"],
+ ["Goodwill Ballpark","Jujutsu Kaisen","light","#ffe6ac"],
+ ["Kyoto Jujutsu High","Jujutsu Kaisen","leaves","#c7ff65"],
+ ["Shinjuku Skyline","Jujutsu Kaisen","storm","#ed9bff"],
+ ["Eishu Detention Center","Jujutsu Kaisen","shadow","#bb73ff"],
+ ["Sendai Colony","Jujutsu Kaisen","snow","#bfeaff"]
 ];
 const lightNames=['Original','Morning','Sunset','Moonlight','Rain','Storm','Devastated'];
 const tints=['','#fff3b31c','#fc672f29','#18276856','#07264142','#15143555','#96391538'];
@@ -86,7 +158,7 @@ window.BOPPortraitFrame=(arena,pan,ground,zoom,shake,brightness)=>{
  const s=active;
  if(!portrait.matches||!s?.projection||s.arena!==arena)return null;
  const frame=s.projection,image=frame[0];
- const ratio=image.naturalHeight/image.naturalWidth,foot=walkways[s.scene];
+ const ratio=image.naturalHeight/image.naturalWidth,foot=walkways[s.scene]??.62;
  frame[5]=innerHeight/innerWidth;
  const half=640*frame[5];
  // Allow shake around the normal 635px floor without rescaling the world.
@@ -123,6 +195,8 @@ function scenery(s,arena){
  const changed=s.arena!==arena;
  if(changed){
   s.arena=arena;s.scene=themes.findIndex(row=>row[0]===arena);
+  s.life=populate(s.scene);
+  s.scars=[];
  }
  if(!portrait.matches){
   if(s.backdrop.isConnected)clearScenery(s);
@@ -148,7 +222,11 @@ function scenery(s,arena){
 }
 function gallery(thumb,i){
  const [,world,weather,color]=themes[i];
- thumb.style.backgroundPosition=(i%3*50)+'% '+Math.floor(i/3)*100/(Math.ceil(themes.length/3)-1)+'%';
+ // Original sheet has nine rows. Each expansion fits its own offline transfer.
+ const sheet=i<27?0:1+Math.floor((i-27)/24);
+ const tile=sheet?(i-27)%24:i;
+ thumb.dataset.sheet=sheet;
+ thumb.style.backgroundPosition=(tile%3*50)+'% '+Math.floor(tile/3)*100/(sheet?7:8)+'%';
  thumb.style.setProperty('--sky',color);
  thumb.dataset.weather=weather;
  thumb.append(node('span','venue-tag',world));
@@ -177,15 +255,16 @@ function arc(ctx,x,y,r,phase){
  }
  ctx.stroke();
 }
-function particles(ctx,kind,color,now,detail){
+function particles(ctx,kind,color,now,detail,padding){
  const rain=kind==='storm'||kind==='rain',down=rain||['leaves','petals','falls','light','stars','snow'].includes(kind);
- const count=(rain?62:18)*detail;
+ const span=724+padding*2;
+ const count=(rain?62:18)*detail*(1+padding/900);
  ctx.save();ctx.fillStyle=ctx.strokeStyle=color;
  for(let i=0;i<count;i++){
   const t=now*.001*(1+i%4*.09)+i*1.72;
   const velocity=rain?580:35;
   const x=(i*293+t*36+Math.cos(t)*24+1280)%1290;
-  const dy=(t*velocity+i*91)%724,y=down?dy:724-dy;
+  const dy=(t*velocity+i*91)%span,y=(down?dy:span-dy)-padding;
   ctx.globalAlpha=.28+(i%4)*.14;
   if(rain){line(ctx,x,y,x-5,y+19);continue;}
   if(kind==='bubbles'){
@@ -236,13 +315,182 @@ function venueMotion(ctx,kind,color,t,ground,detail){
   for(let i=0;i<6;i++)glow(ctx,100+i*223,220+Math.cos(t+i)*140,100,color,.18);
  }
 }
+// Props use the native camera's world units, so a broken lantern stays
+// broken when the camera leaves it behind and returns later in the match.
+const habitats={
+ surf:'gulls',falls:'gulls',rain:'traffic',storm:'traffic',speed:'traffic',
+ lava:'embers',ash:'embers',bubbles:'shoal',stars:'comets',shadow:'wisps',
+ orbs:'wisps',lanterns:'festival',stadium:'festival',pit:'embers'
+};
+function populate(scene){
+ const weather=themes[scene]?.[2];
+ if(!weather)return null;
+ const habitat=habitats[weather]||'flock';
+ const props=[];
+ const phase=crypto.getRandomValues(new Uint16Array(1))[0]*tau/65536;
+ for(let i=-3;i<=3;i++){
+  const world=i*78+Math.sin(phase+i)*9;
+  props.push({world,broken:null,angle:i*2.4+phase});
+ }
+ return {habitat,props,phase,alarm:0,direction:1,damage:0};
+}
+function disturb(s,world,now,strong){
+ const life=s.life;
+ if(!life)return;
+ life.alarm=now+1850;
+ life.direction=world>0?-1:1;
+ const reach=strong?95:44;
+ for(const prop of life.props){
+  const offset=prop.world-world;
+  if(prop.broken!==null||Math.abs(offset)>reach)continue;
+  prop.broken=now;
+  prop.direction=offset<0?-1:1;
+  life.damage++;
+ }
+}
+function wing(ctx,t){
+ const lift=Math.sin(t)*7;
+ ctx.beginPath();ctx.moveTo(-11,lift);
+ ctx.quadraticCurveTo(-4,lift-3,0,1);
+ ctx.quadraticCurveTo(5,lift-4,11,lift);
+ ctx.quadraticCurveTo(5,lift-1,0,4);
+ ctx.closePath();ctx.fill();
+}
+function fish(ctx,t){
+ ctx.beginPath();ctx.ellipse(0,0,11,4,0,0,tau);ctx.fill();
+ const tail=-16+3*Math.sin(t);
+ ctx.beginPath();ctx.moveTo(-7,0);ctx.lineTo(tail,-5);ctx.lineTo(tail,5);ctx.fill();
+}
+function shuttle(ctx,color){
+ ctx.fillStyle='#1c2035';
+ ctx.beginPath();ctx.ellipse(0,0,23,5,0,0,tau);ctx.fill();
+ ctx.fillRect(-11,-8,19,6);
+ ctx.fillStyle=color;ctx.fillRect(-10,-7,16,2);ctx.fillRect(-22,-1,4,2);
+ line(ctx,-21,0,-63,0);
+}
+function skyLantern(ctx,color,t){
+ ctx.rotate(Math.sin(t)*.18);
+ glow(ctx,0,0,38,color,.3);
+ ctx.fillStyle='#ca4324';ctx.fillRect(-6,-9,12,18);
+ ctx.fillStyle='#ffb153';ctx.fillRect(-5,-8,10,14);
+ ctx.fillStyle='#fff5a9';ctx.fillRect(-3,1,6,6);
+}
+function traveler(ctx,kind,t,color){
+ ctx.fillStyle=kind==='gulls'?'#fffbee':'#15243b';
+ ctx.strokeStyle=color;
+ switch(kind){
+ case 'traffic':shuttle(ctx,color);break;
+ case 'shoal':fish(ctx,t*8);break;
+ case 'festival':skyLantern(ctx,color,t);break;
+ case 'comets':
+  line(ctx,0,0,-71,-29);
+  glow(ctx,0,0,9,color,.95);break;
+ case 'embers':
+ case 'wisps':
+  glow(ctx,0,0,17,color,.64);
+  ctx.fillStyle='#fff9cd';ctx.beginPath();ctx.ellipse(0,0,2,4,Math.sin(t),0,tau);ctx.fill();break;
+ default:wing(ctx,t*9);
+ }
+}
+function migration(ctx,s,now,color){
+ const {habitat,alarm,phase,direction}=s.life;
+ const escape=clamp((alarm-now)/1850);
+ const t=now*.001+phase;
+ const rising=['embers','wisps','festival'].includes(habitat);
+ const fast=habitat==='traffic'||habitat==='comets';
+ const sky=s.padding||0;
+ const count=fast?3:6*s.detail;
+ for(let i=0;i<count;i++){
+  const lane=i%3,speed=fast?130+lane*46:48+lane*4;
+  const wave=t+i*2.3;
+  let x=(t*speed+i*397)%1540-130;
+  let y=164+lane*48+Math.sin(wave)*18-sky*(.07+lane*.31);
+  if(rising){
+   x=(i*283+phase*165)%1280+Math.sin(wave)*33;
+   y=s.ground-90-(t*35+i*147)%(580+sky);
+  }
+  if(habitat==='comets')y+=x*.41;
+  const flee=Math.sin(escape*Math.PI);
+  ctx.save();
+  ctx.translate(x+direction*flee*106+(s.center-640)*.09,y-flee*(40+i*8));
+  ctx.scale(.6+lane*.2,.6+lane*.2);
+  ctx.globalAlpha=.72;
+  traveler(ctx,habitat,wave+flee,color);
+  ctx.restore();
+ }
+}
+function beacon(ctx,kind,color,t){
+ ctx.fillStyle='#222039';
+ ctx.fillRect(-3,-65,6,65);
+ ctx.fillRect(-8,-9,16,9);
+ if(kind==='traffic'){
+  ctx.fillRect(-14,-74,28,27);
+  ctx.fillStyle=color;ctx.fillRect(-11,-71,22,21);
+  ctx.strokeStyle='#212239';ctx.lineWidth=3;
+  line(ctx,-6,-55,0,-66);line(ctx,0,-66,6,-55);
+ }else{
+  ctx.fillRect(-17,-68,34,4);
+  ctx.fillRect(-12,-73,24,5);
+  ctx.fillStyle=color;
+  ctx.fillRect(-9,-63,18,16);
+  ctx.fillStyle='#fffbd1';ctx.fillRect(-5,-60,10,11);
+  ctx.fillStyle='#25223b';ctx.fillRect(-12,-47,24,4);
+  ctx.strokeStyle=color;ctx.lineWidth=2;
+  line(ctx,0,-41,Math.sin(t*3)*5,-25);
+ }
+ glow(ctx,0,-58,47,color,.28+Math.sin(t*4)*.05);
+}
+function spire(ctx,color,t){
+ ctx.fillStyle='#28243e';
+ ctx.beginPath();ctx.moveTo(-12,0);ctx.lineTo(-15,-32);
+ ctx.lineTo(-3,-58);ctx.lineTo(12,-39);ctx.lineTo(7,0);ctx.fill();
+ ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(-15,-32);
+ ctx.lineTo(-3,-58);ctx.lineTo(-4,-26);ctx.lineTo(7,0);ctx.fill();
+ glow(ctx,-3,-37,29,color,.28+.12*Math.cos(t*2));
+}
+function fragments(ctx,prop,now,color){
+ const age=(now-prop.broken)/1000;
+ ctx.fillStyle='#282337';ctx.fillRect(-7,-13,14,13);
+ for(let i=0;i<9;i++){
+  const seed=prop.angle+i*2.4;
+  const t=clamp(age/(.54+.22*Math.cos(seed)));
+  const x=(prop.direction*41+Math.sin(seed)*49)*t;
+  const y=-52*(1-t)-Math.sin(t*Math.PI)*(25+i*6);
+  ctx.save();ctx.translate(x,y);ctx.rotate(seed+t*8);
+  ctx.fillStyle=i%3?'#292339':color;ctx.fillRect(-4,-3,9,6);
+  ctx.restore();
+ }
+ if(age<.5)glow(ctx,0,-53,78,color,.6*(1-age*2));
+}
+function sceneryLife(ctx,s,now){
+ if(!s.life)return;
+ const {habitat,props,damage}=s.life,color=themes[s.scene][3];
+ migration(ctx,s,now,color);
+ const scale=s.unit/4;
+ const crystal=['wisps','embers','comets','shoal'].includes(habitat);
+ for(const prop of props){
+  const x=s.center+prop.world*s.unit;
+  if(x< -120||x>1400)continue;
+  const y=s.ground-78*scale;
+  // Keep painted props from obscuring a fighter passing in front.
+  const near=s.players.some(p=>Math.abs(p.x-x)<p.height*.36&&p.foot>y-110);
+  ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
+  ctx.globalAlpha=near ? .15 : .88;
+  const t=now*.001+prop.angle;
+  if(prop.broken!==null)fragments(ctx,prop,now,color);
+  else if(crystal)spire(ctx,color,t);
+  else beacon(ctx,habitat,color,t);
+  ctx.restore();
+ }
+ if(damage>=4)glow(ctx,640,s.ground+240,760,color,.12+Math.sin(now*.002)*.035);
+}
 function paintSky(ctx,s,now,detail){
  const tint=tints[s.light];
  if(tint&&!s.game.classList.contains('portrait-battle')){ctx.fillStyle=tint;ctx.fillRect(0,0,1280,720);}
  if(!detail)return;
  const [,,weather,color]=themes[s.scene]||['','','clear','#a1d7ff'];
  const kind=['rain','storm','ash'][s.light-4]||weather;
- if(kind!=='clear')particles(ctx,kind,color,now,detail);
+ if(kind!=='clear')particles(ctx,kind,color,now,detail,s.padding||0);
  venueMotion(ctx,kind,color,now/1000,s.ground,detail);
  if(s.pressure)glow(ctx,640,800,680,'#ff5729',.18);
  if(s.lastRound)glow(ctx,640,-270,620,'#ffc53b',.21);
@@ -250,6 +498,7 @@ function paintSky(ctx,s,now,detail){
 function scar(s,x,now,strong){
  if(s.scars.length>=14)s.scars.shift();
  const world=(x-s.center)/s.unit;
+ disturb(s,world,now,strong);
  if(strong){
   s.wave={start:now,world};
   s.backdrop.classList.add('strike');
@@ -390,6 +639,7 @@ function rush(ctx,s,now,detail){
 function paint(ctx,s,now,detail){
  paintSky(ctx,s,now,detail);
  if(!detail)return;
+ sceneryLife(ctx,s,now);
  rush(ctx,s,now,detail);
  wreckage(ctx,s,now,detail);
  impactFront(ctx,s,now);
@@ -515,7 +765,8 @@ window.BOPRecordFrame=()=>{
   // Replays use the original widescreen framing in both orientations.
   const crop=Math.min(s.game.height,s.game.width*9/16);
   ctx.drawImage(s.game,0,(s.game.height-crop)/2,s.game.width,crop,0,0,frame.width,frame.height);
-  ctx.drawImage(s.fx,0,0,frame.width,frame.height);
+  const band=s.fx.width*9/16;
+  ctx.drawImage(s.fx,0,(s.fx.height-band)/2,s.fx.width,band,0,0,frame.width,frame.height);
   frames.push(frame);
  }catch{ s.recording=false;s.ring=[]; }
 };

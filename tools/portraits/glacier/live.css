@@ -1,5 +1,10 @@
 /* Stage picker and presentation preferences */
 body #bop-dialog .bop-dialog-card:has(.arena-gallery) {width:min(700px,100%)}
+body #bop-dialog .arena-filter {
+ width:100%;min-height:40px;margin:0 0 10px;padding:6px 10px;border:1px solid #8aa8cd;
+ border-radius:9px;background:white;color:#103050;font:700 16px system-ui
+}
+body #bop-dialog .arena-gallery .bop-option[hidden] {display:none}
 body #bop-dialog .arena-gallery {
  grid-template-columns:repeat(auto-fit,minmax(min(43%,174px),1fr));
  grid-auto-rows:max-content;align-content:start;gap:10px
@@ -87,7 +92,7 @@ body #bop-cup-ui .live-switch button[aria-pressed=true]{background:var(--action)
 .live-fighter+.live-fighter {margin-top:calc(var(--u)*1.3);width:63%;font-size:.73em;--face:calc(var(--u)*5);height:calc(var(--u)*4.6);--bar:calc(var(--u)*.65)}
 .live-fighter+.live-fighter :is(.live-score,.live-hits) {display:none}
 .live-fighter+.live-fighter .live-name {max-width:92%}
-.live-match #ikemen-canvas {image-rendering:pixelated}
+.live-match #ikemen-canvas {image-rendering:auto}
 .live-match #stage {background:radial-gradient(ellipse at center,#194575,#061222)}
 body #bop-touch-pad :is(button,.bop-dpad) {
  background:radial-gradient(circle at 45% 15%,#405d80df,#102442df 66%,#071830cf);

@@ -65,7 +65,11 @@ body #bop-cup-ui .live-switch {display:grid;grid-template-columns:repeat(auto-fi
 body #bop-dialog .arena-gallery .stage-thumb {
  position:relative;overflow:hidden;isolation:isolate;min-width:0;width:100%;aspect-ratio:2.12
 }
-body #bop-dialog .arena-gallery .stage-thumb[data-weather] {background-image:url(tour.webp);background-size:300% 900%}
+body #bop-dialog .arena-gallery .stage-thumb[data-weather] {background-size:300% var(--rows,800%);background-image:var(--tour)}
+.stage-thumb[data-sheet="0"] {--tour:url(tour.webp);--rows:900%}
+.stage-thumb[data-sheet="1"] {--tour:url(tour-1.webp)}
+.stage-thumb[data-sheet="2"] {--tour:url(tour-2.webp)}
+.stage-thumb[data-sheet="3"] {--tour:url(tour-3.webp)}
 .venue-tag {
  position:absolute;bottom:0;left:0;padding:4px 7px;color:white;background:#071b36e6;
  border-right:3px solid var(--sky);font:800 clamp(9px,1.8vw,11px)/1.2 system-ui;border-radius:0 5px 0 0

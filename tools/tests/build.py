@@ -181,7 +181,7 @@ class IncrementalBuild(unittest.TestCase):
         stages = roster.read_text().split('[ExtraStages]')[1].split('[Options]')[0].splitlines()
         self.assertEqual(stages[1:3], ['stages/stage0-720.def', 'stages/bop-21.def'])
         self.assertNotIn('stages/takezo.def', stages)
-        self.assertEqual(len(stages[2:]), 27)
+        self.assertEqual(len(stages[2:]), 99)
         for path, (name, *_) in zip(stages[3:23]+stages[2:3]+stages[23:], arenas.SCENES, strict=True):
             scenery = arenas.scenery_paths(path)
             self.assertEqual(len(scenery), 1)
@@ -391,7 +391,7 @@ class IncrementalBuild(unittest.TestCase):
             for path, start, size in pack['members']:
                 members[Path(path).relative_to(ui)] = data[start:start + size]
         expected = {Path(p.name): p.read_bytes() for p in images}
-        for asset in ('cover.webp', 'scenes.webp', 'cup.webp', 'tour.webp', 'trophy.webp', *(f'duel-{n}.webp' for n in range(1, 7))):
+        for asset in ('cover.webp', 'scenes.webp', 'cup.webp', 'tour.webp', *(f'tour-{n}.webp' for n in range(1, 4)), 'trophy.webp', *(f'duel-{n}.webp' for n in range(1, 7))):
             path = Path('glacier') / asset
             expected[path] = (portraits.SOURCE / path).read_bytes()
         marks = list((portraits.SOURCE / 'glacier/logos').glob('*.webp'))

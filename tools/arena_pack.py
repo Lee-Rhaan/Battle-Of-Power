@@ -20,6 +20,78 @@ SCENES = [
     ('Stormspire', 'wet'), ('Underground Pit', 'pit'), ('Crown Coliseum', 'alloy'),
     ('Aurora Keep', 'ice'), ('Temple of Dawn', 'jungle'), ('Sky Circuit', 'race'),
     ('Sunken Court', 'marble'), ('Ember Shrine', 'magma'), ('Astral Archive', 'library'),
+    ('Kame Island', 'sand'),
+    ("Kami's Lookout", 'marble'),
+    ('Namek Rupture', 'magma'),
+    ('Capsule City', 'grass'),
+    ('Hokage Monument', 'stone'),
+    ('Valley of the End', 'stone'),
+    ('Hidden Sand', 'sand'),
+    ('Hidden Rain', 'wet'),
+    ('Marineford', 'ice'),
+    ('Sabaody Grove', 'grass'),
+    ('Wano Flower Capital', 'deck'),
+    ('Water Seven', 'deck'),
+    ('Las Noches', 'silver'),
+    ('Seireitei Heights', 'stone'),
+    ('Mount Fujikasane', 'stone'),
+    ('Swordsmith Village', 'ice'),
+    ('Shibuya Eclipse', 'wet'),
+    ('UA High', 'grass'),
+    ('City A Invasion', 'stone'),
+    ('Shinshinkai Dojo', 'deck'),
+    ('Wall Maria', 'stone'),
+    ('World Tree', 'marble'),
+    ('Central Command', 'wet'),
+    ('Magnolia Guild', 'stone'),
+    ('Hage Village', 'grass'),
+    ('Heavens Arena', 'alloy'),
+    ('Twelve Houses', 'marble'),
+    ('Morioh Coast', 'stone'),
+    ('World Martial Arts Ring', 'stone'),
+    ('Hyperbolic Time Chamber', 'marble'),
+    ('World of Void', 'alloy'),
+    ('Sacred World of the Kai', 'grass'),
+    ("King Kai's Planet", 'grass'),
+    ('Cell Games', 'stone'),
+    ('Ichiraku After Hours', 'wet'),
+    ('Forest of Death', 'jungle'),
+    ('Great Naruto Bridge', 'stone'),
+    ('Uchiha Hideout', 'stone'),
+    ('Hidden Cloud', 'stone'),
+    ('Training Ground Three', 'grass'),
+    ('Enies Lobby', 'stone'),
+    ('Impel Down', 'ice'),
+    ('Whole Cake Island', 'marble'),
+    ('Zou', 'jungle'),
+    ('Alubarna', 'sand'),
+    ('Fish-Man Island', 'marble'),
+    ('Urahara Shop', 'stone'),
+    ('Sokyoku Hill', 'sand'),
+    ('Silbern', 'ice'),
+    ('Karakura High', 'stone'),
+    ('Inner World', 'wet'),
+    ('Hueco Mundo Gate', 'silver'),
+    ('Forest of Menos', 'silver'),
+    ('Royal Palace', 'marble'),
+    ('Butterfly Mansion', 'deck'),
+    ('Mugen Train', 'stone'),
+    ('Mount Natagumo', 'jungle'),
+    ('Yoshiwara', 'deck'),
+    ('Mount Sagiri', 'stone'),
+    ('Ubuyashiki Ruins', 'stone'),
+    ('Tsuzumi Garden', 'deck'),
+    ('Haganezuka Dojo', 'deck'),
+    ('Tokyo Jujutsu High', 'stone'),
+    ('Sugisawa High', 'stone'),
+    ('Shibuya Underground', 'wet'),
+    ('Malevolent Shrine', 'wet'),
+    ('Horizon of the Captivating Skandha', 'sand'),
+    ('Goodwill Ballpark', 'grass'),
+    ('Kyoto Jujutsu High', 'stone'),
+    ('Shinjuku Skyline', 'alloy'),
+    ('Eishu Detention Center', 'stone'),
+    ('Sendai Colony', 'ice'),
 ]
 
 
@@ -87,8 +159,8 @@ boundlow = 0
 verticalfollow = .85
 floortension = 200
 tension = 200
-zoomin = 1
-zoomout = .85
+zoomin = 1.18
+zoomout = .92
 
 [PlayerInfo]
 p1startx = -280
@@ -230,6 +302,7 @@ def bridge(src):
         patch('char.go', line, line+'\t\t\t\tbopArenaContact(getter, '+guard+')\n')
     patch('char.go', 'sys.spriteList.add(charSD)',
           'bopArenaRim(c, charSD)\n\t\t\tsys.spriteList.add(charSD)')
+    shutil.copyfile(ROOT/'engine/bop_tactics.go', src/'bop_tactics.go')
     shutil.copyfile(ROOT/'engine/bop_view.go', src/'bop_view.go')
     shutil.copyfile(ROOT/'engine/bop_arena_js.go', src/'bop_arena_js.go')
     (src/'bop_arena_native.go').write_text('''//go:build !js

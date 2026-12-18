@@ -319,12 +319,19 @@ func bopArenaRim(c *Char, sprite *SpriteData) {
 	rim.pos[0] -= c.facing * .7
 	rim.pos[1] -= .7
 	sys.spriteList.add(&rim)
-	// One translucent silhouette trailing real high-speed travel in cinematic mode.
-	speed := c.vel[0] * c.localscl
-	if arenaDetail == 2 && Abs(speed) > 5 && Abs(speed) < 25 && !c.hitPause() {
+	// Short, fading exposure along the real velocity vector. Ignore teleports
+	// and freeze the trail during hit stop. Never draw it below the floor.
+	vx, vy := c.vel[0]*c.localscl*c.facing, c.vel[1]*c.localscl
+	speed := max(Abs(vx), Abs(vy))
+	if arenaDetail != 2 || speed <= 5 || speed >= 25 || c.hitPause() {
+		return
+	}
+	for i, opacity := range [2]int32{44, 19} {
 		trail := rim
-		trail.pos[0] -= speed * c.facing * 1.7
-		trail.alpha = [2]int32{49, 255}
+		lag := float32(i+1) * 1.2
+		trail.pos[0] -= vx * lag
+		trail.pos[1] = min(rim.pos[1]-vy*lag, max(rim.pos[1], float32(0)))
+		trail.alpha = [2]int32{opacity, 255}
 		sys.spriteList.add(&trail)
 	}
 }

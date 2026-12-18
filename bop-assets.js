@@ -13,6 +13,7 @@ function show(title,message,options,selected,okLabel,decorate){if(active){return
  const list=make('div',null,decorate?'universe-list':'option-list');
  if(/(^| )arena$/i.test(title))list.classList.add('arena-gallery');
  c.append(list);
+ if(list.classList.contains('arena-gallery'))window.BOPLive?.filterArenas(list);
  for(const o of options){const b=make('button',o.label,'bop-option');b.type='button';b.disabled=o.disabled;b.setAttribute('aria-selected',String(o.value===selected));b.onclick=()=>close(o.value);decorate?.(b,o.value);
  if(list.classList.contains('arena-gallery')){
   window.BOPLive?.thumbnail(b,o.label);

@@ -46,6 +46,21 @@ function settings(content){
  group('Instant replay','replay',switches,replay,i=>replay=i);
  content.append(el('small','cup-muted','Replays run on Balanced and Cinematic. Reduced motion disables replays and camera effects.'));
 }
+function filterArenas(list){
+ const worlds=new Set(cinema.themes.map(row=>row[1]));
+ const filter=el('select','arena-filter');
+ filter.setAttribute('aria-label','Filter arenas by universe');
+ filter.add(new Option('All universes',''));
+ for(const world of [...worlds].sort())filter.add(new Option(world,world));
+ filter.onchange=()=>{
+  for(const button of list.children){
+   const tag=button.querySelector('.venue-tag');
+   button.hidden=Boolean(filter.value&&tag?.textContent!==filter.value);
+  }
+  list.scrollTop=0;
+ };
+ list.before(filter);
+}
 function thumbnail(button,label){
  const thumb=el('span','stage-thumb');
  thumb.ariaHidden='true';
@@ -325,13 +340,31 @@ function impact(ctx,b,time,detail){
  }
  ctx.restore();return true;
 }
+// Extend atmospheric animation into the painted phone sky. Keep world
+// coordinates and the replay crop fixed around the middle 16:9 viewport.
+function frameEffects(ctx,detail){
+ const tall=detail&&canvas.classList.contains('portrait-battle');
+ const ratio=tall?Math.min(3,Math.ceil(innerHeight/innerWidth*8)/8):9/16;
+ const height=Math.round(fx.width*ratio);
+ const padding=(ratio*1280-720)/2;
+ if(fx.height!==height){
+  fx.height=height;
+  fx.style.height=tall?ratio*100+'vw':'';
+  fx.style.top=tall?'calc(50% - '+ratio*50+'vw)':'';
+  fx.style.bottom=tall?'auto':'';
+  const scale=fx.width/1280;
+  ctx.setTransform(scale,0,0,scale,0,padding*scale);
+ }
+ match.stagecraft.padding=padding;
+ ctx.clearRect(0,-padding,1280,720+padding*2);
+}
 function paint(now,detail){
  const ctx=match.ctx;
  if(!ctx)return;
  if(now-painted<(detail===2?14:30)&&detail===match.lastDetail)return;
  if(!detail&&match.lastDetail===0)return;
  match.lastDetail=detail;painted=now;
- ctx.clearRect(0,0,1280,720);
+ frameEffects(ctx,detail);
  cinema.paint(ctx,match.stagecraft,now,detail);
  let transform='';
  if(detail){
@@ -341,7 +374,7 @@ function paint(now,detail){
    const left=Math.min(...xs),right=Math.max(...xs);
    const amount=focus*clamp((1120-right+left)/700)*.036*detail;
    const pivot=clamp((left+right)/25.6,25,75)+'% ';
-   fx.style.transformOrigin=pivot+'55%';
+   fx.style.transformOrigin=pivot+(match.stagecraft.padding?'calc(50% + 2.8125vw)':'55%');
    canvas.style.transformOrigin=pivot+(canvas.classList.contains('portrait-battle')?'calc(50% + 2.8125vw)':'55%');
    transform='scale('+(1+amount)+')';
    const shade=ctx.createRadialGradient(640,375,150,640,375,700);
@@ -384,5 +417,5 @@ window.BOPArenaFrame=(buffer,names,arena,...view)=>{
 function celebrate(...args){
  window.BOPPodium?.(...args,quality>0&&!motion.matches);
 }
-window.BOPLive={begin,end,event,settings,thumbnail,celebrate};
+window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,celebrate};
 })();

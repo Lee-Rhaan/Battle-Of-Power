@@ -2494,6 +2494,28 @@ func bopManageSpriteTexture(t Texture)Texture{
  if v,ok:=t.(*Texture_WebGL2);ok&&v!=nil{runtime.SetFinalizer(v,func(dead *Texture_WebGL2){h:=dead.handle;if h!=0{sys.mainThreadTask<-func(){glDeleteTexture(h)}}})};return t
 }
 '''
+def bop_palette_shader(source):
+    fragment=once(source,'uniform sampler2D tex;\n\tuniform sampler2D pal;',
+                  'uniform sampler2D tex;\n    uniform vec4 bopRegion;\n\tuniform sampler2D pal;','indexed atlas uniform')
+    fragment=once(fragment,'c = COMPAT_TEXTURE(tex, uv);','''#if __VERSION__ < 450
+        if (bopRegion.z > 0.0) {
+            // Integer texels preserve palette indices right to the edges.
+            vec2 xy = clamp(floor(uv * bopRegion.zw), vec2(0.0), bopRegion.zw - 1.0);
+            c = texelFetch(tex, ivec2(bopRegion.xy + xy), 0);
+        } else
+        #endif
+        { c = COMPAT_TEXTURE(tex, uv); }''','indexed atlas sampling')
+    helper=(Path(__file__).parent/'engine/palette.glsl').read_text()
+    fragment=once(fragment,'void main(void)',helper+'\nvoid main(void)','palette helper')
+    lookup='c = COMPAT_TEXTURE(pal, vec2(c.r*0.9966, 0.5));'
+    return once(fragment,lookup,'''#ifdef GL_ES
+                if (bopSmooth && bopRegion.z > 0.0) {
+                    c = bopResolve(uv);
+                } else
+                #endif
+                { '''+lookup+' }','palette reconstruction')
+
+
 def patch_mobile_engine(src,renderer):
     shutil.copyfile(Path(__file__).parent/'engine/bop_mobile.go',src/'bop_mobile.go')
     system=src/SYSTEM_GO
@@ -2537,23 +2559,18 @@ def patch_mobile_engine(src,renderer):
     // Draw all quads in one loop''','batch stage tiles')
     path.write_text(s)
     shader=src/'shaders/sprite.frag.glsl'
-    fragment=once(shader.read_text(),'uniform sampler2D tex;\n\tuniform sampler2D pal;',
-                  'uniform sampler2D tex;\n    uniform vec4 bopRegion;\n\tuniform sampler2D pal;','indexed atlas uniform')
-    fragment=once(fragment,'c = COMPAT_TEXTURE(tex, uv);','''#if __VERSION__ < 450
-        if (bopRegion.z > 0.0) {
-            // Integer texels preserve palette indices right to the edges.
-            vec2 xy = clamp(floor(uv * bopRegion.zw), vec2(0.0), bopRegion.zw - 1.0);
-            c = texelFetch(tex, ivec2(bopRegion.xy + xy), 0);
-        } else
-        #endif
-        { c = COMPAT_TEXTURE(tex, uv); }''','indexed atlas sampling')
-    shader.write_text(fragment)
-    renderer=once(renderer,'r.spriteShader.RegisterUniforms("modelview",','r.spriteShader.RegisterUniforms("bopRegion", "modelview",','atlas registration')
+    shader.write_text(bop_palette_shader(shader.read_text()))
+    renderer=once(renderer,'r.spriteShader.RegisterUniforms("modelview",','r.spriteShader.RegisterUniforms("bopRegion", "bopSmooth", "modelview",','atlas registration')
     renderer=once(renderer,'pixels := bopPages.resident(t)','''if name=="tex" && r.spriteShader!=nil && r.program==r.spriteShader.program {
+        smooth:=0
+        if bopArenaActive && arenaDetail>0 && t.depth==8 {smooth=1}
+        r.SetUniformI("bopSmooth",smooth)
         if t.page!=nil && t.width<=256 && t.height<=256 {
             sheet,x,y:=bopPages.tile(t)
             r.SetUniformF("bopRegion",float32(x),float32(y),float32(t.width),float32(t.height))
             t=sheet
+        } else if smooth!=0 {
+            r.SetUniformF("bopRegion",0,0,float32(t.width),float32(t.height))
         } else {r.SetUniformF("bopRegion",0,0,0,0)}
     }
     pixels := bopPages.resident(t)''','indexed atlas binding')
@@ -2691,6 +2708,8 @@ def native_selftest(upstream):
     import tempfile
     with tempfile.TemporaryDirectory(prefix='bop20-go-') as tmp:
         d=Path(tmp);src=upstream/'engine/src'
+        for name in ('bop_tactics.go','bop_tactics_test.go'):
+            shutil.copyfile(Path(__file__).parent/'engine'/name,d/name)
         for name in ('bop_mobile.go','bop_buffer.go','bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
             shutil.copyfile(src/name,d/name)
         shutil.copyfile(src/'bop_pages_js.go',d/'bop_pages.go')
@@ -4124,6 +4143,10 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
   if bop29Kind(e)=="form" {m.bop30Threat=1} else {m.bop30Threat*=.9995}
  }
  m.bop30Momentum=bop30Bound(m.bop30Momentum*.985+float32(enemyLoss-ownLoss)*.006,-1,1)
+ if e!=nil && c.getAILevel()>0 && !paused {
+  gap:=Abs(e.pos[0]*e.localscl-c.pos[0]*c.localscl)
+  m.tactics.observe(e.id,e.ss.no,tick,e.ss.moveType==MT_A && e.ss.sb.playerNo==e.playerNo,e.ss.stateType==ST_A,gap>110)
+ }
  bop31Observe(c,m,tick,enemyLoss)
  if own && c.ss.no!=m.state {
   if _,ok:=profile.abilities[c.ss.no];ok {
@@ -4165,6 +4188,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  w[3]+=50*m.pressure+17*m.aerial-16*m.bop30Momentum
  w[4]+=36*m.ranged+24*m.pressure
  w[5]+=20*m.charging-16*m.guarded
+ if e!=nil {m.tactics.adapt(tick,&w)}
  bop31Preferences(c,m,e,tick,&w)
  opening:=float32(0)
  if e!=nil && (e.ss.moveType==MT_H && e.ss.stateType!=ST_L || tick<m.bop31FollowUntil) {opening=1}
@@ -4759,6 +4783,7 @@ def patch_bop30(upstream,profiles):
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
     s=once(s,'import ("path"; "strings")','import ("path"; "strings"; "time")','V3.0 strategy RNG')
     s=once(s,' maxCombo int32',''' maxCombo int32
+ tactics bopTactics
  bop30Ready,bop30Known bool
  bop30Profile bop30ProfileData
  bop30Strategy int
@@ -7514,6 +7539,16 @@ def bopuryu_dispatch(files):
 
 # Reference is M.Bison's qualified build #274: 67.0 at localcoord 320.
 BOP_REFERENCE_HEIGHT=67.0
+# Compact silhouettes and heavyweight silhouettes retain their relative size.
+# Keep reach changes modest and route them through the existing geometry pass.
+BOP_HEIGHT_FACTORS = {
+    'chopper_mikel': .82, 'edward_elric': .92, 'vegeta': .95, 'vegeta_majin_doly': .95,
+    'vegeta_omni_god': .95, 'sagat': 1.10, 'cell': 1.07, 'broly': 1.12,
+    'raikage_ay': 1.07, 'raikage_a_konn12': 1.07, 'franky_mikel': 1.09,
+    'franky_shadowmercer': 1.09, 'akainu': 1.08, 'doflamingo': 1.09,
+    'blackbeard_kuro': 1.10, 'kuma': 1.13, 'kaido': 1.15,
+    'whitebeard': 1.14, 'whitebeard_prime': 1.14,
+}
 BOP_STREET_KEYS={'ryu','ken','akuma','sagat','gouken','m_bison'}
 BOP_STREET_CHARGE=889990
 
@@ -9076,7 +9111,7 @@ def bop50_prepare(upstream):
         source6=None
         if d.name in BOP_CROSSOVER_DAMAGE:source6=bop6_prepare_source(d,refs,files)
         if d.name=='uryu':bopuryu_dispatch(files)
-        scale=bop50_scale(d,refs,target,exact=True)
+        scale=bop50_scale(d,refs,target*BOP_HEIGHT_FACTORS.get(d.name,1),exact=True)
         if d.name=='ben_ultimate_alien':
             size=bop50_section(bop27_path(d,refs['cns']).read_text(encoding='latin1'),'size')[2]
             if _bop25_field(size,'proj.doscale') not in ('','0'):raise ValueError(d.name+': unexpected proj.doscale')
@@ -9109,7 +9144,7 @@ def bop50_prepare(upstream):
         try:
             refs=bop27_def(d);issues=[];files=bop28_scripts(d,refs,issues)
             if issues:raise ValueError('; '.join(issues))
-            scale=bop50_scale(d,refs,target,exact=True)
+            scale=bop50_scale(d,refs,target*BOP_HEIGHT_FACTORS.get(d.name,1),exact=True)
             reviewed_scale[d.name]={'scale':scale,'geometry':bopscale_geometry(files,scale['factor'],d.name)}
         except (OSError,ValueError,KeyError,TypeError,struct.error) as e:
             raise ValueError(f'{d.name}: reviewed scale unresolved: {e}') from e
