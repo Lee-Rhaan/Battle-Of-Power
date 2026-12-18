@@ -154,9 +154,9 @@ def portrait_hooks(patch):
     patch(render, projection, projection.replace(', 0, float32(sys.scrrect[3])',
           ', -float32(bopPadding), float32(sys.scrrect[3]+bopPadding)'), 2)
     fill = 'func FillRect(rect [4]int32, color uint32, alpha [2]int32, fx *PalFX) {'
-    patch(render, fill, fill+'\n\trect = bopWindow(rect, sys.scrrect)')
+    patch(render, fill, fill+'\n\trect = bopPortraitClipRect(rect, sys.scrrect)')
     clip = 'gfx.EnableScissor(rp.window[0], rp.window[1], rp.window[2], rp.window[3])'
-    patch(render, clip, 'clip := bopWindow(*rp.window, sys.scrrect)\n\tgfx.EnableScissor(clip[0], clip[1], clip[2], clip[3])')
+    patch(render, clip, 'clip := bopPortraitClipRect(*rp.window, sys.scrrect)\n\tgfx.EnableScissor(clip[0], clip[1], clip[2], clip[3])')
     # Sprite tiling also culls vertically, even for a single untiled quad.
     patch(render, 'float32(-sys.scrrect[3])', 'float32(-sys.scrrect[3]-bopPadding)', 8)
     for suffix in ('', 'd'):

@@ -88,7 +88,7 @@ func bopOverlap(a [][4]float32, as, ap [2]float32, af float32, b [][4]float32, b
 // camera, collision system and character scripts keep their usual coordinates.
 var bopPadding int32
 
-func bopWindow(rect, screen [4]int32) [4]int32 {
+func bopPortraitClipRect(rect, screen [4]int32) [4]int32 {
 	if bopPadding > 0 && rect == screen {
 		rect[1] -= bopPadding
 		rect[3] += 2 * bopPadding

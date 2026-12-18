@@ -2691,7 +2691,7 @@ def native_selftest(upstream):
     import tempfile
     with tempfile.TemporaryDirectory(prefix='bop20-go-') as tmp:
         d=Path(tmp);src=upstream/'engine/src'
-        for name in ('bop_mobile.go','bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
+        for name in ('bop_mobile.go','bop_buffer.go','bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
             shutil.copyfile(src/name,d/name)
         shutil.copyfile(src/'bop_pages_js.go',d/'bop_pages.go')
         shutil.copyfile(Path(__file__).parent/'engine/bop_pages_test.go',d/'bop_pages_test.go')
