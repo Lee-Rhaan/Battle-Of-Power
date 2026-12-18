@@ -11,54 +11,38 @@
  body.live-match #stage:before {mask-image:linear-gradient(#000,transparent 24%,transparent 74%,#000)}
  .live-match .live-hud {filter:drop-shadow(0 1px 2px #0f335530)}
 }
+.live-scenery {display:none}
 @media(orientation:portrait) and (pointer:coarse){
 body.live-match #stage {background:#0b1d38;isolation:isolate;overflow:hidden}
 body.live-match #stage:before,body.live-match #stage:after {content:none}
 body.live-match #stage #ikemen-canvas {position:relative;z-index:1;box-shadow:none}
+/* A fighter can hide the HUD mid-move. Keep the arena behind the canvas. */
 .live-scenery {
- position:absolute;inset:0;overflow:hidden;pointer-events:none;display:none;
- --edge:calc(50% - 28.125vw);--pan:0px;--wash:transparent;
- background:linear-gradient(var(--glow),#08172b)
+ position:absolute;inset:0;pointer-events:none;display:block;z-index:-1;
+ --wash:transparent;background:linear-gradient(var(--glow),#08172b)
 }
-.live-match .live-scenery {display:block}
-.arena-sky,.arena-ground {
- position:absolute;left:-28px;right:-28px;background-size:cover;background-position:center;
- will-change:transform
-}
-.arena-sky {
- top:-12px;height:calc(var(--edge) + 21vw);transform:translateX(calc(var(--pan)*.42));
- background-image:radial-gradient(ellipse at 42% 65%,var(--glow),#194577)
-}
-.arena-ground {
- bottom:0;height:calc(var(--edge) + 8vw);transform:translateX(var(--pan));
- background-image:linear-gradient(#293e5a,#081830)
+.arena-world {
+ position:absolute;top:50%;left:0;width:100vw;height:auto;max-width:none;
+ transform-origin:0 0;will-change:transform;image-rendering:auto
 }
 .live-scenery:after {
  content:'';position:absolute;inset:0;
- background:linear-gradient(#0211243d,transparent 26%,transparent 64%,#07172b55 82%,#020b1a94),var(--wash)
+ background:linear-gradient(#0211243d,transparent 25%,transparent 65%,#07172b55 82%,#020b1a94),var(--wash)
 }
-.live-scenery[data-weather=grid] :is(.arena-sky,.arena-ground) {
+.live-scenery[data-weather=grid] {
  background:linear-gradient(#77ceff58 1px,transparent 1px) center/9vw 9vw,
  linear-gradient(90deg,#77ceff58 1px,transparent 1px) center/9vw 9vw,linear-gradient(#092267,#1647c2)
 }
-.live-scenery[data-weather=shadow] .arena-ground {filter:hue-rotate(45deg)}
-.live-scenery[data-weather=dust] .arena-ground {filter:saturate(.6)}
-.live-scenery[data-weather=falls] .arena-ground {filter:saturate(.65) brightness(1.1)}
-.live-scenery[data-weather=ash] .arena-ground {filter:sepia(.36) brightness(.75)}
-.live-scenery[data-weather=lanterns] .arena-ground {filter:saturate(1.35)}
 @media(prefers-reduced-motion:no-preference){
- .live-scenery.moving .arena-sky {animation:cloud-travel 24s ease-in-out infinite alternate}
- .live-scenery.moving .arena-ground {transition:transform .12s linear}
- .moving .arena-ground:before {
-  content:'';position:absolute;inset:0;
-  background:radial-gradient(ellipse at 50% 0,var(--glow),transparent 67%);opacity:calc(.1 + var(--heat,0) * .35)
+ .live-scenery.moving:before {
+  content:'';position:absolute;inset:0;z-index:1;
+  background:radial-gradient(ellipse at 50% 65%,var(--glow),transparent 38%);opacity:calc(var(--heat,0) * .17)
  }
- .moving.strike .arena-ground:before {animation:reflect-hit .52s ease-out}
- @keyframes reflect-hit {from{opacity:.62}to{opacity:.1}}
- @keyframes cloud-travel {from{translate:-10px 0}to{translate:10px 10px}}
+ .live-scenery.moving.strike:before {animation:reflect-hit .52s ease-out}
+ @keyframes reflect-hit {from{opacity:.46}}
 }
-
- body.live-match #ikemen-canvas {mask-image:linear-gradient(transparent,#000 7% 93%,transparent)}
+ .live-match .live-paint {mask-image:linear-gradient(transparent,#000 9% 92%,transparent)}
+ body.live-match #ikemen-canvas {mask-image:linear-gradient(transparent,#000 3% 97%,transparent)}
  .live-match .live-hud {filter:drop-shadow(0 3px 4px #010b24a3)}
  .live-match .live-stage {
   background:#051934d9;color:white;border:1px solid #caf1ff9c;

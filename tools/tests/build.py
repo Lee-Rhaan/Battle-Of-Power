@@ -96,6 +96,32 @@ class IncrementalBuild(unittest.TestCase):
         info=prepare.read_def(definition)['bopmenu']
         self.assertEqual(info,dict(palettes='1,3',xscale='.7',yscale='.75'))
 
+    def test_embedded_costumes_survive_placeholder_overrides(self):
+        folder=Path('hero')
+        folder.mkdir()
+        definition=folder/'hero.def'
+        sprite=folder/'hero.sff'
+        definition.write_text('[Files]\nsprite = hero.sff\nPal1 = bad.act\npal2 = alt.act\n')
+        # A non-zero table index and a non-256 colour palette like Shunsui's.
+        data=bytearray(68)
+        data[15]=2
+        struct.pack_into('<III',data,44,68,3,116)
+        for slot in (0,1,2):
+            data.extend(struct.pack('<4HII',1,slot,32,0,0,128))
+        rgb=bytes(range(96))
+        data.extend(b''.join(rgb[i:i+3]+bytes([255]) for i in range(0,96,3)))
+        sprite.write_bytes(data)
+        (folder/'bad.act').write_bytes(rgb.ljust(768,bytes(1)))
+        (folder/'alt.act').write_bytes(bytes(range(256))*3)
+        native.preserve_sprite_colors(folder,native.bop27_def(folder),sprite)
+        refs=native.bop27_def(folder)
+        self.assertNotIn('pal1',refs)
+        self.assertEqual(refs['pal2'],'alt.act')
+        self.assertEqual(sprite.read_bytes(),data)
+        self.assertTrue(native.palette_placeholder(bytes([0,255,0])*256,bytes(data[116:])))
+        self.assertFalse(native.palette_placeholder(bytes(768),bytes(data[116:])))
+        self.assertFalse(native.palette_placeholder(bytes([0,255,0])*256,bytes(128)))
+
     def test_navigation_handoff_keeps_recovery_and_selected_archives(self):
         web=Path('_site/native')
         web.mkdir(parents=True)
@@ -158,10 +184,12 @@ class IncrementalBuild(unittest.TestCase):
         self.assertEqual(len(stages[2:]), 27)
         for path, (name, *_) in zip(stages[3:23]+stages[2:3]+stages[23:], arenas.SCENES, strict=True):
             scenery = arenas.scenery_paths(path)
-            self.assertEqual(len(scenery), 2)
+            self.assertEqual(len(scenery), 1)
             for material in scenery:
                 with arenas.Image.open(content/material) as texture:
-                    self.assertEqual(texture.size, (504, 504))
+                    self.assertGreaterEqual(texture.width, 800)
+                    self.assertGreaterEqual(texture.height, 1600)
+                    self.assertLessEqual(max(texture.size), 4096)
                     texture.verify()
             stage = content/path
             self.assertIn(f'name = "{name}"', stage.read_text())

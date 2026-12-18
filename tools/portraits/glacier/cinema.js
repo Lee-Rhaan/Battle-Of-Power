@@ -45,35 +45,78 @@ function arenaKey(label){
  return '';
 }
 const portrait=matchMedia('(orientation:portrait) and (pointer:coarse)');
+// Foot line of each painted walkway, measured from the top of the full image.
+// The reference is stable even when the phone crops different amounts of sky.
+const walkways=[
+ .610,.575,.605,.581,.611,.586,.592,.562,.580,
+ .604,.587,.612,.577,.614,.549,.585,.588,.618,
+ .625,.592,.581,.553,.553,.596,.584,.586,.594
+];
 function clearScenery(s){
- for(const url of s.urls)URL.revokeObjectURL(url);
- s.urls=[];
  s.backdrop.remove();
+ s.projection=null;
+ if(s.url)URL.revokeObjectURL(s.url);
+ s.url=null;
 }
 async function loadScenery(s,arena){
  clearScenery(s);
  const layer=s.backdrop=node('div','live-scenery');
- const sky=node('div','arena-sky'),ground=node('div','arena-ground');
- const [, ,weather,color]=themes[s.scene]||['','','grid','#6cb9ff'];
+ const [,,weather,color]=themes[s.scene]||['','','grid','#6cb9ff'];
  layer.setAttribute('aria-hidden','true');
  layer.style.setProperty('--glow',color);
  layer.dataset.weather=weather;
- s.motion=s.lighting=s.offset=s.lastHeat=undefined;
- s.nextPan=0;
- layer.append(sky,ground);
+ s.origin=s.brightness=s.motion=s.lighting=s.lastHeat=undefined;
  s.game.before(layer);
  const key=arenaKey(arena);
  if(!key||weather==='grid'||!window.BOPAssets?.arenaArt)return;
  const art=await window.BOPAssets.arenaArt(key);
+ if(!art||s.backdrop!==layer||!layer.isConnected)return;
+ const image=node('img','arena-world');
+ image.alt='';
+ image.src=s.url=URL.createObjectURL(art);
+ await image.decode();
  if(s.backdrop!==layer||!layer.isConnected)return;
- for(const [target,blob] of [[sky,art.sky],[ground,art.ground]]){
-  if(!blob)continue;
-  const url=URL.createObjectURL(blob);
-  s.urls.push(url);
-  target.style.backgroundImage='url("'+url+'")';
- }
+ layer.append(image);
+ s.projection=[image,0,0,0,0];
 }
-function scenery(s,arena,now){
+// Both renderers use these same destination bounds in native 1280x720
+// coordinates. The full image extends beyond the native crop on both sides.
+// Native ground motion includes vertical follow, shake and zoom.
+window.BOPPortraitFrame=(arena,pan,ground,zoom,shake,brightness)=>{
+ const s=active;
+ if(!portrait.matches||!s?.projection||s.arena!==arena)return null;
+ const frame=s.projection,image=frame[0];
+ const ratio=image.naturalHeight/image.naturalWidth,foot=walkways[s.scene];
+ const half=640*innerHeight/innerWidth;
+ // Allow shake around the normal 635px floor without rescaling the world.
+ const above=(half+Math.max(ground,635+40)-360)/foot;
+ const below=(half-Math.min(ground,635-40)+360)/(1-foot);
+ const width=Math.max(1450,Math.max(above,below)/ratio+24)*(1+.38*clamp(zoom-.85));
+ const height=width*ratio;
+ const travel=(width-1280)/2;
+ // Leave room for horizontal shake even at either end of the stage.
+ const shift=Math.max(32-travel,Math.min(travel-32,pan*.24));
+ const left=-travel+Math.max(-travel,Math.min(travel,shift-shake));
+ const top=ground-height*foot;
+ if(frame[1]!==left||frame[2]!==top||frame[3]!==width){
+  frame[1]=left;frame[2]=top;frame[3]=width;frame[4]=height;
+  image.style.transform='translate3d('+left/12.8+'vw,'+(top-360)/12.8+'vw,0) scale('+width/1280+')';
+ }
+ if(s.brightness!==brightness){
+  image.style.filter=brightness===1?'':'brightness('+brightness+')';
+  s.brightness=brightness;
+ }
+ // Match focus and cinematic screen shake around the exact same pivot.
+ const style=s.backdrop.style,game=s.game.style;
+ if(style.transform!==game.transform)style.transform=game.transform;
+ const origin=(game.transformOrigin.split(' ')[0]||'50%')+' calc(50% + 2.8125vw)';
+ if(s.origin!==origin){
+  s.origin=origin;
+  style.transformOrigin=origin;
+ }
+ return frame;
+};
+function scenery(s,arena){
  const changed=s.arena!==arena;
  if(changed){
   s.arena=arena;s.scene=themes.findIndex(row=>row[0]===arena);
@@ -83,7 +126,7 @@ function scenery(s,arena,now){
   return;
  }
  if(changed||!s.backdrop.isConnected){
-  loadScenery(s,arena).catch(error=>console.warn('Arena margins',error));
+  loadScenery(s,arena).catch(error=>console.warn('Arena portrait',error));
  }
  const layer=s.backdrop;
  if(s.lighting!==s.light){
@@ -98,14 +141,6 @@ function scenery(s,arena,now){
  if(s.lastHeat!==level){
   s.lastHeat=level;
   layer.style.setProperty('--heat',level);
- }
- if(!s.detail||now<s.nextPan)return;
- s.nextPan=now+48;
- // The foreground tracks the camera more closely than the clouds.
- const offset=Math.round(Math.max(-1,Math.min(1,(s.center-640)/500))*24);
- if(s.offset!==offset){
-  s.offset=offset;
-  layer.style.setProperty('--pan',offset+'px');
  }
 }
 function gallery(thumb,i){
@@ -542,7 +577,7 @@ function finishRound(s,flags,now){
 }
 function setup(options){
  const s={
-  options,backdrop:node('div',''),urls:[],nextPan:0,scars:[],cutAt:0,roarUntil:0,nextBeat:0,beat:0,recordAt:0,
+  options,backdrop:node('div',''),scars:[],cutAt:0,roarUntil:0,nextBeat:0,beat:0,recordAt:0,
   music:options.music,scene:-1,round:0,center:640,unit:4,ground:635,
   ring:[],layer:node('div','cinema-layer'),replay:node('div','instant-replay'),
   monitor:screen(448,''),caption:node('b','')
@@ -569,7 +604,7 @@ function update(s,players,data,arena,view,now,detail,light){
  s.pressure=players.some(p=>p.fraction>0&&p.fraction<.24)||data[2]>=0&&data[2]<=10;
  if(view[2]>0)[s.center,s.ground,s.unit]=view;
  intensity(s,data,now);
- scenery(s,arena,now);
+ scenery(s,arena);
  s.stadium=s.options.final||s.scene===19||s.scene===20;
  entrance(s);
  if(s.state===2&&s.layer.querySelector('.intro'))s.layer.replaceChildren();

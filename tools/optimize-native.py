@@ -1380,12 +1380,76 @@ def menu_scale(path):
         if value:yield field+' = '+value
 
 
+def palette_placeholder(act, rgba):
+    """Detect the two bad ACT layouts without overriding custom costumes."""
+    # ACT loads from index 255 down. Ignore transparent index zero.
+    if len(act)!=768 or len(rgba)<17*4:
+        return False
+    internal=[rgba[i:i+3] for i in range(4,68,4)]
+    if len(set(internal))<8:
+        return False
+    colors=[act[i:i+3] for i in range(0,768,3)]
+    if len(set(colors[-17:-1]))>2:
+        return False
+    # Exported in forward order, leaving the visible slots entirely black
+    # (Shunsui), or an unused chroma-key template (Kenpachi).
+    forward=colors[1:9]==internal[:8] and colors.count(bytes(3))>=200
+    green=bytes((0,255,0))
+    return forward or (colors.count(green)>=200 and colors[-17:-1].count(green)>=14)
+
+
+def broken_overrides(folder,refs,sprite):
+    # Match Ikemen's first occurrence policy. Never infer a replacement from
+    # a missing, duplicate or linked entry, or from another costume slot.
+    seen=set()
+    with sprite.open('rb') as source:
+        header=source.read(68)
+        if header[15]!=2:
+            return
+        table,count,base=struct.unpack_from('<III',header,44)
+        for i in range(count):
+            source.seek(table+16*i)
+            group,slot,_,_,offset,size=struct.unpack('<4HII',source.read(16))
+            key='pal'+str(slot)
+            if group!=1 or key in seen or not refs.get(key):
+                continue
+            seen.add(key)
+            if not 68<=size<=1024:
+                continue
+            source.seek(base+offset)
+            colors=source.read(size)
+            try:
+                act=bop27_path(folder,refs[key]).read_bytes()
+            except (FileNotFoundError,ValueError):
+                continue
+            if palette_placeholder(act,colors):
+                yield key
+
+
+def preserve_sprite_colors(folder,refs,sprite):
+    if not refs.get('pal1'):
+        return
+    broken=set(broken_overrides(folder,refs,sprite))
+    if not broken:
+        return
+    # Only the installed DEF changes. Keep every original sprite, animation,
+    # alternate palette and remap target intact.
+    path=folder/(folder.name+'.def')
+    text=path.read_bytes().decode('latin1')
+    fields='|'.join(sorted(broken))
+    text=re.sub(r'(?im)^[ \t]*(?:'+fields+r')[ \t]*=[^\r\n]*','',text)
+    path.write_bytes(text.encode('latin1'))
+    print('Using embedded sprite colors:',folder.name,sorted(broken),flush=True)
+
+
 def write_menu_profiles(upstream):
     """Put selection metadata into the already bundled DEF files."""
     for folder in bop30_playable_dirs(upstream):
         refs=bop27_def(folder)
         if not refs:continue
-        palettes=menu_palettes(bop27_path(folder,refs['sprite']))
+        sprite=bop27_path(folder,refs['sprite'])
+        palettes=menu_palettes(sprite)
+        preserve_sprite_colors(folder,refs,sprite)
         lines=['','[BOPMenu]','palettes = '+','.join(map(str,palettes))]
         if refs.get('cns'):
             lines.extend(menu_scale(bop27_path(folder,refs['cns'])))

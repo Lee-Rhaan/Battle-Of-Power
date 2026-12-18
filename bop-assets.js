@@ -430,17 +430,13 @@ async function arenaFiles(){
 }
 async function arenaArt(key){
  const files=(await arenaFiles()).get(key)||[];
- const art={};
- for(const entry of files){
-  const kind=/\/(sky|ground)-\d+\.webp$/.exec(entry.path)?.[1];
-  if(!kind)continue;
-  const label='Arena scenery';
-  try{
-   const raw=await stored(url(entry),entry.bytes,label,entry.sha);
-   if(raw)art[kind]=new Blob([await decode(entry,raw)],{type:'image/webp'});
-  }finally{done(label);}
- }
- return art;
+ const entry=files.find(file=>file.path.startsWith('stages/portrait/'));
+ if(!entry)return null;
+ const label='Arena scenery';
+ try{
+  const raw=await stored(url(entry),entry.bytes,label,entry.sha);
+  return raw?new Blob([await decode(entry,raw)],{type:'image/webp'}):null;
+ }finally{done(label);}
 }
 async function installedGroups(source){
  const groups=await source(),c=await cache();
