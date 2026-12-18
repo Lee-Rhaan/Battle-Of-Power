@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Battle of Power browser performance patch. Run on CI, never on the uploads."""
+from functools import lru_cache
 import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
@@ -781,7 +782,8 @@ def finalize(site):
     for f in sorted(native.rglob('*')):
         if f.is_file() and 'asset-blobs' not in f.parts and f.name not in ('bop-audio-report.json','bop-network-report.json','bop-storage-report.json','loader.js','assets-cdn.js') and f.stat().st_size <= 2*1024**2 and f.suffix.lower() in ('.js','.mjs','.css','.png','.svg','.json','.txt','.woff','.woff2','.webp'):
             rel=f.relative_to(site).as_posix()
-            if rel not in files: files.append(rel)
+            # Per-action cels load with the fighter, outside the mandatory shell.
+            if not rel.startswith('native/bop-ui/cels/') and rel not in files: files.append(rel)
     for p in files:
         if not (site/p).is_file(): raise ValueError('Missing shell file '+p)
     import datetime
@@ -811,13 +813,16 @@ def finalize(site):
     html=once(html,'<script src="bop-assets.js"></script>','<script>'+update_js+'</script>\n<script src="bop-assets.js"></script>','version bootstrap')
     html=once(html,'<script src="main.js"></script>',start_html,'version startup gate')
     page.write_text(html)
-    hashes={p:hashlib.sha256((site/p).read_bytes()).hexdigest() for p in files}
+    # Hash optional fighter drawings too. The worker verifies and caches
+    # each content-addressed WebP on first use, outside shell installation.
+    cels = sorted(f.relative_to(site).as_posix() for f in (native/'bop-ui/cels').glob('*') if f.is_file())
+    hashes={p:hashlib.sha256((site/p).read_bytes()).hexdigest() for p in files+cels}
     release=meta['id']
     packs=portrait_transfers(site,files)
     sw='const PORTRAITS='+json.dumps(packs,separators=(',',':'))+';\nconst RELEASE='+json.dumps(release)+';\nconst BUILD='+json.dumps(meta)+';\nconst FILES='+json.dumps(files)+';\nconst HASHES='+json.dumps(hashes)+';\n'+'''const SCOPE=self.registration.scope;
 const PREFIX='bop-shell:'+new URL(SCOPE).pathname+':';
 const CACHE=PREFIX+RELEASE;
-const URLS=new Map(FILES.map(p=>[new URL(p,SCOPE).href,p]));
+const URLS=new Map(Object.keys(HASHES).map(p=>[new URL(p,SCOPE).href,p]));
 // Validate the complete shell before activating a release. Never erase fighter caches.
 async function verifiedShell(path){
  const canonical=new URL(path,SCOPE);let error;
@@ -2494,6 +2499,37 @@ func bopManageSpriteTexture(t Texture)Texture{
  if v,ok:=t.(*Texture_WebGL2);ok&&v!=nil{runtime.SetFinalizer(v,func(dead *Texture_WebGL2){h:=dead.handle;if h!=0{sys.mainThreadTask<-func(){glDeleteTexture(h)}}})};return t
 }
 '''
+def bop_palette_shader(source):
+    fragment=once(source,'uniform sampler2D tex;\n\tuniform sampler2D pal;',
+                  'uniform sampler2D tex;\n    uniform vec4 bopRegion;\n\tuniform sampler2D pal;','indexed atlas uniform')
+    fragment=once(fragment,'c = COMPAT_TEXTURE(tex, uv);','''#if __VERSION__ < 450
+        if (bopRegion.z > 0.0) {
+            // Integer texels preserve palette indices right to the edges.
+            vec2 xy = clamp(floor(uv * bopRegion.zw), vec2(0.0), bopRegion.zw - 1.0);
+            c = texelFetch(tex, ivec2(bopRegion.xy + xy), 0);
+        } else
+        #endif
+        { c = COMPAT_TEXTURE(tex, uv); }''','indexed atlas sampling')
+    helper=(Path(__file__).parent/'engine/palette.glsl').read_text()
+    fragment=once(fragment,'void main(void)',helper+'\nvoid main(void)','palette helper')
+    rgba='if (isRgba) {'
+    fragment=once(fragment,rgba,rgba+'''
+            #ifdef GL_ES
+            if (bopGrade.x < 0.0) {
+                c = bopIllustration(uv);
+            } else if (bopGrade.x > 0.0) c = bopRemaster(uv);
+            #endif''','true color fighter art')
+    lookup='c = COMPAT_TEXTURE(pal, vec2(c.r*0.9966, 0.5));'
+    return once(fragment,lookup,'''#ifdef GL_ES
+                if (bopGrade.x > 0.0) {
+                    c = bopRemaster(uv);
+                } else if (bopSmooth && bopRegion.z > 0.0) {
+                    c = bopResolve(uv);
+                } else
+                #endif
+                { '''+lookup+' }','palette reconstruction')
+
+
 def patch_mobile_engine(src,renderer):
     shutil.copyfile(Path(__file__).parent/'engine/bop_mobile.go',src/'bop_mobile.go')
     system=src/SYSTEM_GO
@@ -2537,23 +2573,18 @@ def patch_mobile_engine(src,renderer):
     // Draw all quads in one loop''','batch stage tiles')
     path.write_text(s)
     shader=src/'shaders/sprite.frag.glsl'
-    fragment=once(shader.read_text(),'uniform sampler2D tex;\n\tuniform sampler2D pal;',
-                  'uniform sampler2D tex;\n    uniform vec4 bopRegion;\n\tuniform sampler2D pal;','indexed atlas uniform')
-    fragment=once(fragment,'c = COMPAT_TEXTURE(tex, uv);','''#if __VERSION__ < 450
-        if (bopRegion.z > 0.0) {
-            // Integer texels preserve palette indices right to the edges.
-            vec2 xy = clamp(floor(uv * bopRegion.zw), vec2(0.0), bopRegion.zw - 1.0);
-            c = texelFetch(tex, ivec2(bopRegion.xy + xy), 0);
-        } else
-        #endif
-        { c = COMPAT_TEXTURE(tex, uv); }''','indexed atlas sampling')
-    shader.write_text(fragment)
-    renderer=once(renderer,'r.spriteShader.RegisterUniforms("modelview",','r.spriteShader.RegisterUniforms("bopRegion", "modelview",','atlas registration')
+    shader.write_text(bop_palette_shader(shader.read_text()))
+    renderer=once(renderer,'r.spriteShader.RegisterUniforms("modelview",','r.spriteShader.RegisterUniforms("bopRegion", "bopSmooth", "bopGrade", "bopRadiance", "bopCel", "modelview",','atlas registration')
     renderer=once(renderer,'pixels := bopPages.resident(t)','''if name=="tex" && r.spriteShader!=nil && r.program==r.spriteShader.program {
+        smooth:=0
+        if bopArenaActive && arenaDetail>0 && !bopOriginal && t.depth==8 {smooth=1}
+        r.SetUniformI("bopSmooth",smooth)
         if t.page!=nil && t.width<=256 && t.height<=256 {
             sheet,x,y:=bopPages.tile(t)
             r.SetUniformF("bopRegion",float32(x),float32(y),float32(t.width),float32(t.height))
             t=sheet
+        } else if smooth!=0 {
+            r.SetUniformF("bopRegion",0,0,float32(t.width),float32(t.height))
         } else {r.SetUniformF("bopRegion",0,0,0,0)}
     }
     pixels := bopPages.resident(t)''','indexed atlas binding')
@@ -2691,6 +2722,8 @@ def native_selftest(upstream):
     import tempfile
     with tempfile.TemporaryDirectory(prefix='bop20-go-') as tmp:
         d=Path(tmp);src=upstream/'engine/src'
+        for name in ('bop_tactics.go','bop_tactics_test.go'):
+            shutil.copyfile(Path(__file__).parent/'engine'/name,d/name)
         for name in ('bop_mobile.go','bop_buffer.go','bop_fast_index.go','bop_sprite_lifetime_js.go','bop_sprite_lifetime_native.go','bop_menu.go','bop_cup_js.go','bop_cup_native.go'):
             shutil.copyfile(src/name,d/name)
         shutil.copyfile(src/'bop_pages_js.go',d/'bop_pages.go')
@@ -3421,6 +3454,7 @@ def portrait_pixels(raw,fmt,width,height):
     elif fmt==20:indices=zlib.decompress(raw[4:])
     elif fmt==0:indices=raw
     elif fmt==2:indices=portrait_rle(raw)
+    elif fmt==4:indices=fighter_art()['lz5_pixels'](raw[4:],width*height)
     else:raise ValueError('Unsupported portrait format '+str(fmt))
     if len(indices)!=width*height:raise ValueError('portrait dimension mismatch')
     return Image.frombytes('P',(width,height),indices)
@@ -4124,6 +4158,10 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
   if bop29Kind(e)=="form" {m.bop30Threat=1} else {m.bop30Threat*=.9995}
  }
  m.bop30Momentum=bop30Bound(m.bop30Momentum*.985+float32(enemyLoss-ownLoss)*.006,-1,1)
+ if e!=nil && c.getAILevel()>0 && !paused {
+  gap:=Abs(e.pos[0]*e.localscl-c.pos[0]*c.localscl)
+  m.tactics.observe(e.id,e.ss.no,tick,e.ss.moveType==MT_A && e.ss.sb.playerNo==e.playerNo,e.ss.stateType==ST_A,gap>110)
+ }
  bop31Observe(c,m,tick,enemyLoss)
  if own && c.ss.no!=m.state {
   if _,ok:=profile.abilities[c.ss.no];ok {
@@ -4165,6 +4203,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  w[3]+=50*m.pressure+17*m.aerial-16*m.bop30Momentum
  w[4]+=36*m.ranged+24*m.pressure
  w[5]+=20*m.charging-16*m.guarded
+ if e!=nil {m.tactics.adapt(tick,&w)}
  bop31Preferences(c,m,e,tick,&w)
  opening:=float32(0)
  if e!=nil && (e.ss.moveType==MT_H && e.ss.stateType!=ST_L || tick<m.bop31FollowUntil) {opening=1}
@@ -4759,6 +4798,7 @@ def patch_bop30(upstream,profiles):
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
     s=once(s,'import ("path"; "strings")','import ("path"; "strings"; "time")','V3.0 strategy RNG')
     s=once(s,' maxCombo int32',''' maxCombo int32
+ tactics bopTactics
  bop30Ready,bop30Known bool
  bop30Profile bop30ProfileData
  bop30Strategy int
@@ -6595,7 +6635,7 @@ def bop50_section(raw,name):
 
 # Measure visible pixels, not transparent sprite storage canvases. Decode only
 # the few unique idle frames; do not decode every attack or cinematic sprite.
-def bop_idle_visible_heights(data,wanted):
+def bop_idle_visible_heights(data,wanted,boxes=None):
     from PIL import Image
     result={};records=[];indices={}
     if data[15]==1:
@@ -6625,7 +6665,7 @@ def bop_idle_visible_heights(data,wanted):
                 out.extend(bytes((v,))*count)
             if len(out)!=total:return None
             box=Image.frombytes('L',(stride,h),bytes(out)).crop((0,0,w,h)).getbbox()
-            return box[3]-box[1] if box else None
+            return box
     else:
         so,count,po,pc,lo,ll,to,tl=struct.unpack_from('<8I',data,36)
         for i in range(count):
@@ -6642,6 +6682,8 @@ def bop_idle_visible_heights(data,wanted):
                     if im.size!=(w,h):return None
                     im.load()
                     mask=im.point([0]+[255]*255,'L') if im.mode=='P' else im.convert('RGBA').getchannel('A')
+            elif fmt == 4 and depth in (5, 8) and w*h <= 1024**2:
+                mask = Image.frombytes('L', (w,h), fighter_art()['lz5_pixels'](raw[4:], w*h))
             elif fmt in (0,2,20) and depth==8:
                 if fmt==0:pix=raw
                 elif fmt==20:pix=zlib.decompress(raw[4:])
@@ -6655,9 +6697,9 @@ def bop_idle_visible_heights(data,wanted):
                         else:pix.append(v)
                 if len(pix)!=w*h:return None
                 mask=Image.frombytes('L',(w,h),bytes(pix))
-            else:return None # RLE5/LZ5: use authored body collision evidence.
+            else:return None # RLE5: use authored body collision evidence.
             box=mask.getbbox()
-            return box[3]-box[1] if box else None
+            return box
     for key in wanted:
         i=indices.get(key);seen=set()
         while i is not None and 0<=i<len(records) and i not in seen:
@@ -6665,9 +6707,11 @@ def bop_idle_visible_heights(data,wanted):
             record=records[i]
             size=record[1] if data[15]==1 else record[6]
             if size:
-                try:h=decode(i)
-                except (OSError,ValueError,IndexError,struct.error,zlib.error):h=None
-                if h and h>=4:result[key]=h
+                try:box=decode(i)
+                except (OSError,ValueError,IndexError,struct.error,zlib.error):box=None
+                if box and box[3]-box[1]>=4:
+                    result[key]=box[3]-box[1]
+                    if boxes is not None:boxes[key]=box
                 break
             i=record[3] if data[15]==1 else record[2]
     return result
@@ -6743,6 +6787,28 @@ def bop50_scalar_scale(key, field, value):
     return scale
 
 
+@lru_cache(maxsize=1)
+def fighter_art():
+    # Navigation workers ship only this module. Load the compiler at build time.
+    import runpy
+    return runpy.run_path(str(Path(__file__).with_name('fighter_art.py')))
+
+
+def sample_costume(d, refs, data, wanted):
+    try:
+        palette = None
+        if data[15] == 1 and refs.get('pal1'):
+            source = bop27_path(d, refs['pal1'])
+            if source.stat().st_size == 768:
+                palette = source.read_bytes()
+        image = bop27_portrait(data, wanted, palette)
+        return fighter_art()['palette_metrics'](image)
+    except (ValueError, IndexError, OSError, struct.error, zlib.error) as exc:
+        # Linked-only idle frames can still be profiled from measured dimensions.
+        print('Fighter art sample unavailable:', d.name, str(exc), flush=True)
+        return None
+
+
 def bop50_measure(d,refs,visible=True,details=None):
     import statistics
     data=bop27_path(d,refs['sprite']).read_bytes();sizes=bop50_sprite_sizes(data)
@@ -6750,7 +6816,8 @@ def bop50_measure(d,refs,visible=True,details=None):
     idle=bop50_section(air,'Begin Action 0')
     if not idle:raise ValueError(f'{d.name}: no idle AIR action 0 in {refs["anim"]}')
     keys=[(key,body) for key,body in bop_idle_frames(idle[2]) if sizes.get(key) and 4<=sizes[key][1]<=8192]
-    visible_heights=bop_idle_visible_heights(data,{key for key,_ in keys}) if visible else {}
+    boxes = {}
+    visible_heights=bop_idle_visible_heights(data,{key for key,_ in keys},boxes) if visible else {}
     frames,canvases,sources,disagreements=bop_idle_measurements(keys,sizes,visible_heights,visible)
     if not frames:raise ValueError(f'{d.name}: idle sprites unresolved in {refs["anim"]}')
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
@@ -6764,6 +6831,12 @@ def bop50_measure(d,refs,visible=True,details=None):
     if not 80<=width<=4096:raise ValueError('Unsupported localcoord')
     h=statistics.median(frames)*sy*320/width
     if details is not None:
+        wanted = {key for key, _ in keys if math.prod(sizes[key]) <= 4 * 1024**2}
+        sample = sample_costume(d, refs, data, wanted) if wanted else None
+        actions = fighter_art()['measure_actions'](
+            d.name, air, sizes, boxes, lambda pairs: bop_idle_visible_heights(data, pairs, boxes))
+        details['art'] = dict(height=statistics.median(frames), sprites=len(sizes),
+                              format=data[15], sample=sample, **actions)
         details.update(heightSources=sources,bodyDisagreements=disagreements,
                        canvasHeight320=round(statistics.median(canvases)*sy*320/width,2))
     return p,raw,sec,sx,sy,h,len(frames)
@@ -7512,8 +7585,18 @@ def bopuryu_dispatch(files):
     print('Uryu: split seven native techniques and charge into explicit human/CPU routes',flush=True)
 
 
-# Reference is M.Bison's qualified build #274: 67.0 at localcoord 320.
-BOP_REFERENCE_HEIGHT=67.0
+# Nominal standing height in a 320-wide arena, up from 67 in build 274.
+BOP_REFERENCE_HEIGHT=71.0
+# Compact silhouettes and heavyweight silhouettes retain their relative size.
+# Keep reach changes modest and route them through the existing geometry pass.
+BOP_HEIGHT_FACTORS = {
+    'chopper_mikel': .82, 'edward_elric': .92, 'vegeta': .95, 'vegeta_majin_doly': .95,
+    'vegeta_omni_god': .95, 'sagat': 1.10, 'cell': 1.07, 'broly': 1.12,
+    'raikage_ay': 1.07, 'raikage_a_konn12': 1.07, 'franky_mikel': 1.09,
+    'franky_shadowmercer': 1.09, 'akainu': 1.08, 'doflamingo': 1.09,
+    'blackbeard_kuro': 1.10, 'kuma': 1.13, 'kaido': 1.15,
+    'whitebeard': 1.14, 'whitebeard_prime': 1.14,
+}
 BOP_STREET_KEYS={'ryu','ken','akuma','sagat','gouken','m_bison'}
 BOP_STREET_CHARGE=889990
 
@@ -9057,7 +9140,7 @@ def bop50_prepare(upstream):
     if selected!=roster:raise ValueError(f'Scale coverage differs from installed roster: {sorted(selected^roster)}')
     reference=next((d for d in directories if d.name=='m_bison'),None)
     if reference is None:raise ValueError('Missing M. Bison scale reference. Install the locked release packs before optimization.')
-    # Preserve Bison's build #278 size, converting its canvas target to visible pixels.
+    # Translate the nominal height into visible pixels using the reference padding.
     refs=bop27_def(reference);visible=bop50_measure(reference,refs)[5];canvas=bop50_measure(reference,refs,visible=False)[5]
     target=visible*BOP_REFERENCE_HEIGHT/canvas
     if not 30<=target<=115:raise ValueError('Bison target height out of bounds')
@@ -9076,7 +9159,7 @@ def bop50_prepare(upstream):
         source6=None
         if d.name in BOP_CROSSOVER_DAMAGE:source6=bop6_prepare_source(d,refs,files)
         if d.name=='uryu':bopuryu_dispatch(files)
-        scale=bop50_scale(d,refs,target,exact=True)
+        scale=bop50_scale(d,refs,target*BOP_HEIGHT_FACTORS.get(d.name,1),exact=True)
         if d.name=='ben_ultimate_alien':
             size=bop50_section(bop27_path(d,refs['cns']).read_text(encoding='latin1'),'size')[2]
             if _bop25_field(size,'proj.doscale') not in ('','0'):raise ValueError(d.name+': unexpected proj.doscale')
@@ -9109,10 +9192,12 @@ def bop50_prepare(upstream):
         try:
             refs=bop27_def(d);issues=[];files=bop28_scripts(d,refs,issues)
             if issues:raise ValueError('; '.join(issues))
-            scale=bop50_scale(d,refs,target,exact=True)
+            scale=bop50_scale(d,refs,target*BOP_HEIGHT_FACTORS.get(d.name,1),exact=True)
             reviewed_scale[d.name]={'scale':scale,'geometry':bopscale_geometry(files,scale['factor'],d.name)}
         except (OSError,ValueError,KeyError,TypeError,struct.error) as e:
             raise ValueError(f'{d.name}: reviewed scale unresolved: {e}') from e
+    scales = {key: item['scale'] for key, item in {**reviewed_scale, **report}.items()}
+    fighter_art()['compile_roster'](upstream, roster, scales)
     (upstream/'bop-reference-scale.json').write_text(json.dumps({'reference':reference.name,'target':target,'reviewed':reviewed_scale,'universal':{k:v['scale'] for k,v in report.items()}},indent=2)+'\n')
     print('Reviewed body scale:',json.dumps(reviewed_scale),flush=True)
     print('Universal integration preflight:',json.dumps(report),flush=True);return report

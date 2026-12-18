@@ -5,10 +5,10 @@ package main
 var bopTallSprite bool
 
 func bopFrameSprite(rp *RenderParams) {
-	if bopPadding == 0 || !rp.bopActor {
+	if bopPadding == 0 || rp.bopDraw == nil {
 		return
 	}
-	if rp.bopBackdrop {
+	if s := rp.bopDraw; s.bopEffect && (s.screen || s.priority < 0) {
 		bopCoverBackdrop(rp)
 		return
 	}

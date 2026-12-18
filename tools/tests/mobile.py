@@ -1,6 +1,7 @@
 """Exercise the shipped menus in touch Chromium without loading the WASM engine."""
 import json
 import os
+import runpy
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -23,6 +24,12 @@ def serve(route):
         route.fulfill(path=ROOT / path)
     elif path == '03.webp':
         route.fulfill(path=ROOT / 'tools/venues/portrait' / path)
+    elif path == 'bop-ui/cels/index.json':
+        cels = ROOT / 'tools/engine/cels'
+        sheets = json.loads((cels/'sheets.json').read_text())
+        route.fulfill(json={key: [key+'-0.webp', sheets[key]['0']] for key in ('pain','shanks')})
+    elif path in ('bop-ui/cels/pain-0.webp', 'bop-ui/cels/shanks-0.webp'):
+        route.fulfill(path=ROOT / 'tools/engine/cels' / Path(path).name)
     elif path.startswith('bop-ui/'):
         asset = ART / path.removeprefix('bop-ui/')
         if asset.is_file() and ART in asset.resolve().parents:
@@ -112,6 +119,9 @@ def check_menu(page):
     assert page.locator('.slot-painting img').evaluate_all(
         'els => els.map(el => [el.getAttribute("src"), el.style.left])') == [
             ['bop-ui/glacier/duel-1.webp', '0%'], ['bop-ui/glacier/duel-1.webp', '-100%']]
+    page.locator('.slot-drawing').nth(1).wait_for()
+    assert page.locator('.slot-drawing').evaluate_all('''canvases => canvases.every(c =>
+        c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3 && v>240))''')
     # A missing wide illustration still leaves a working AI banner.
     page.route('**/duel-2.webp', lambda route: route.abort())
     button('Edit Your fighter').tap()
@@ -134,10 +144,15 @@ def check_menu(page):
     page.evaluate('BOPStartEngine()')
     button('Fight').tap()
     button('Arena').tap()
-    assert dialog.locator('.stage-thumb[data-weather]').count() == 27
+    assert dialog.locator('.stage-thumb[data-weather]').count() == 99
     assert dialog.locator('.arena-gallery').evaluate('''list =>
         list.scrollHeight>list.clientHeight && [...list.querySelectorAll('.stage-thumb')].every(
             thumb=>thumb.offsetHeight+16<=thumb.parentElement.offsetHeight)''')
+    worlds = dialog.get_by_role('combobox', name='Filter arenas by universe')
+    worlds.select_option('Dragon Ball')
+    assert dialog.locator('.stage-thumb[data-weather]:visible').count() == 12
+    assert dialog.get_by_role('button', name='Kame Island').is_visible()
+    worlds.select_option('')
     crown = dialog.get_by_role('button', name='Crown Coliseum', exact=True)
     assert crown.locator('.download-lock').is_visible()
     assert not dialog.get_by_role('button', name='High Seas').locator('.download-lock').is_visible()
@@ -196,7 +211,7 @@ def check_menu(page):
     assert strip.locator('button').first.get_attribute('aria-label') == 'Remove Pain'
     modes.first.tap()
     button('Arena').tap()
-    assert dialog.locator('.stage-thumb[data-weather]').count() == 27
+    assert dialog.locator('.stage-thumb[data-weather]').count() == 99
     dialog.get_by_role('button', name='Mountain').tap()
     button('Filter by universe').tap()
     dialog.get_by_role('button', name='All universes', exact=True).tap()
@@ -223,7 +238,16 @@ def check_menu(page):
         window.drawScore=(tall=false)=>BOPArenaFrame(new Uint8Array(data.buffer),
             'pain\tPain\nshanks\tShanks\n','Blossom Gate',640,635,0,0,tall);
     }""")
-    assert page.evaluate('drawScore()')
+    assert page.evaluate('drawScore()') == 2
+    assert page.evaluate('''() => {
+        const panel = document.createElement('div');
+        BOPLive.settings(panel);
+        const select = name => [...panel.querySelectorAll('button')].find(b => b.textContent === name).click();
+        select('Classic sprites');
+        const original = drawScore();
+        select('Enhanced sprites');
+        return [original, drawScore(), localStorage.getItem('bop-fighter-art')];
+    }''') == [10, 2, 'Enhanced sprites']
     assert page.evaluate('BOPArenaFrame()') is False
     assert not page.locator('.live-hud').is_visible()
     page.emulate_media(reduced_motion='reduce')
@@ -298,6 +322,11 @@ def check_menu(page):
                     box.top<=0 && box.bottom>=innerHeight &&
                     !BOPPortraitFrame('High Seas',0,635,1,0,1);
             }''')
+            page.evaluate("document.querySelector('#ikemen-canvas').classList.add('portrait-battle')")
+            page.wait_for_function('''()=>drawScore() && document.querySelector('.live-paint').height>1500''')
+            paint = page.locator('.live-paint').bounding_box()
+            assert abs(paint['y'] + paint['height']/2 - height/2) < 4
+            page.evaluate("document.querySelector('#ikemen-canvas').classList.remove('portrait-battle')")
             page.evaluate('BOPArenaFrame()')
             assert not page.locator('.live-hud').is_visible()
             assert page.locator('.arena-world').is_visible()
@@ -383,6 +412,40 @@ def check_menu(page):
     assert page.evaluate("BOPCupUI('poll')").endswith('|arena=0,0,0,4')
 
 
+def check_living_arenas(page):
+    page.set_viewport_size(dict(width=1280, height=720))
+    names = page.evaluate("""() => {
+        const cinema = window.BOPCinema;
+        const state = cinema.setup({music:false,replay:false});
+        const game = document.createElement('canvas');
+        game.width=1280;
+        game.height=720;
+        const ctx=game.getContext('2d');
+        cinema.attach(state,game,game);
+        const names=[];
+        for(const [name] of cinema.themes){
+            const frame=(round,time,center)=>cinema.update(state,[],[round,2,60,0,0,2,2],
+                name,[center,635,4,0],time,1,0);
+            frame(1,1000,640);
+            if(state.life.damage!==0)throw Error('Stale damage in '+name);
+            const prop=state.life.props[3];
+            const player={x:640+4*prop.world};
+            cinema.contact(state,player,'guard',1100);
+            if(prop.broken!==null)throw Error('Guard broke scenery');
+            cinema.contact(state,player,'heavy',1150);
+            cinema.paint(ctx,state,1250,1);
+            frame(2,2100,300);
+            cinema.paint(ctx,state,2150,1);
+            if(prop.broken!==1150||state.life.damage!==1)throw Error('Damage lost in '+name);
+            names.push(name);
+        }
+        cinema.stop(state);
+        return names;
+    }""")
+    scenes = runpy.run_path(str(ROOT/'tools/arena_pack.py'))['SCENES']
+    assert names == [name for name, _ in scenes]
+
+
 def main():
     keys = ['pain', 'shanks']
     keys += sorted(p.stem for p in ART.glob('*.webp') if p.stem not in keys)
@@ -419,6 +482,7 @@ def main():
             BOPShowHome();
         }""")
         check_menu(page)
+        check_living_arenas(page)
         assert not errors, errors
         browser.close()
     print(f'Mobile menus passed across {len(SIZES)} viewport sizes and {len(keys)} fighters')

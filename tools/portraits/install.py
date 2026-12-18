@@ -41,7 +41,7 @@ def install(site, source=SOURCE):
     theme = ui / 'glacier'
     theme.mkdir(exist_ok=True)
     for asset in ('cover.webp', 'scenes.webp', 'cup.webp', 'arena.css', 'live.css', 'live.js',
-                  'cinema.js', 'podium.js', 'cinema.css', 'tour.webp', 'trophy.webp', 'BarlowCondensed-BlackItalic.woff', 'OFL.txt',
+                  'cinema.js', 'podium.js', 'cinema.css', 'tour.webp', *(f'tour-{n}.webp' for n in range(1, 4)), 'trophy.webp', 'BarlowCondensed-BlackItalic.woff', 'OFL.txt',
                   *(f'duel-{n}.webp' for n in range(1, 7))):
         shutil.copyfile(source / 'glacier' / asset, theme / asset)
     logos = theme / 'logos'

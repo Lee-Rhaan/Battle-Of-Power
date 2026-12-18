@@ -13,6 +13,7 @@ function show(title,message,options,selected,okLabel,decorate){if(active){return
  const list=make('div',null,decorate?'universe-list':'option-list');
  if(/(^| )arena$/i.test(title))list.classList.add('arena-gallery');
  c.append(list);
+ if(list.classList.contains('arena-gallery'))window.BOPLive?.filterArenas(list);
  for(const o of options){const b=make('button',o.label,'bop-option');b.type='button';b.disabled=o.disabled;b.setAttribute('aria-selected',String(o.value===selected));b.onclick=()=>close(o.value);decorate?.(b,o.value);
  if(list.classList.contains('arena-gallery')){
   window.BOPLive?.thumbnail(b,o.label);
@@ -1268,6 +1269,12 @@ function mount(){if(panel){return;}const css=node('style');css.textContent=`
  width:102%;height:102%;min-width:204cqh;min-height:51cqw;left:59%;top:43%;translate:-59% -43%
 }
 #bop-cup-ui .slot-painting img{display:block;position:absolute;width:200%;height:200%;max-width:none}
+#bop-cup-ui .slot-drawing{
+ position:absolute;pointer-events:none;inset:2% auto 2% 4%;height:96%;width:84%;object-fit:contain;
+ object-position:68% center;z-index:-1;filter:drop-shadow(0 .9cqh 1.2cqh #06142ea1)
+}
+#bop-cup-ui .home-slot:last-child .slot-drawing{left:auto;right:4%;transform:scaleX(-1)}
+#bop-cup-ui .home-slot:has(.slot-drawing) .slot-art{filter:brightness(.6) saturate(.83)}
 #bop-cup-ui .home-slot.empty:before{
  content:'+';position:absolute;inset:0;display:grid;place-items:center;color:#689cca;
  font:italic 800 clamp(36px,8vh,92px)/1 system-ui;padding-bottom:24px;
@@ -2009,6 +2016,7 @@ function renderMatchSlot(slot,f,index,title){
  scene.style.backgroundPosition=(frame%2*100)+'% '+(Math.floor(frame/2)*50)+'%';
  art.append(scene,portrait(f.key,f.label));
  slot.prepend(art);
+ window.BOPLive?.illustrate(slot,f.key);
  const sheet=duelSheets.findIndex(ids=>ids.includes(f.key));
  if(sheet<0)return;
  const i=duelSheets[sheet].indexOf(f.key);

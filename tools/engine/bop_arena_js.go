@@ -166,6 +166,7 @@ func bopArenaContact(c *Char, guard bool) {
 	if pn < 0 || pn >= len(arenaHits) || len(sys.chars[pn]) == 0 || sys.chars[pn][0] != c {
 		return
 	}
+	bopContactLight(pn, guard)
 	arenaHits[pn] = (arenaHits[pn] + 2) &^ 1
 	if guard {
 		arenaHits[pn]++
@@ -210,6 +211,10 @@ func bopArenaFrame(s *System, x, y, scale float32) (active bool) {
 	if result.Type() != js.TypeNumber {
 		return false
 	}
+	bopOriginal = result.Int()&8 != 0
+	bopHD = !bopOriginal && len(bopSheets) != 0
+	bopArtActive = true
+	bopChooseArt(s)
 	arenaRecord = result.Int()&4 != 0
 	arenaDetail = (result.Int() & 3) - 1
 	return arenaDetail >= 0
@@ -301,30 +306,42 @@ func arenaSnapshot(s *System, x, y, scale float32) (string, int) {
 // An independent draw record keeps palette, animation, collision and native
 // afterimages intact. Never duplicate helpers, fades or custom shaders.
 func bopArenaRim(c *Char, sprite *SpriteData) {
-	if !bopArenaActive || arenaDetail < 1 || sys.frameSkip || c.helperIndex != 0 ||
+	if sys.frameSkip {
+		return
+	}
+	sprite.bopOwner = c.playerNo + 1
+	if c.helperIndex != 0 || !bopArenaActive || bopOriginal || arenaDetail < 1 ||
+		(bopHD && bopHasSheet(c, sprite)) ||
 		c.aimg != nil || sprite.trans != TT_default || sprite.customShader.name != "" ||
 		sprite.anim == nil || sprite.anim.curtrans != TT_none || sprite.pfx == nil || sprite.pfx.enable {
 		return
 	}
 	rim := *sprite
+	rim.bopOwner = 0
 	palette := PalFX{enable: true, eMul: [3]int32{256, 256, 256}, remap: sprite.pfx.remap}
-	palette.eAdd = [3]int32{85, 182, 245}
-	if c.teamside == 1 {
-		palette.eAdd = [3]int32{255, 170, 80}
+	for i, channel := range bopFighterArt[bop33Key(c.gi().def)].accent {
+		palette.eAdd[i] = int32(channel * 240)
 	}
 	rim.pfx = &palette
 	rim.priority--
 	rim.trans = TT_add
-	rim.alpha = [2]int32{95, 255}
+	rim.alpha = [2]int32{38, 255}
 	rim.pos[0] -= c.facing * .7
 	rim.pos[1] -= .7
 	sys.spriteList.add(&rim)
-	// One translucent silhouette trailing real high-speed travel in cinematic mode.
-	speed := c.vel[0] * c.localscl
-	if arenaDetail == 2 && Abs(speed) > 5 && Abs(speed) < 25 && !c.hitPause() {
+	// Short, fading exposure along the real velocity vector. Ignore teleports
+	// and freeze the trail during hit stop. Never draw it below the floor.
+	vx, vy := c.vel[0]*c.localscl*c.facing, c.vel[1]*c.localscl
+	speed := max(Abs(vx), Abs(vy))
+	if arenaDetail != 2 || speed <= 5 || speed >= 25 || c.hitPause() {
+		return
+	}
+	for i, opacity := range [2]int32{44, 19} {
 		trail := rim
-		trail.pos[0] -= speed * c.facing * 1.7
-		trail.alpha = [2]int32{49, 255}
+		lag := float32(i+1) * 1.2
+		trail.pos[0] -= vx * lag
+		trail.pos[1] = min(rim.pos[1]-vy*lag, max(rim.pos[1], float32(0)))
+		trail.alpha = [2]int32{opacity, 255}
 		sys.spriteList.add(&trail)
 	}
 }

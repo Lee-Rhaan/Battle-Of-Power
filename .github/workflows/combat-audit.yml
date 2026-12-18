@@ -77,7 +77,7 @@ jobs:
           for folder in ('engine/src','engine/data','content/data','content/script'):
               for p in sorted((root/folder).rglob('*')):
                   if p.suffix.lower() in {'.go','.lua','.def','.cns','.cmd','.st','.zss','.txt','.json','.air'}: copy(p)
-          for name in ('roster-status.json','bop-audio-report.json','bop-reference-scale.json','bop-universal-report.json'):
+          for name in ('roster-status.json','bop-audio-report.json','bop-reference-scale.json','bop-fighter-art.json','bop-universal-report.json'):
               copy(root/name)
           (dest/'source-index.json').write_text(json.dumps({'stage':sys.argv[1],'roster':roster,'files':records},indent=2))
           print(f'{sys.argv[1]}: {len(roster)} fighters, {len(records)} text files')
@@ -96,6 +96,7 @@ jobs:
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           python3 -m pip install Pillow==11.3.0 soundfile==0.13.1
           python3 tools/optimize-native.py prepare _fiiight 2>&1 | tee _combat_audit/project/optimizer.log
+          python3 tools/fighter_art.py _fiiight
           test -s _fiiight/bop-reference-scale.json
           test -s _fiiight/bop-universal-report.json
       - name: Capture resulting combat scripts, including partial output on failure

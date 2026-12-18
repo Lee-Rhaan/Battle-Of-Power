@@ -5,11 +5,25 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 ## Playing v7
 
 - Open **Arena** before a fight to choose a location. Competitions also let you pick an arena for the grand final. Saved Cups keep their original arena choices, with Crown Coliseum replacing Takezo’s BG.
-- Browse 27 illustrated arenas and the training room. Tap a locked arena to see its download size and save it. Automatic chooses from saved stages and offers a first download when needed.
+- Browse 99 illustrated arenas and the training room. Filter the gallery by universe. Tap a locked arena to see its download size and save it. Automatic chooses from saved stages and offers a first download when needed.
 - On touch devices in portrait orientation, each illustrated arena uses one tall painting. Special attacks and tall transformations can extend above and below the fighting platform. The [portraits](docs/portrait-arenas.webp) shrink temporarily and the health bars move higher to give large forms more room. Rotate to landscape for the wide view. Combos, heavy hits and close finishes build camera and lighting effects without changing combat timing.
 - In **Settings → Cinematic director**, choose the lighting, detail, adaptive music and instant replay options. Balanced and Cinematic can show short knockout replays. Performance mode, reduced motion and low frame rates disable capture.
 - While spectating, use **Match menu → Hide controls** for a clean view. The match menu stays visible so you can restore the controls at any time.
 - After the Cup, save the winner’s poster, review the bracket or play the last three captured finishes. Clips stay in memory in the current tab and disappear on reload or when a new competition starts.
+
+## Fighter visuals
+
+Character selection previews all 203 fighters with illustrated stances. In **Settings → Cinematic director**, select **Enhanced sprites** for contour reconstruction and battle lighting, or **Classic sprites** for the original look. Fights use one style throughout. The [art and animation inventory](docs/fighter-art.md) shows which moves have new drawings and how the build handles incomplete sets.
+
+## Living arenas
+
+The expansion adds ten locations each for Dragon Ball, Naruto, One Piece, Bleach, Demon Slayer and Jujutsu Kaisen, plus twelve guest locations. Each new arena includes an original AI-generated portrait painting and a separate landscape panorama. The first 27 arena IDs are unchanged.
+
+On Balanced and Cinematic, watch the sky during a clash. Flocks scatter, lanterns sway and passing craft change course. Heavy hits can shatter nearby lamps, signs and crystals. Damage stays in the arena between rounds and clears at the next match. These are visual effects and do not change collision or damage. Performance and reduced motion turn them off.
+
+Illustrated stages zoom in for close exchanges. Selected light and heavy fighters have individual size targets. The browser smooths indexed sprites after looking up their palette colors. Cinematic mode also trails fast aerial movement.
+
+CPU opponents recognize repeated attack openings. Vary your approach to keep them from anticipating another rush or ranged attack.
 
 ## Building the game
 

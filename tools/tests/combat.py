@@ -1,5 +1,6 @@
 """Offline, asset-free checks of the production combat compiler."""
 from pathlib import Path
+import json
 import runpy
 import struct
 import tempfile
@@ -14,6 +15,93 @@ class CombatTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.script = self.root / "moves.cns"
+
+    def test_fighter_art_lz5(self):
+        decode = bop['fighter_art']()['lz5_pixels']
+        # Four short copies, including a recycled two-byte distance.
+        raw = bytes([0b111100, 33, 34, 1, 1, 1, 1, 1, 1, 65])
+        self.assertEqual(decode(raw, 10), bytes([1, 2]) * 5)
+        self.assertEqual(decode(bytes([2, 5, 0, 0, 0, 1]), 12), bytes([5]) * 12)
+        for payload in (bytes([1, 2, 0]), bytes([0, 64]), b''):
+            with self.assertRaises(ValueError):
+                decode(payload, 1)
+
+    def test_fighter_art_roster_and_new_import(self):
+        art = bop['fighter_art']()
+        folder = self.root / 'engine/src'
+        folder.mkdir(parents=True)
+        roster = {'m_bison', 'new_character'}
+        sample = dict(ink=.28, chroma=.34, accent='#12c4fa')
+        stats = {'new_character': dict(art=dict(height=44, sprites=90, sample=sample)),
+                 'm_bison': dict(art=dict(height=102, sprites=300, sample=None,
+                                          actions={'0': [[0, 0, 36, 2, 102, 72, 105]]}))}
+        (self.root / 'roster-status.json').write_text(json.dumps(dict(roster=sorted(roster))))
+        report = art['compile_roster'](self.root, roster, stats)
+        self.assertFalse(art['verify'](self.root))
+        generated = (folder/'bop_sheets_js.go').read_text()
+        self.assertNotIn('m_bison', generated)
+        self.assertIn('m_bison', json.loads((self.root/'bop-ui/cels/index.json').read_text()))
+        self.assertEqual(report['new_character']['accent'], sample['accent'])
+        self.assertNotEqual(report['m_bison']['accent'], '#89dfff')
+        self.assertGreater(report['m_bison']['grade'][0], report['new_character']['grade'][0])
+        with self.assertRaises(ValueError):
+            art['compile_roster'](self.root, roster | {'missing'}, stats)
+        (folder / 'bop_fighter_profiles_js.go').write_text('')
+        with self.assertRaises(ValueError):
+            art['verify'](self.root)
+
+    def test_illustrated_stance_coverage_and_rectangles(self):
+        art = bop['fighter_art']()
+        folder = art['CELS']
+        sheets = json.loads((folder/'sheets.json').read_text())
+        self.assertEqual(set(sheets), set(json.loads(art['ACCENTS'].read_text())))
+        self.assertEqual(len(sheets), len(list(folder.glob('*-0.webp'))))
+        for key, actions in sheets.items():
+            with self.subTest(key=key):
+                rects = actions['0']
+                self.assertGreaterEqual(len(rects), 4)
+                for action, regions in actions.items():
+                    path = folder/f'{key}-{action}.webp'
+                    self.assertEqual(len(list(art['sheet_rects'](path, regions))), len(regions))
+        with self.assertRaises(ValueError):
+            list(art['sheet_rects'](path, [[0, 0, 5000, 1]]))
+
+    def test_sheet_anchors_and_air_order(self):
+        art = bop['fighter_art']()
+        a, b = (200, 2), (200, 1)
+        sizes = {a: (1790, 742), b: (80, 79)}
+        boxes = {a: (250, 347, 325, 427)}
+        actions = art['pose_anchors']([a, b, a], sizes, boxes)
+        self.assertEqual(actions, [[200, 2, 287.5, 347, 80, 1790, 742],
+                                        [200, 1, 40, 0, 79, 80, 79]])
+        air = '[Begin Action 000]\n200,2,0,0,5\n200,2,0,0,5\n[Begin Action 200]\n200,1,0,0,2'
+        poses = art['air_actions'](air)
+        self.assertEqual(poses, {'0': [a], '200': [b]})
+        self.assertFalse(art['coverage'](poses, sizes, {'0': []})['ready'])
+        self.assertTrue(art['coverage'](poses, sizes, poses)['ready'])
+        sizes[(8000, 12)] = (200, 200)
+        self.assertFalse(art['coverage'](poses, sizes, poses)['ready'])
+        self.assertEqual(bop['BOP_REFERENCE_HEIGHT'], 71)
+        self.assertLess(bop['BOP_HEIGHT_FACTORS']['chopper_mikel'], 1)
+        self.assertGreater(bop['BOP_HEIGHT_FACTORS']['kaido'], 1)
+
+    def test_non_idle_art_requires_distinct_drawings(self):
+        art = bop['fighter_art']()
+        sizes = {(0, 1): (41, 65), (200, 12): (40, 60)}
+        air = '[Begin Action 0]\n0,1,0,0,4\n[Begin Action 200]\n200,12,0,0,3'
+        with self.assertRaisesRegex(ValueError, 'action 200'):
+            art['measure_actions']('luffy', air, sizes, {}, lambda _: None)
+
+    def test_fighter_palette_ignores_transparent_padding(self):
+        from PIL import Image
+        art = bop['fighter_art']()
+        image = Image.new('RGBA', (8, 8))
+        self.assertIsNone(art['palette_metrics'](image))
+        for i, color in enumerate(('black', 'white', 'red')):
+            image.paste(color, (i, 0, i+1, 4))
+        sample = art['palette_metrics'](image)
+        self.assertEqual(sample['ink'], .3333)
+        self.assertEqual(sample['accent'], '#ff0000')
 
     def test_wave_pressure_and_damage(self):
         profile = dict(charge=[500], form=[700], super=[3000], special=[], counter=[], mobility=[],
