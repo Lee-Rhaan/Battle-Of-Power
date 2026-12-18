@@ -407,20 +407,23 @@ async function fighterFiles(){
 }
 // Stage definitions are small and ship with menu metadata. Install the
 // selected stage's physical artwork only, deduplicating shared materials.
+function addArenaResource(files,ref){
+ if(/\.def$/i.test(ref))return;
+ const entry=rangeMap.get(ref);
+ if(!entry)throw new Error('Missing arena resource '+ref);
+ if(!entry.ranges){
+  addResource(files,entry);
+  return;
+ }
+ for(const part of entry.ranges)addResource(files,rangeMap.get(part.path));
+}
 async function arenaFiles(){
  const m=await manifest(),groups=new Map();
  for(const [path,refs] of Object.entries(m.stageDeps||{})){
   const key=/^stages\/(bop-\d+|stage0-720)\.def$/i.exec(path)?.[1];
   if(!key)continue;
   const files=new Map();
-  for(const ref of refs){
-   if(/\.def$/i.test(ref))continue;
-   const entry=rangeMap.get(ref);
-   if(!entry)throw new Error('Missing arena resource '+ref);
-   if(entry.ranges){
-    for(const part of entry.ranges)addResource(files,rangeMap.get(part.path));
-   }else addResource(files,entry);
-  }
+  for(const ref of refs)addArenaResource(files,ref);
   if(files.size)groups.set(key,[...files.values()]);
  }
  return groups;
@@ -450,7 +453,7 @@ const installedFighters=()=>installedGroups(fighterFiles);
 const installedArenas=()=>installedGroups(arenaFiles);
 const fighterPlan=(...args)=>groupPlan(fighterFiles,'fighter',...args);
 const arenaPlan=(...args)=>groupPlan(arenaFiles,'arena',...args);
-async function groupPlan(source,kind,keys,cancelled=()=>false,signal){
+async function groupPlan(source,kind,keys,cancelled,signal){
  const groups=await interruptible(source(),signal,30000),files=new Map();
  for(const key of keys){
   const entries=groups.get(key);
@@ -459,7 +462,7 @@ async function groupPlan(source,kind,keys,cancelled=()=>false,signal){
  }
  const missing=[];let total=0;
  for(const e of files.values()){
-  if(cancelled())break;
+  if(cancelled?.())break;
   if(!await storageWait(verifiedSaved(e),signal)){missing.push(e);total+=e.bytes;}
  }
  return {missing,total,files:files.size,[kind]:true};
@@ -793,7 +796,10 @@ function resumeRecycledCup(){
  const token=memoryResumeToken();if(!token)return;
  try{sessionStorage.removeItem(CUP_RECYCLE);}catch{return;}
  if(!validCheckpoint(checkpoint)||token.at!==checkpoint.at||token.count!==checkpoint.results.length)return;
- restoreCup(checkpoint);
+ restoreCup(checkpoint).catch(error=>{
+  console.warn('Automatic Cup resume failed',error);
+  content.prepend(node('p','Could not restore the tournament. Use Resume saved Cup to retry.','cup-muted'));
+ });
 }
 function startCheckpoint(payload){const ids=payload.split(',').map(Number);if(ids.length<2||!ids.every(id=>roster.has(id))){return;}const rules=cupRules||{wins:1,seconds:240};if(replayingCheckpoint&&validCheckpoint(replayingCheckpoint)&&ids.join(',')===replayingCheckpoint.seeds.join(',')){checkpoint=replayingCheckpoint;replayingCheckpoint=null;persistCheckpoint();return;}replayingCheckpoint=null;checkpoint={version:'7.0.0',at:Date.now(),seeds:ids,keys:Object.fromEntries(ids.map(id=>[id,portraitKeys.get(id)||name(id)])),wins:rules.wins,seconds:rules.seconds,stage:rules.stage||0,roundStages:rules.roundStages,results:[],current:null};persistCheckpoint();}
 function addCheckpointResult(x){if(!checkpoint){return;}const index=x[4]-1;if(!Number.isInteger(index)||index<0||index>=checkpoint.seeds.length-1){return;}const old=checkpoint.results[index];if(old&&old.join(',')===x.slice(0,6).join(',')){return;}checkpoint.results.splice(index,checkpoint.results.length-index,x.slice(0,6));checkpoint.current=null;persistCheckpoint();}
@@ -1633,34 +1639,42 @@ function setup(payload,restore=null){
   }
  }
  advanced.append(schedule);
- const actions=node('div',undefined,'arena-footer');const start=button('Start Battle of Power Cup',async()=>{if(start.disabled)return;
- if(preview&&!await ensureFighters([...chosen].map(id=>portraitKeys.get(id))))return;
- const stages=[Number(arena.value)];
- if(mode.value==='cup'){
-  for(const select of schedule.querySelectorAll('select'))if(select.value!=='')stages.push(Number(select.value));
+ function scheduledStages(stage){
+  if(mode.value!=='cup')return null;
+  const rounds=Array.from(schedule.querySelectorAll('select'),select=>select.value===''?stage:Number(select.value));
+  return rounds.some(id=>id!==stage)?rounds:null;
  }
- if(preview&&!await prepareArenas(stages))return;
- extraMode=mode.value;
- const fighters=[...chosen].join(',');
- if(extraMode==='cup'){
-  if(validCheckpoint(checkpoint)&&!await BOPConfirm('Replace your saved Cup with a new tournament?'))return;
-  resumePending=null;
+ const actions=node('div',undefined,'arena-footer');
+ const start=button('Start Battle of Power Cup',async()=>{
+  if(start.disabled)return;
+  if(preview&&!await ensureFighters([...chosen].map(id=>portraitKeys.get(id))))return;
   const stage=Number(arena.value);
-  const rounds=Array.from(schedule.querySelectorAll('select'),s=>s.value===''?stage:Number(s.value));
-  cupRules={wins:Number(w.value),seconds:Number(t.value),stage,roundStages:rounds.some(id=>id!==stage)?rounds:null};
-  command=`start|${w.value}|${t.value}|8|${s.value}|${fighters}`;
- }else{
-  const repeats=extraMode==='lab'?reps.value:1;
-  command=`extra|${extraMode}|${w.value}|${t.value}|${repeats}|${fighters}`;
- }
- command+=arenaSuffix(Number(arena.value),extraMode==='cup'?cupRules.roundStages:null);
- cover('Preparing competition');
- hide();
+  const roundStages=scheduledStages(stage);
+  if(preview&&!await prepareArenas([stage,...(roundStages??[])]))return;
+  extraMode=mode.value;
+  const fighters=[...chosen].join(',');
+  if(extraMode==='cup'){
+   if(validCheckpoint(checkpoint)&&!await BOPConfirm('Replace your saved Cup with a new tournament?'))return;
+   resumePending=null;
+   cupRules={wins:Number(w.value),seconds:Number(t.value),stage,roundStages};
+   command=`start|${w.value}|${t.value}|8|${s.value}|${fighters}`;
+  }else{
+   const repeats=extraMode==='lab'?reps.value:1;
+   command=`extra|${extraMode}|${w.value}|${t.value}|${repeats}|${fighters}`;
+  }
+  command+=arenaSuffix(stage,roundStages);
+  cover('Preparing competition');
+  hide();
  },'primary');
  const state=()=>({ids:[...chosen],mode:mode.value,stage:arena.value,format:w.value,timer:t.value,seed:s.value,repeats:reps.value,amount:n.value,picks,open:advanced.open});
- if(validCheckpoint(checkpoint)){const cp=checkpoint;const resume=button(`Resume saved Cup · ${cp.results.length}/${cp.seeds.length-1}`,async()=>{
- if(preview&&!await ensureFighters(cp.seeds.map(id=>portraitKeys.get(id))))return;
- restoreCup(cp);},'primary');modes.before(resume);}else if(checkpoint){
+ if(validCheckpoint(checkpoint)){
+  const cp=checkpoint;
+  const resume=button(`Resume saved Cup · ${cp.results.length}/${cp.seeds.length-1}`,async()=>{
+   if(preview&&!await ensureFighters(cp.seeds.map(id=>portraitKeys.get(id))))return;
+   await restoreCup(cp);
+  },'primary');
+  modes.before(resume);
+ }else if(checkpoint){
  content.append(node('p','A saved Cup exists but its roster no longer matches this build. Start a new Cup.','cup-muted'));
  }
  const records=node('div',undefined,'record-actions');
@@ -1832,29 +1846,32 @@ async function prepareArenas(ids){
   (keys[0]==='stage0-720'?'Training Room':window.BOPCinema.themes[Number(keys[0].slice(4))-1]?.[0]);
  return installSelection(keys,true,new Set(keys).size===1?title:'tournament arenas');
 }
+async function downloadSelection(ui,plan,keys,title){
+ ui.dialog.close();
+ const label=title||(keys.length===1?preview.find(f=>f.key===keys[0])?.label:keys.length+' fighters');
+ if(!await BOPConfirm('Save '+BOPAssets.mib(plan.total)+' on this device to play. Existing files are reused.','Download '+label+'?','Download'))return false;
+ ui.dialog.showModal();ui.title.textContent='Downloading…';ui.bar.max=plan.total;ui.bar.value=0;
+ const result=await BOPAssets.saveOffline(plan,(saved,total,files,count,pending=0)=>{
+  ui.bar.value=saved+pending;
+  const status=pending&&saved+pending>=total?'Verifying… ':BOPAssets.mib(saved+pending)+' of '+BOPAssets.mib(total);
+  ui.title.textContent=status+' · '+files+'/'+count+' saved';
+ },()=>ui.cancelled,ui.controller);
+ return !result.cancelled;
+}
 async function installSelection(list,arena,title){
  if(!preview)return true;
  const keys=[...new Set(list)];
  if(!keys.length||installBusy)return false;
  installBusy=true;
- const ui=progressDialog(),savedKeys=arena?savedArenas:installed;
+ const ui=progressDialog();
+ const [savedKeys,planner]=arena?[savedArenas,BOPAssets.arenaPlan]:[installed,BOPAssets.fighterPlan];
  ++installGeneration;
  try{
-  const planner=arena?BOPAssets.arenaPlan:BOPAssets.fighterPlan;
   const plan=await planner(keys,()=>ui.cancelled,ui.controller.signal);
   if(ui.cancelled)return false;
   if(plan.total){
    for(const key of keys)savedKeys.delete(key);
-   ui.dialog.close();
-   const label=title||(keys.length===1?preview.find(f=>f.key===keys[0])?.label:keys.length+' fighters');
-   if(!await BOPConfirm('Save '+BOPAssets.mib(plan.total)+' on this device to play. Existing files are reused.','Download '+label+'?','Download'))return false;
-   ui.dialog.showModal();ui.title.textContent='Downloading…';ui.bar.max=plan.total;ui.bar.value=0;
-   const result=await BOPAssets.saveOffline(plan,(saved,total,files,count,pending=0)=>{
-    ui.bar.value=saved+pending;
-    const status=pending&&saved+pending>=total?'Verifying… ':BOPAssets.mib(saved+pending)+' of '+BOPAssets.mib(total);
-    ui.title.textContent=status+' · '+files+'/'+count+' saved';
-   },()=>ui.cancelled,ui.controller);
-   if(result.cancelled)return false;
+   if(!await downloadSelection(ui,plan,keys,title))return false;
   }
   for(const key of keys)savedKeys.add(key);
   return true;

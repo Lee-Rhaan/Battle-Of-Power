@@ -162,8 +162,9 @@ def bridge(src):
     # HTML provides stage previews. Leave an empty animation table for the
     # native selector in both eager and queued boot modes. Loader.loadStage
     # still opens the complete SFF when a match is actually started.
+    system = 'system.go'
     hook = 'func (s *Select) preloadStageAssets(ref int) error {'
-    patch('system.go', hook, hook+'''
+    patch(system, hook, hook+'''
         if ref > 0 && ref <= len(s.stagelist) {
                 stage := s.stagelist[ref-1]
                 file := strings.ToLower(filepath.Base(stage.def))
@@ -175,9 +176,9 @@ def bridge(src):
                         return nil
                 }
         }''')
-    patch('system.go', 'gfx.EndFrame()', 'gfx.EndFrame()\n                bopArenaPresented()')
+    patch(system, 'gfx.EndFrame()', 'gfx.EndFrame()\n                bopArenaPresented()')
     draw = 's.draw(dx, dy, dscl)'
-    patch('system.go', draw, 'bopArenaActive = bopArenaFrame(s, dx, dy, dscl)\n                '+draw)
+    patch(system, draw, 'bopArenaActive = bopArenaFrame(s, dx, dy, dscl)\n                '+draw)
     patch('fightscreen.go', 'if fs.visible() {', 'if !bopArenaActive && fs.visible() {')
     for guard in ('true', 'false'):
         line = 'ghv.guarded = '+guard+'\n'

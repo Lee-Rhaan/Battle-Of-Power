@@ -328,7 +328,8 @@ function intensity(s,data,now){
  }
  let hits=0;
  for(const p of s.players)hits=Math.max(hits,data[p.at+6]);
- const target=now<s.burstUntil?1:clamp((hits-2)/11+(s.pressure ? .48 : 0));
+ const pressure=s.pressure ? .48 : 0;
+ const target=now<s.burstUntil?1:clamp((hits-2)/11+pressure);
  s.heat+=(target-s.heat)*(1-Math.exp(-dt/(target>s.heat?145:650)));
  if(s.heat<.01)s.heat=0;
 }
