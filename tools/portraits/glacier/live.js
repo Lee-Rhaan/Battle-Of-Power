@@ -340,7 +340,9 @@ function paint(now,detail){
    const xs=players.map(p=>p.x);
    const left=Math.min(...xs),right=Math.max(...xs);
    const amount=focus*clamp((1120-right+left)/700)*.036*detail;
-   canvas.style.transformOrigin=fx.style.transformOrigin=clamp((left+right)/25.6,25,75)+'% 55%';
+   const pivot=clamp((left+right)/25.6,25,75)+'% ';
+   fx.style.transformOrigin=pivot+'55%';
+   canvas.style.transformOrigin=pivot+(canvas.classList.contains('portrait-battle')?'calc(50% + 2.8125vw)':'55%');
    transform='scale('+(1+amount)+')';
    const shade=ctx.createRadialGradient(640,375,150,640,375,700);
    shade.addColorStop(0,'#0b184000');shade.addColorStop(1,'rgba(5,14,47,'+focus*.66+')');
@@ -365,6 +367,9 @@ window.BOPArenaFrame=(buffer,names,arena,...view)=>{
   }
   setText(stage,arena);
   const now=performance.now(),detail=detailLevel();
+  // Hold the compact layout through brief gaps between transformation frames.
+  if(view[4])match.compactUntil=now+600;
+  hud.classList.toggle('tall-sprite',now<match.compactUntil);
   setText(clock,words[2]<0?'∞':String(words[2]));
   clock.classList.toggle('urgent',words[2]>=0&&words[2]<=10);
   for(const p of players)update(p,words,now,detail);

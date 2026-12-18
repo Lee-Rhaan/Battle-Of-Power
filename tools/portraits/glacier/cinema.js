@@ -87,7 +87,8 @@ window.BOPPortraitFrame=(arena,pan,ground,zoom,shake,brightness)=>{
  if(!portrait.matches||!s?.projection||s.arena!==arena)return null;
  const frame=s.projection,image=frame[0];
  const ratio=image.naturalHeight/image.naturalWidth,foot=walkways[s.scene];
- const half=640*innerHeight/innerWidth;
+ frame[5]=innerHeight/innerWidth;
+ const half=640*frame[5];
  // Allow shake around the normal 635px floor without rescaling the world.
  const above=(half+Math.max(ground,635+40)-360)/foot;
  const below=(half-Math.min(ground,635-40)+360)/(1-foot);
@@ -237,7 +238,7 @@ function venueMotion(ctx,kind,color,t,ground,detail){
 }
 function paintSky(ctx,s,now,detail){
  const tint=tints[s.light];
- if(tint){ctx.fillStyle=tint;ctx.fillRect(0,0,1280,720);}
+ if(tint&&!s.game.classList.contains('portrait-battle')){ctx.fillStyle=tint;ctx.fillRect(0,0,1280,720);}
  if(!detail)return;
  const [,,weather,color]=themes[s.scene]||['','','clear','#a1d7ff'];
  const kind=['rain','storm','ash'][s.light-4]||weather;
@@ -511,7 +512,9 @@ window.BOPRecordFrame=()=>{
   if(!frames)return;
   const frame=frames.length>=s.capacity?frames.shift():screen(s.width,'');
   const ctx=frame.getContext('2d',{alpha:false});
-  ctx.drawImage(s.game,0,0,frame.width,frame.height);
+  // Replays use the original widescreen framing in both orientations.
+  const crop=Math.min(s.game.height,s.game.width*9/16);
+  ctx.drawImage(s.game,0,(s.game.height-crop)/2,s.game.width,crop,0,0,frame.width,frame.height);
   ctx.drawImage(s.fx,0,0,frame.width,frame.height);
   frames.push(frame);
  }catch{ s.recording=false;s.ring=[]; }

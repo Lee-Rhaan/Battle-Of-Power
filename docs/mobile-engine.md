@@ -26,3 +26,11 @@ The generated `native/bop-network-report.json` lists the largest primary transfe
 - On a phone, compare the same matchup and stage on a fresh install, a warm restart and a cup transition. Check first use of effects and camera edges, then compare engine FPS, missed deadlines, peak memory and texture lifetime. Repeat on battery saver and with data saver enabled.
 
 The game loads the selected fighters' required scripts, sprites and sounds before combat. It keeps individual moves available locally to avoid network stalls during attacks. The atlas uses lossless single-channel palette indices. The game does not require a hardware-specific texture compression extension.
+
+## Portrait rendering in v7
+
+On illustrated stages, touch devices in portrait mode can use a taller WebGL render target. The original 16:9 playfield stays centred. Scripts, hitboxes and stage bounds use the same coordinates in either orientation. Widescreen replays capture the centre of the rendered frame.
+
+[These test captures](portrait-effects.webp) show a local Ashen District match with a fighter scaled to four times normal size and a blue screen flash. Both changes were confined to the test fixture. Check that the compact display leaves the head visible, the feet stay on the platform and the flash reaches behind the controls.
+
+The engine keeps explicit sprite clipping windows. Artwork cropped in the source file cannot extend beyond its own edges. The training grid, MSAA and external post-processing shaders retain the standard viewport.
