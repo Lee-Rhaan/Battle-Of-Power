@@ -119,8 +119,6 @@ jobs:
           # Exclude browser scripts, portrait overrides, documentation and test inputs. No old native cache
           # may be used if a native input, upstream revision or toolchain changes.
           native_inputs=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /^(index\.html|README\.md|bop-assets\.js|bop-worker\.js|doflamingo-00[12]\.part)$/ && $2 !~ /^\.github\// && $2 !~ /^(docs|tools\/tests|tools\/portraits)\// && $2 != "tools/build-cache-v3.py" && $2 != "tools/build-promotion-v4.py"')
-          # The scene atlas also supplies the native stage sprites.
-          native_inputs+=$(git ls-tree HEAD tools/portraits/glacier/scenes.webp)
           upstream=$(git -C _fiiight rev-parse HEAD)
           codec=$(python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("bop", "tools/optimize-native.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.range_cache_identity())')
           native=$({ printf '%s\n' "$native_inputs" "$upstream"; git -C _fiiight submodule status --recursive; go version; python3 --version; python3 -c 'import PIL,zlib; print(PIL.__version__,zlib.ZLIB_RUNTIME_VERSION)'; ffmpeg -version; python3 -c 'import soundfile,deflate; print(soundfile.__version__,soundfile.__libsndfile_version__,deflate.__version__)'; zip -v; cat /etc/os-release; } | sha256sum | cut -d ' ' -f1)
@@ -373,6 +371,9 @@ jobs:
       - name: Validate browser scripts and all packaged assets
         run: |
           node --check _site/native/bop-assets.js
+          node --check _site/native/bop-ui/glacier/cinema.js
+          node --check _site/native/bop-ui/glacier/podium.js
+          node --check _site/native/bop-ui/glacier/live.js
           node --check _site/native/bop-worker.js
           node --check _site/native/fs-shim.js
           node --check _site/native/main.js

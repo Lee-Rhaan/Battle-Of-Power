@@ -4,44 +4,21 @@ from pathlib import Path
 import shutil
 import struct
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
+# Index order is shared with the offline gallery. Each full-size texture
+# goes into the corresponding native stage archive, fetched independently.
+ART = ROOT/'venues'
 SCENES = [
-    ('High Seas', '#875335', '#f2b670', '#392132'),
-    ('Leaf Valley', '#707a51', '#d1d889', '#384537'),
-    ('Blossom Gate', '#908496', '#fbe2cf', '#524c65'),
-    ('Red Canyon', '#b15f49', '#ffc982', '#69373a'),
-    ('Neon Skyline', '#483c66', '#fd92b6', '#181d3d'),
-    ('Broken City', '#56586a', '#aaa9b7', '#292d3e'),
+    ('High Seas', 'deck'), ('Leaf Valley', 'grass'), ('Blossom Gate', 'stone'),
+    ('Red Canyon', 'sand'), ('Neon Skyline', 'wet'), ('Broken City', 'stone'),
+    ('Jade Orbit', 'grass'), ('Last Core', 'sand'), ('Thunder Falls', 'stone'),
+    ('Ashen District', 'sand'), ('Imperial Harbor', 'deck'), ('Cloud Kingdom', 'stone'),
+    ('Spirit Citadel', 'stone'), ('Silver Expanse', 'silver'), ('Midnight Crossing', 'wet'),
+    ('Infinity Hall', 'deck'), ('Shadow Dominion', 'wet'), ('Starfall', 'alloy'),
+    ('Stormspire', 'wet'), ('Underground Pit', 'sand'), ('Crown Coliseum', 'alloy'),
 ]
-
-
-def platform(index):
-    """Shaded deck boards, paving or rooftop panels, drawn at stage resolution."""
-    _, base, light, dark = SCENES[index]
-    floor = Image.new('RGB', (2688, 288), base)
-    draw = ImageDraw.Draw(floor, 'RGBA')
-    pitch = (410, 180, 228, 302, 340, 264)[index]
-    y, step, row = 0, 15 if index == 0 else 29, 0
-    while y < floor.height:
-        for x in range(-pitch + (row % 2)*pitch//2, floor.width, pitch):
-            dx = int((x-floor.width/2)*step/1700)
-            draw.polygon([(x, y), (x+pitch, y), (x+pitch+dx, y+step), (x+dx, y+step)],
-                         light+format((x*13+y*71) % 48, '02x'))
-            draw.line((x, y, x+dx, y+step), dark, 3)
-            draw.line((x+2, y, x+dx+2, y+step), light+'ab', 1)
-            if index in (0, 4):
-                draw.ellipse((x+8, y+5, x+12, y+9), dark)
-            else:
-                draw.line((x+6, y+5, x+pitch//3, y+5), light+'63', 2)
-        draw.line((0, y, floor.width, y), dark, 3)
-        draw.line((0, y+2, floor.width, y+2), light, 2)
-        y, step, row = y+step, int(step*1.35), row+1
-    for y in range(floor.height):
-        draw.line((0, y, floor.width, y), dark+format(y//2, '02x'))
-    draw.rectangle((0, 0, floor.width, 5), light)
-    return floor
 
 
 def archive(images):
@@ -68,19 +45,17 @@ def stages(content):
     anchor = b'\nstages/takezo.def'
     if text.count(anchor) != 1:
         raise ValueError('Expected the original ExtraStages list')
-    paths = [anchor]
-    with Image.open(ROOT/'portraits/glacier/scenes.webp') as atlas:
-        for i, (title, *_) in enumerate(SCENES):
-            x, y = i%2*768, i//2*341
-            sky = atlas.crop((x+1, y+2, x+767, y+339)).convert('RGB')
-            # Extend the artwork vertically for aerial camera travel and zoom-out.
-            bg = Image.new('RGB', (766, 506))
-            bg.paste(sky.crop((0, 0, 766, 2)).resize((766, 104)))
-            bg.paste(sky, (0, 104))
-            bg.paste(sky.crop((0, 335, 766, 337)).resize((766, 65)), (0, 441))
+    # Put the new coliseum in the retired slot. The original six IDs
+    # therefore stay stable for v6 Cup checkpoints, including round overrides.
+    paths = []
+    for i in [len(SCENES)-1, *range(len(SCENES)-1)]:
+        title, surface = SCENES[i]
+        with Image.open(ART/f'{i+1:02}.webp') as bg, Image.open(ART/(surface+'.webp')) as floor:
+            if bg.size != (1120, 450) or floor.size != (1254, 200):
+                raise ValueError('Incorrect stage texture dimensions for '+title)
             filename = f'bop-{i+1}'
             stage = content/'stages'/filename
-            stage.with_suffix('.sff').write_bytes(archive((bg, platform(i))))
+            stage.with_suffix('.sff').write_bytes(archive((bg, floor)))
             stage.with_suffix('.def').write_text(f'''[Info]
 name = "{title}"
 displayname = "{title}"
@@ -130,20 +105,26 @@ spr = {filename}.sff
 [BG Panorama]
 type = normal
 spriteno = 0,0
-start = 0,-320
-scalestart = 2.5,2.5
-delta = .20,.12
+start = 0,-112
+scalestart = 1.7,1.93
+delta = .18,.04
 mask = 0
 
 [BG Platform]
 type = normal
 spriteno = 1,0
 start = 0,556
+scalestart = 1.1,1.5
+tile = 1,0
 delta = 1,1
 mask = 0
 ''', encoding='ascii')
             paths.append(f'stages/{filename}.def'.encode())
-    roster.write_bytes(text.replace(anchor, b'\n'.join(paths)))
+    selected = text.replace(anchor, b'\n'+b'\n'.join(paths))
+    # The upstream demo also references the stage beside its sample fighter.
+    roster.write_bytes(selected.replace(b'stages/takezo.def', paths[0]))
+    for filename in ('takezo.def', 'takezo.sff'):
+        (content/'stages'/filename).unlink(missing_ok=True)
 
 
 def bridge(src):
@@ -154,6 +135,7 @@ def bridge(src):
             raise ValueError('Unexpected arena hook in '+name+': '+before)
         target.write_text(code.replace(before, after))
 
+    patch('system.go', 'gfx.EndFrame()', 'gfx.EndFrame()\n                bopArenaPresented()')
     draw = 's.draw(dx, dy, dscl)'
     patch('system.go', draw, 'bopArenaActive = bopArenaFrame(s, dx, dy, dscl)\n                '+draw)
     patch('fightscreen.go', 'if fs.visible() {', 'if !bopArenaActive && fs.visible() {')
@@ -167,6 +149,7 @@ def bridge(src):
 package main
 var bopArenaActive bool
 func bopArenaContact(*Char, bool) {}
+func bopArenaPresented() {}
 func bopArenaRim(*Char, *SpriteData) {}
 func bopArenaFrame(*System, float32, float32, float32) bool {return false}
 ''')

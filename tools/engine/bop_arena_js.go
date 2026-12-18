@@ -13,6 +13,7 @@ import (
 // frames so the browser doesn't allocate JS objects per player per draw.
 var bopArenaActive bool
 var arenaDetail int
+var arenaRecord bool
 var arenaHits [MaxSimul * 2]int32
 var arenaBuffer js.Value
 var arenaBytes [4 * (8 + MaxSimul*2*13)]byte
@@ -57,12 +58,49 @@ func bopArenaFrame(s *System, x, y, scale float32) (active bool) {
 		return off()
 	}
 	js.CopyBytesToJS(arenaBuffer, arenaBytes[:size])
-	result := cb.Invoke(arenaBuffer, names, s.stage.name)
+	// Camera coordinates for world-anchored scenery and the engine's actual round result.
+	cs := scale * s.cam.BaseScale()
+	center := (s.cam.Offset[0]-x*cs)*1280/float32(s.gameWidth) + 640
+	ground := (s.cam.GroundLevel() + s.cam.Offset[1] - y) * 720 / float32(s.gameHeight)
+	unit := cs * 1280 / float32(s.gameWidth)
+	result := cb.Invoke(arenaBuffer, names, s.stage.name, center, ground, unit, arenaResult(s))
 	if result.Type() != js.TypeNumber {
 		return false
 	}
-	arenaDetail = result.Int() - 1
+	arenaRecord = result.Int()&4 != 0
+	arenaDetail = (result.Int() & 3) - 1
 	return arenaDetail >= 0
+}
+
+// Bits 0–1: winning side (1 or 2). Flags are set only after native adjudication.
+func arenaResult(s *System) int {
+	if s.winTeam < 0 || s.roundState() < 3 {
+		return 0
+	}
+	result := s.winTeam + 1
+	if s.finishType == FT_KO {
+		result |= 4
+	}
+	if t := s.winType[s.winTeam]; t >= WT_PNormal && t < WT_CNormal {
+		result |= 8
+	}
+	if s.decisiveRound[s.winTeam] {
+		result |= 16
+	}
+	return result
+}
+
+// Sample only requested frames, after the WebGL blit and before SwapBuffers.
+// A capture failure must never interrupt native presentation.
+func bopArenaPresented() {
+	if !bopArenaActive || !arenaRecord {
+		return
+	}
+	arenaRecord = false
+	defer func() { _ = recover() }()
+	if record := js.Global().Get("BOPRecordFrame"); record.Type() == js.TypeFunction {
+		record.Invoke()
+	}
 }
 
 // Keep the native display if a character hides part of its HUD.

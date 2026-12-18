@@ -4,7 +4,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "6.1.0"
+GAME_VERSION = "7.0.0"
 SYSTEM_GO = 'system.go'
 GAME_TITLE = "Combat Balance"
 

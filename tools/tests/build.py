@@ -147,11 +147,16 @@ class IncrementalBuild(unittest.TestCase):
         roster = content/'data/select.def'
         roster.write_bytes(b'[Characters]\nkfm, stages/takezo.def\n[ExtraStages]\n'
                            b'stages/stage0-720.def\nstages/takezo.def\n[Options]\n')
+        retired = content/'stages/takezo.def'
+        retired.touch()
         arenas.stages(content)
+        self.assertFalse(retired.exists())
+        self.assertNotIn('stages/takezo.def', roster.read_text())
         stages = roster.read_text().split('[ExtraStages]')[1].split('[Options]')[0].splitlines()
-        self.assertEqual(stages[1:3], ['stages/stage0-720.def', 'stages/takezo.def'])
-        self.assertEqual(len(stages[3:]), 6)
-        for path, (name, *_) in zip(stages[3:], arenas.SCENES):
+        self.assertEqual(stages[1:3], ['stages/stage0-720.def', 'stages/bop-21.def'])
+        self.assertNotIn('stages/takezo.def', stages)
+        self.assertEqual(len(stages[2:]), 21)
+        for path, (name, *_) in zip(stages[3:]+stages[2:3], arenas.SCENES, strict=True):
             stage = content/path
             self.assertIn(f'name = "{name}"', stage.read_text())
             pack = stage.with_suffix('.sff').read_bytes()
@@ -341,7 +346,7 @@ class IncrementalBuild(unittest.TestCase):
         original.write_bytes(b'original')
         (ui / images[0].name).write_bytes(b'pack-art')
         self.assertEqual(portraits.install(Path('.')), len(images))
-        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css', 'live.css', 'live.js'):
+        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css', 'live.css', 'live.js', 'cinema.js', 'podium.js', 'cinema.css'):
             self.assertTrue((ui / 'glacier' / asset).is_file())
         self.assertEqual(original.read_bytes(), b'original')
         paths = [str(p) for p in ui.rglob('*.webp') if p != original]
@@ -352,7 +357,7 @@ class IncrementalBuild(unittest.TestCase):
             for path, start, size in pack['members']:
                 members[Path(path).relative_to(ui)] = data[start:start + size]
         expected = {Path(p.name): p.read_bytes() for p in images}
-        for asset in ('cover.webp', 'scenes.webp', 'cup.webp', *(f'duel-{n}.webp' for n in range(1, 7))):
+        for asset in ('cover.webp', 'scenes.webp', 'cup.webp', 'tour.webp', 'trophy.webp', *(f'duel-{n}.webp' for n in range(1, 7))):
             path = Path('glacier') / asset
             expected[path] = (portraits.SOURCE / path).read_bytes()
         marks = list((portraits.SOURCE / 'glacier/logos').glob('*.webp'))
