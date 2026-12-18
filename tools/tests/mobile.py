@@ -275,6 +275,9 @@ def check_menu(page):
                 const project=(x,y,zoom,shake)=>BOPPortraitFrame('Blossom Gate',x,y,zoom,shake,1);
                 const [image,left,top,w,h]=project(0,635,1,0);
                 const foot=(635-top)/h;
+                const transform=image.style.transform;
+                project(0,635,1,.0001);
+                if(image.style.transform!==transform)return false;
                 const [,shakeX,shakeY,shakeWidth]=project(0,651,1,12);
                 const [,pan,up,width,height]=project(210,740,.85,8);
                 const box=image.getBoundingClientRect();

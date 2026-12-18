@@ -7,6 +7,7 @@ BOP_CONTENT_DATA = "content/data"
 GAME_VERSION = "7.0.0"
 SYSTEM_GO = 'system.go'
 GAME_TITLE = "Combat Balance"
+SFF_PALETTE_ENTRY = struct.Struct('<4HII')
 
 
 def snd_entries(data):
@@ -1408,8 +1409,8 @@ def broken_overrides(folder,refs,sprite):
             return
         table,count,base=struct.unpack_from('<III',header,44)
         for i in range(count):
-            source.seek(table+16*i)
-            group,slot,_,_,offset,size=struct.unpack('<4HII',source.read(16))
+            source.seek(table+SFF_PALETTE_ENTRY.size*i)
+            group,slot,_,_,offset,size=SFF_PALETTE_ENTRY.unpack(source.read(SFF_PALETTE_ENTRY.size))
             key='pal'+str(slot)
             if group!=1 or key in seen or not refs.get(key):
                 continue
@@ -3385,7 +3386,7 @@ def portrait_v1(data,wanted,palette):
 def portrait_palette(data,table,count,base,index):
     for _ in range(12):
         if index>=count:raise ValueError('invalid palette')
-        _,_,_,index,off,size=struct.unpack_from('<4HII',data,table+index*16)
+        _,_,_,index,off,size=SFF_PALETTE_ENTRY.unpack_from(data,table+index*SFF_PALETTE_ENTRY.size)
         if size:
             colors=data[base+off:base+off+size]
             rgb=bytearray(768)
@@ -8854,7 +8855,7 @@ def bop_wave_palette(d,refs):
         table,count,base=struct.unpack_from('<III',header,44)
         f.seek(table)
         for _ in range(count):
-            group,num,_,_,off,size=struct.unpack('<4HII',f.read(16))
+            group,num,_,_,off,size=SFF_PALETTE_ENTRY.unpack(f.read(SFF_PALETTE_ENTRY.size))
             if (group,num)==(1,1) and size==1024:break
         else:raise ValueError('Furnace base palette missing')
         f.seek(base+off)

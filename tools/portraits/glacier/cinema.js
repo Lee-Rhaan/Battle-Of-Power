@@ -98,7 +98,9 @@ window.BOPPortraitFrame=(arena,pan,ground,zoom,shake,brightness)=>{
  const shift=Math.max(32-travel,Math.min(travel-32,pan*.24));
  const left=-travel+Math.max(-travel,Math.min(travel,shift-shake));
  const top=ground-height*foot;
- if(frame[1]!==left||frame[2]!==top||frame[3]!==width){
+ // Keep both renderers on the last shared bounds for subpixel rounding noise.
+ const delta=Math.max(Math.abs(frame[1]-left),Math.abs(frame[2]-top),Math.abs(frame[3]-width));
+ if(delta>.001){
   frame[1]=left;frame[2]=top;frame[3]=width;frame[4]=height;
   image.style.transform='translate3d('+left/12.8+'vw,'+(top-360)/12.8+'vw,0) scale('+width/1280+')';
  }
