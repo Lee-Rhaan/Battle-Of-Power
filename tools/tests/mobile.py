@@ -57,6 +57,11 @@ def check_menu(page):
 
     page.set_viewport_size(dict(width=390, height=844))
     button('Settings').tap()
+    button('Cinematic director').tap()
+    for mode in ['Performance', 'Cinematic', 'Balanced', 'Sunset', 'Moonlight', 'Original']:
+        button(mode).tap()
+        assert button(mode).get_attribute('aria-pressed') == 'true'
+    button('Back to settings').tap()
     button('Back to home').tap()
     button('Fight').tap()
     cards = page.locator('.home-pick')
@@ -119,6 +124,7 @@ def check_menu(page):
     page.evaluate('BOPStartEngine()')
     button('Fight').tap()
     button('Arena').tap()
+    assert dialog.locator('.stage-thumb').count() >= 2
     dialog.get_by_role('button', name='Mountain').tap()
     assert button('Arena').inner_text() == 'Mountain'
     button('Team mode').tap()
@@ -160,6 +166,7 @@ def check_menu(page):
     assert strip.locator('button').first.get_attribute('aria-label') == 'Remove Pain'
     modes.first.tap()
     button('Arena').tap()
+    assert dialog.locator('.stage-thumb').count() >= 2
     dialog.get_by_role('button', name='Mountain').tap()
     button('Filter by universe').tap()
     dialog.get_by_role('button', name='All universes', exact=True).tap()
@@ -171,9 +178,44 @@ def check_menu(page):
         ui('begin','0,1');ui('round','1|M,0,1');ui('match','1,1,1,0,1,1');
         ui('fight');ui('nativeMatchReady');
     }''')
-    for width, height in [(390, 844), (568, 320)]:
+    # Same int32 layout as tools/engine/bop_arena_js.go, using a real
+    # competition transition so the live overlay can't cover menus.
+    page.evaluate(r"""() => {
+        const stage=document.createElement('div');
+        stage.id='stage';stage.style='position:fixed;inset:0;display:grid;place-items:center';
+        const game=document.createElement('canvas');game.id='ikemen-canvas';
+        game.style='width:min(100vw,177.77778vh);height:min(100vh,56.25vw)';
+        stage.append(game);document.body.prepend(stage);
+        const data=window.liveData=new Int32Array([
+            1,2,60,1,0,2,2,2,
+            0,0,800,1000,2040,3000,3,3200,8400,2100,0,0,1,
+            1,1,400,1000,1000,3000,0,6700,8400,2100,0,0,-1]);
+        window.drawScore=()=>BOPArenaFrame(new Uint8Array(data.buffer),
+            'pain\tPain\nshanks\tShanks\n','Blossom Gate');
+    }""")
+    assert page.evaluate('drawScore()')
+    assert page.evaluate('BOPArenaFrame()') is False
+    assert not page.locator('.live-hud').is_visible()
+    page.emulate_media(reduced_motion='reduce')
+    assert page.evaluate('drawScore()') == 1
+    page.emulate_media(reduced_motion='no-preference')
+    assert page.evaluate('drawScore()') == 2
+    page.evaluate("BOP29Event('persistentForm','',1,1)")
+    assert page.locator('.live-fighter.awakened').count() == 1
+    page.evaluate("BOP29Event('persistentForm','',1,0)")
+    assert page.locator('.live-fighter.awakened').count() == 0
+    assert page.locator('.live-round').inner_text() == 'FINAL'
+    assert page.locator('.live-count').all_text_contents() == ['2', '1']
+    assert page.locator('.live-hits').first.inner_text() == '3 HITS'
+    assert page.evaluate("liveData[2]=9;liveData[23]=145;liveData[31]=2;drawScore()")
+    assert page.locator('.live-time.urgent').inner_text() == '9'
+    assert page.locator('.live-fill').last.get_attribute('data-level') == 'low'
+    for width, height in SIZES:
         page.set_viewport_size(dict(width=width,height=height))
         fits('#bop-match-menu')
+        assert page.locator('.live-life,.live-meter,.live-face,.live-time').evaluate_all(
+            '''els=>els.every(e=>{const b=e.getBoundingClientRect();return b.left>=0 &&
+            b.top>=0 && b.right<=innerWidth && b.bottom<=innerHeight})''')
         assert not page.locator('#bop-battle-exit').is_visible()
         button('Match menu').tap()
         button('Hide controls').tap()
@@ -189,6 +231,8 @@ def check_menu(page):
     dialog.locator('[data-dialog-confirm]').tap()
     assert page.evaluate("BOPCupUI('battleExitPoll')") == 'exit'
     page.evaluate("BOPCupUI('recover','Match interrupted')")
+    assert not page.locator('.live-hud').count()
+    assert not page.evaluate('drawScore()')
     assert page.locator('.cup-tile.active').is_visible()
     assert page.locator('#bop-cup-ui button:visible').all_text_contents() == [
         'Retry same match', 'End competition']
@@ -198,6 +242,24 @@ def check_menu(page):
         [id, f.label, f.universe, f.key].join('\t')).join('\n'))""")
     page.get_by_role('button', name='Resume saved Cup', exact=False).tap()
     assert page.evaluate("BOPCupUI('poll')") == 'start|1|240|8|manual|0,1|arena=4'
+
+    page.evaluate('''() => {
+        BOPCupUI('begin','0,1'); BOPCupUI('round','1|M,0,1');
+        BOPCupUI('result','1,0,1,0,1,1'); BOPCupUI('champion','0');
+    }''')
+    page.locator('.victory-print').wait_for()
+    assert 'Shanks' in page.locator('.victory-path').inner_text()
+    with page.expect_download() as download:
+        button('Save victory poster').tap()
+    assert download.value.path().read_bytes().startswith(b'\x89PNG')
+    page.evaluate(r"""BOPCupUI('setup', BOPRoster.map((f, id) =>
+        [id, f.label, f.universe, f.key].join('\t')).join('\n'))""")
+    button('Random selection').tap()
+    page.locator('.arena-options summary').tap()
+    button('Grand final arena').tap()
+    dialog.get_by_role('button', name='Mountain').tap()
+    button('Start Battle of Power Cup').tap()
+    assert page.evaluate("BOPCupUI('poll')").endswith('|arena=0,0,0,4')
 
 
 def main():

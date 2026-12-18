@@ -25,6 +25,7 @@ def tool(name):
 
 
 native = tool('optimize-native')
+arenas = tool('arena_pack')
 portraits = tool('portraits/install')
 build_cache = tool('build-cache-v3')
 promotion = tool('build-promotion-v4')
@@ -138,6 +139,32 @@ class IncrementalBuild(unittest.TestCase):
                        dict(id='another_fighter'),dict(installedBytes=True)):
             self.assertEqual(native.fighter_download_limit_mib(key,{key:dict(row,**change)}),100)
         self.assertEqual(native.fighter_download_limit_mib('gogeta'),200)
+
+    def test_native_stage_pack(self):
+        content = Path('content')
+        (content/'stages').mkdir(parents=True)
+        (content/'data').mkdir()
+        roster = content/'data/select.def'
+        roster.write_bytes(b'[Characters]\nkfm, stages/takezo.def\n[ExtraStages]\n'
+                           b'stages/stage0-720.def\nstages/takezo.def\n[Options]\n')
+        arenas.stages(content)
+        stages = roster.read_text().split('[ExtraStages]')[1].split('[Options]')[0].splitlines()
+        self.assertEqual(stages[1:3], ['stages/stage0-720.def', 'stages/takezo.def'])
+        self.assertEqual(len(stages[3:]), 6)
+        for path, (name, *_) in zip(stages[3:], arenas.SCENES):
+            stage = content/path
+            self.assertIn(f'name = "{name}"', stage.read_text())
+            pack = stage.with_suffix('.sff').read_bytes()
+            self.assertEqual(pack[:12], b'ElecbyteSpr\0')
+            header, count, _, _, base, size = struct.unpack_from('<6I', pack, 36)
+            self.assertEqual((count, base+size), (2, len(pack)))
+            for i in range(count):
+                record = struct.unpack_from('<4H2hHBBIIHH', pack, header+i*28)
+                offset, length = record[9:11]
+                self.assertLessEqual(offset+length, size)
+                with arenas.Image.open(io.BytesIO(pack[base+offset+4:base+offset+length])) as sprite:
+                    self.assertEqual(sprite.size, record[2:4])
+                    sprite.verify()
 
     def test_mega_mixed_cpu_route(self):
         body = ('type = ChangeState\ntriggerall = Power >= 1000\n'
@@ -314,7 +341,7 @@ class IncrementalBuild(unittest.TestCase):
         original.write_bytes(b'original')
         (ui / images[0].name).write_bytes(b'pack-art')
         self.assertEqual(portraits.install(Path('.')), len(images))
-        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css'):
+        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css', 'live.css', 'live.js'):
             self.assertTrue((ui / 'glacier' / asset).is_file())
         self.assertEqual(original.read_bytes(), b'original')
         paths = [str(p) for p in ui.rglob('*.webp') if p != original]

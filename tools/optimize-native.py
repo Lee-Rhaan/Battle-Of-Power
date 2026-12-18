@@ -1745,6 +1745,8 @@ def prepare_v10(upstream):
         patch_texture_loader(upstream/'engine/src')
         patch_sound_pool(upstream/'engine/src')
         patch_v20_graphics(upstream/'engine/src')
+        import runpy
+        runpy.run_path(str(Path(__file__).with_name('arena_pack.py')))['install'](upstream)
         health_report=bop4000_health(upstream)
         fast_report=optimize_sprites(upstream,preoptimized)
         texture_report=build_texture_plans(upstream)
@@ -5524,24 +5526,31 @@ def apply_bop29(upstream):
 BOP42_CAMERA='package main\n\n// V4.2 render-only subject framing. World-space draw metadata is already available;\n// no texture decoding, new allocations or simulation-camera mutation.\ntype bop42Bounds struct {left,right,top,bottom float32; valid bool}\nfunc (b *bop42Bounds) add(l,r,t,bot float32) {\n if !b.valid {*b=bop42Bounds{l,r,t,bot,true};return}\n b.left=Min(b.left,l);b.right=Max(b.right,r);b.top=Min(b.top,t);b.bottom=Max(b.bottom,bot)\n}\nfunc bop42FitAxis(want,low,high float32) float32 {\n if low>high {return (low+high)*.5};return Max(low,Min(high,want))\n}\nvar bop42FrameValid bool\nvar bop42PrevScale,bop42PrevX,bop42PrevY float32\nvar bop42PrevTick int32\nvar bop421WideHold int32\nfunc bop421Ease(old,want,dead,limit,rate float32) float32 {\n delta:=want-old; if Abs(delta)<=dead {return old};return old+Max(-limit,Min(limit,delta*rate))\n}\nfunc bop42Camera(s *System,dx,dy,dscl float32)(float32,float32,float32) {\n if s.stage==nil || dscl<=0 || s.postMatchFlg || (s.roundState()!=2 && s.getSlowtime()<=0) {bop42FrameValid=false;return dx,dy,dscl}\n w,h:=float32(s.gameWidth),float32(s.gameHeight);base:=s.cam.BaseScale()\n if w<=0 || h<=0 || base<=0 {return dx,dy,dscl}\n var roots bop42Bounds;count:=0;cinema:=s.zoom.active || s.supertime>0 || s.matchTime<=bop29WideUntil\n for _,g:=range s.chars {if len(g)==0 || g[0]==nil {continue};c:=g[0];if c.teamside<0 || !c.activelyFighting(){continue}\n  x,y:=c.pos[0]*c.localscl,c.pos[1]*c.localscl\n  roots.add(x-w*.055,x+w*.055,y-h*.22,y+h*.045);count++\n  if bop29Kind(c)=="super" {cinema=true}\n }\n if count<2 || !roots.valid {bop42FrameValid=false;return dx,dy,dscl}\n if s.matchTime<bop42PrevTick || s.matchTime-bop42PrevTick>60 {bop42FrameValid=false}\n if !bop42FrameValid {bop421WideHold=0}\n all:=roots\n // Large non-screen sprites (including world-space explods and projectiles) can\n // extend far beyond a root\'s origin. Keep their AIR offsets and sprite axes.\n // Reject tiled backdrops, tiny particles and remote decorative objects.\n for _,sd:=range s.spriteList {\n  if sd==nil || sd.screen || sd.anim==nil || sd.anim.spr==nil {continue}\n  a:=sd.anim;sp:=a.spr\n  if a.isVideo || a.tile.xflag!=0 || a.tile.yflag!=0 || a.drawidx<0 || int(a.drawidx)>=len(a.frames) {continue}\n  sx,sy,_:=a.drawSub1(sd.rot.angle,sd.facing);sx*=sd.scl[0];sy*=sd.scl[1]\n  if Abs(sx)<.001 || Abs(sy)<.001 {continue}\n  sw,sh:=float32(sp.Size[0])*Abs(sx),float32(sp.Size[1])*Abs(sy)\n  if sw<w*.30 && sh<h*.28 {continue}\n  if sw>w*3 || sh>h*3 {continue}\n  f:=a.frames[a.drawidx];px,py:=sd.pos[0],sd.pos[1]\n  if Abs(a.scale_x)>.001 {px+=sx*sd.airOffsetFix[0]*(float32(f.Xoffset)+a.interpolate_offset_x)*a.start_scale[0]/a.scale_x}\n  if Abs(a.scale_y)>.001 {py+=sy*sd.airOffsetFix[1]*(float32(f.Yoffset)+a.interpolate_offset_y)*a.start_scale[1]/a.scale_y}\n  if px<roots.left-w*.65 || px>roots.right+w*.65 || py<roots.top-h*1.8 || py>roots.bottom+h*.55 {continue}\n  l,r:=px-sx*float32(sp.Offset[0]),px+sx*(float32(sp.Size[0])-float32(sp.Offset[0]))\n  t,b:=py-sy*float32(sp.Offset[1]),py+sy*(float32(sp.Size[1])-float32(sp.Offset[1]))\n  if !sd.rot.IsZero() { // Conservative bounding circle for rotated cinematic sprites.\n   radius:=Max(sw,sh);l=px-radius;r=px+radius;t=py-radius;b=py+radius\n  }\n  all.add(Min(l,r),Max(l,r),Min(t,b),Max(t,b))\n  cinema=true\n }\n // Respect the stage\'s minimum scale. If all effects cannot fit, never trade\n // away fighter visibility to frame an oversized effect.\n target:=roots\n if cinema {target=all}\n fit:=Min(w*.89/Max(float32(1),target.right-target.left),h*.84/Max(float32(1),target.bottom-target.top))/base\n scale:=dscl\n if s.cam.ZoomEnable {\n  scale=Min(dscl,Max(s.cam.MinScale,fit))\n  if bop42FrameValid {\n   // Hold a wide view through intermittent attack sprites; widen promptly for roots.\n   if scale<bop42PrevScale-.015 {bop421WideHold=28}\n   if scale>bop42PrevScale && bop421WideHold>0 {scale=bop42PrevScale;bop421WideHold--} else {\n    if scale<bop42PrevScale {scale=bop421Ease(bop42PrevScale,scale,.004,.055,.24)} else {scale=bop421Ease(bop42PrevScale,scale,.008,.018,.06)}\n   }\n   rootFit:=Min(w*.94/Max(float32(1),roots.right-roots.left),h*.94/Max(float32(1),roots.bottom-roots.top))/base\n   scale=Max(s.cam.MinScale,Min(scale,rootFit))\n  }\n }\n cs:=scale*base\n if (target.right-target.left)*cs>w*.94 || (target.bottom-target.top)*cs>h*.91 {target=roots}\n ox:=s.cam.Offset[0];oy:=s.cam.GroundLevel()+s.cam.Offset[1]\n xl:=target.right-(w*.46-ox)/cs;xh:=target.left+(w*.46+ox)/cs\n yl:=oy+target.bottom*cs-h*.96;yh:=oy+target.top*cs-h*.04\n // Prefer the native view when the subjects already fit; do not chase every effect.\n dx=bop42FitAxis(dx,xl,xh);dy=bop42FitAxis(dy,yl,yh)\n if bop42FrameValid {\n  dx=bop421Ease(bop42PrevX,dx,w*.018,w*.035,.16)\n  dy=bop421Ease(bop42PrevY,dy,h*.022,h*.030,.14)\n }\n // Emergency root-only correction, with a wider dead zone than effect framing.\n dx=bop42FitAxis(dx,roots.right-(w*.495-ox)/cs,roots.left+(w*.495+ox)/cs)\n dy=bop42FitAxis(dy,oy+roots.bottom*cs-h*.995,oy+roots.top*cs-h*.005)\n // Native stage horizontal limits win over cosmetic composition; fixed stages\n // retain the original scale. Large effects may be cropped rather than showing void.\n dx=s.cam.XBound(scale,dx)\n bop42FrameValid=true;bop42PrevScale=scale;bop42PrevX=dx;bop42PrevY=dy;bop42PrevTick=s.matchTime\n if bop296Frames%90==0 {\n  bop29Event("flightCamX","",0,int32(dx));bop29Event("flightCamY","",0,int32(dy));bop29Event("flightCamScale","",0,int32(scale*1000))\n  fits:=int32(0);if (all.right-all.left)*cs<=w*.94 && (all.bottom-all.top)*cs<=h*.91 {fits=1}\n  bop29Event("flightCamFit","",0,fits)\n }\n return dx,dy,scale\n}\n'
 
 def competition_arenas(s):
-    # Keep automatic selection for old commands. The choice lives for the whole
-    # run, including retries, and is local to this particular bopCupRun call.
+    # The first ID is the tournament default. Optional Cup overrides are indexed
+    # by bracket round so draws, retries and checkpoint replays stay on the same stage.
     s=once(s,'    local function battle(left,right,wins,seconds,homeRules)',
-           '''    local competitionStage = 0
+           '''    local competitionStage,roundStages = 0,{}
     local function battle(left,right,wins,seconds,homeRules)''','competition arena scope')
     anchor="    if cmd == 'cancel' then ui('close'); restore(); return end"
     s=once(s,anchor,anchor+'''
-    local base,arena=cmd:match('^(.+)|arena=(%d+)$')
+    local base,arena=cmd:match('^(.+)|arena=([%d,]+)$')
     if base then
-        local id=tonumber(arena)
-        for _,candidate in ipairs(main.t_selectableStages or {}) do
-            if tonumber(candidate)==id and id>0 then competitionStage=id; break end
+        local slot=0
+        for item in (arena..','):gmatch('([^,]*),') do
+            local id=tonumber(item)
+            local ok=id==0 and arena:find(',',1,true)
+            for _,candidate in ipairs(main.t_selectableStages or {}) do
+                if tonumber(candidate)==id and id and id>0 then ok=true; break end
+            end
+            if not ok or slot>10 then finish('abort','Arena is not selectable.'); return end
+            if slot==0 then competitionStage=id else roundStages[slot]=id end
+            slot=slot+1
         end
-        if competitionStage==0 then finish('abort','Arena is not selectable.'); return end
         cmd=base
     end''','validate selected competition arena')
     s=once(s,'                start.f_setStage()',
-           '                if competitionStage>0 then start.f_setStage(competitionStage,true) else start.f_setStage() end',
+           '''                local arenaId=roundStages[round] or competitionStage
+                if arenaId>0 then start.f_setStage(arenaId,true) else start.f_setStage() end''',
            'Cup arena')
     return once(s,'        if homeRules and homeRules.stage>0 then start.f_setStage(homeRules.stage,true) else start.f_setStage() end',
                 '''        local stage=homeRules and homeRules.stage or competitionStage
