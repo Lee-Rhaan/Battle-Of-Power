@@ -43,6 +43,12 @@ body.live-match #stage #ikemen-canvas {position:relative;z-index:1;box-shadow:no
 }
  .live-match .live-paint {mask-image:linear-gradient(transparent,#000 9% 92%,transparent)}
  body.live-match #ikemen-canvas {mask-image:linear-gradient(transparent,#000 3% 97%,transparent)}
+ /* The native canvas now includes the scenery. Keep only lighting over it. */
+ #stage #ikemen-canvas.portrait-battle {
+  flex:none;width:100vw;height:auto;max-height:none;mask-image:none
+ }
+ .live-scenery:has(+ .portrait-battle) {background:none;z-index:2}
+ .live-scenery:has(+ .portrait-battle) .arena-world {display:none}
  .live-match .live-hud {filter:drop-shadow(0 3px 4px #010b24a3)}
  .live-match .live-stage {
   background:#051934d9;color:white;border:1px solid #caf1ff9c;

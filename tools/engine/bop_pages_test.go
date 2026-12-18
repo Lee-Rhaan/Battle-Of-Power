@@ -122,6 +122,28 @@ func TestPacing(t *testing.T) {
 	}
 }
 
+func TestPortraitBounds(t *testing.T) {
+	screen := [4]int32{0, 0, 864, 486}
+	bopPadding = 729
+	defer func() { bopPadding = 0 }()
+	full := bopWindow(screen, screen)
+	if full[3] != 1944 || bopScissorY(screen[3], full[1], full[3]) != 0 {
+		t.Fatal("full-screen effect must reach both edges")
+	}
+	custom := [4]int32{20, 30, 80, 120}
+	if bopWindow(custom, screen) != custom || bopScissorY(486, 30, 120) != 1065 {
+		t.Fatal("explicit sprite windows must remain anchored to the playfield")
+	}
+	for _, y := range []float32{600, -1050} {
+		if bopOutside(100, y, 120, 90, 0, 1, 864, 486) {
+			t.Fatal("culled an effect inside the expanded viewport")
+		}
+	}
+	if !bopOutside(100, 860, 120, 90, 0, 1, 864, 486) {
+		t.Fatal("effect outside portrait viewport")
+	}
+}
+
 func TestViewportAndStrip(t *testing.T) {
 	if !bopOutside(200, -30, 40, 20, 0, 1, 100, 100) || bopOutside(110, -20, -30, 30, 0, 1, 100, 100) ||
 		bopOutside(10, 20, 30, 60, 0, 1, 100, 100) || !bopOutside(10, -105, 10, 30, 0, 1, 100, 100) {

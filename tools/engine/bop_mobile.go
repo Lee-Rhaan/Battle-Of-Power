@@ -84,12 +84,28 @@ func bopOverlap(a [][4]float32, as, ap [2]float32, af float32, b [][4]float32, b
 	return false
 }
 
-// Called after initRenderSpriteQuad. The projection translates the visible
-// Y interval to [-height, 0]. Keep an extra pixel for rasterization.
+// Extra drawing space on each side of the original 16:9 frame. The game
+// camera, collision system and character scripts keep their usual coordinates.
+var bopPadding int32
+
+func bopWindow(rect, screen [4]int32) [4]int32 {
+	if bopPadding > 0 && rect == screen {
+		rect[1] -= bopPadding
+		rect[3] += 2 * bopPadding
+	}
+	return rect
+}
+
+// The engine supplies top-down rectangles. GL scissors start at the bottom.
+func bopScissorY(screenH, y, height int32) int32 {
+	return screenH + bopPadding - (y + height)
+}
+
+// Called after initRenderSpriteQuad. Keep an extra pixel for rasterization.
 func bopOutside(x, y, w, h, cy, vertical, screenW, screenH float32) bool {
 	y1 := cy + (y-h-cy)*vertical
 	y2 := cy + (y-cy)*vertical
-	return max(x, x+w) < -1 || min(x, x+w) > screenW+1 || max(y1, y2) < -screenH-1 || min(y1, y2) > 1
+	return max(x, x+w) < -1 || min(x, x+w) > screenW+1 || max(y1, y2) < -screenH-float32(bopPadding)-1 || min(y1, y2) > float32(bopPadding)+1
 }
 
 // Join consecutive horizontal tiles with degenerate triangles. Preserve

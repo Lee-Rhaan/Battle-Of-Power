@@ -220,8 +220,8 @@ def check_menu(page):
             1,2,60,1,0,2,2,2,
             0,0,800,1000,2040,3000,3,3200,8400,2100,0,0,1,
             1,1,400,1000,1000,3000,0,6700,8400,2100,0,0,-1]);
-        window.drawScore=()=>BOPArenaFrame(new Uint8Array(data.buffer),
-            'pain\tPain\nshanks\tShanks\n','Blossom Gate');
+        window.drawScore=(tall=false)=>BOPArenaFrame(new Uint8Array(data.buffer),
+            'pain\tPain\nshanks\tShanks\n','Blossom Gate',640,635,0,0,tall);
     }""")
     assert page.evaluate('drawScore()')
     assert page.evaluate('BOPArenaFrame()') is False
@@ -269,11 +269,20 @@ def check_menu(page):
             page.emulate_media(reduced_motion='no-preference')
             page.evaluate('liveData[14]=3;drawScore()')
             face = page.locator('.live-face').first.bounding_box()
+            bars = page.locator('.live-hud').bounding_box()
+            assert bars['y'] + bars['height'] <= height/2 - .40*width
             assert face['height'] <= .29*width and face['width'] <= .34*width
             page.wait_for_function('''()=>document.querySelector('.arena-world')?.naturalWidth>0''')
             assert page.evaluate('''()=>{
                 const project=(x,y,zoom,shake)=>BOPPortraitFrame('Blossom Gate',x,y,zoom,shake,1);
-                const [image,left,top,w,h]=project(0,635,1,0);
+                // Measure the native bounds independently of the live combo zoom.
+                const game=document.getElementById('ikemen-canvas');
+                game.style.transform='scale(1.025)';
+                project(0,635,1,0);
+                if(document.querySelector('.live-scenery').style.transform!==game.style.transform)return false;
+                game.style.transform='';
+                const [image,left,top,w,h,aspect]=project(0,635,1,0);
+                if(Math.abs(aspect-innerHeight/innerWidth)>.001)return false;
                 const foot=(635-top)/h;
                 const transform=image.style.transform;
                 project(0,635,1,.0001);
@@ -292,7 +301,11 @@ def check_menu(page):
             page.evaluate('BOPArenaFrame()')
             assert not page.locator('.live-hud').is_visible()
             assert page.locator('.arena-world').is_visible()
-            assert page.evaluate('drawScore()')
+            assert page.evaluate('drawScore(true)')
+            compact = page.locator('.live-hud.tall-sprite').bounding_box()
+            assert compact['y'] + compact['height'] < bars['y']
+            assert page.locator('.live-face').first.bounding_box()['y'] >= 0
+            assert page.locator('.live-time').is_visible()
         if width>height:
             assert page.evaluate("BOPPortraitFrame('Blossom Gate',0,635,1,0,1)===null")
         button('Match menu').tap()

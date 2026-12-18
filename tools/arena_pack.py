@@ -144,11 +144,56 @@ mask = 0
         (content/'stages'/filename).unlink(missing_ok=True)
 
 
+def portrait_hooks(patch):
+    # Preserve the logical game resolution. Only the projection, raster bounds
+    # and default clipping window extend above and below the normal playfield.
+    render = 'render.go'
+    patch(render, 'type RenderParams struct {', 'type RenderParams struct {\n\tbopActor, bopBackdrop bool')
+    patch(render, 'initRenderSpriteQuad(&rp)', 'initRenderSpriteQuad(&rp)\n\tbopFrameSprite(&rp)')
+    projection = 'gfx.OrthographicProjectionMatrix(0, float32(sys.scrrect[2]), 0, float32(sys.scrrect[3]), -65535, 65535)'
+    patch(render, projection, projection.replace(', 0, float32(sys.scrrect[3])',
+          ', -float32(bopPadding), float32(sys.scrrect[3]+bopPadding)'), 2)
+    fill = 'func FillRect(rect [4]int32, color uint32, alpha [2]int32, fx *PalFX) {'
+    patch(render, fill, fill+'\n\trect = bopWindow(rect, sys.scrrect)')
+    clip = 'gfx.EnableScissor(rp.window[0], rp.window[1], rp.window[2], rp.window[3])'
+    patch(render, clip, 'clip := bopWindow(*rp.window, sys.scrrect)\n\tgfx.EnableScissor(clip[0], clip[1], clip[2], clip[3])')
+    # Sprite tiling also culls vertically, even for a single untiled quad.
+    patch(render, 'float32(-sys.scrrect[3])', 'float32(-sys.scrrect[3]-bopPadding)', 8)
+    for suffix in ('', 'd'):
+        a, b = 'y1'+suffix, 'y4'+suffix
+        patch(render, f'{a} >= 0 && {b} >= 0', f'{a} >= float32(bopPadding) && {b} >= float32(bopPadding)')
+        patch(render, f'0 > {a} || 0 > {b}', f'float32(bopPadding) > {a} || float32(bopPadding) > {b}')
+
+    animation = 'anim.go'
+    patch(animation, 'type SpriteData struct {', 'type SpriteData struct {\n\tbopEffect bool')
+    marker = 'sd.screen = e.space == Space_screen'
+    patch('char.go', marker, marker+'\n\tsd.bopEffect = true')
+    patch(animation, 'isReflection bool, shader CustomShaderRenderData) {',
+          'isReflection bool, shader CustomShaderRenderData, backdrop ...bool) {')
+    patch(animation, 's.fLength, 0, false, s.customShader)',
+          's.fLength, 0, false, s.customShader, s.bopEffect && (s.screen || s.priority < 0))')
+    patch(animation, 'blendAlpha:     blendAlpha,',
+          'blendAlpha:     blendAlpha,\n\t\tbopActor: len(backdrop)>0, bopBackdrop: len(backdrop)>0 && backdrop[0],')
+
+    web = 'render_webgl2.go'
+    patch(web, 'realY := sys.scrrect[3] - (y + height)', 'realY := bopScissorY(sys.scrrect[3], y, height)')
+    end = 'func (r *Renderer_WebGL2) EndFrame() {'
+    patch(web, end, end+'\n\tif bopPadding > 0 { r.presentPortrait(); return }')
+    resolve = 'func (r *Renderer_WebGL2) ResolveBackBuffer() Texture {'
+    patch(web, resolve, resolve+"""
+    if bopPadding > 0 {
+        r.SetActiveTexture0()
+        glBindTexture(gl_TEXTURE_2D, r.grabTexture.handle)
+        glCopyTexSubImage2D(gl_TEXTURE_2D, 0, 0, 0, 0, bopPadding, r.grabTexture.width, r.grabTexture.height)
+        return r.grabTexture
+    }""")
+
+
 def bridge(src):
-    def patch(name, before, after):
+    def patch(name, before, after, count=1):
         target = src/name
         code = target.read_text()
-        if code.count(before) != 1:
+        if code.count(before) != count:
             raise ValueError('Unexpected arena hook in '+name+': '+before)
         target.write_text(code.replace(before, after))
 
@@ -171,8 +216,11 @@ def bridge(src):
         }''')
     match = 'func (s *System) runMatch() (reload bool) {'
     patch(system, match, match+'\n        defer releasePortrait()')
+    portrait_hooks(patch)
+    prepare = 'if s.envcol_time == 0 {\n                // Determine fill color'
+    patch(system, prepare, 'preparePortrait(s, x, y, scl)\n        '+prepare)
     patch(system, 's.stage.draw(0, bgx, bgy, scl)',
-          'if !bopDrawPortrait(s, x, y, scl) { s.stage.draw(0, bgx, bgy, scl) }')
+          'if !bopDrawPortrait(s) { s.stage.draw(0, bgx, bgy, scl) }')
     patch(system, 'gfx.EndFrame()', 'gfx.EndFrame()\n                bopArenaPresented()')
     draw = 's.draw(dx, dy, dscl)'
     patch(system, draw, 'bopArenaActive = bopArenaFrame(s, dx, dy, dscl)\n                '+draw)
@@ -182,6 +230,7 @@ def bridge(src):
         patch('char.go', line, line+'\t\t\t\tbopArenaContact(getter, '+guard+')\n')
     patch('char.go', 'sys.spriteList.add(charSD)',
           'bopArenaRim(c, charSD)\n\t\t\tsys.spriteList.add(charSD)')
+    shutil.copyfile(ROOT/'engine/bop_view.go', src/'bop_view.go')
     shutil.copyfile(ROOT/'engine/bop_arena_js.go', src/'bop_arena_js.go')
     (src/'bop_arena_native.go').write_text('''//go:build !js
 package main
@@ -189,7 +238,8 @@ var bopArenaActive bool
 func bopArenaContact(*Char, bool) {}
 func bopArenaPresented() {}
 func releasePortrait() {}
-func bopDrawPortrait(*System, float32, float32, float32) bool {return false}
+func preparePortrait(*System, float32, float32, float32) {}
+func bopDrawPortrait(*System) bool {return false}
 func bopArenaRim(*Char, *SpriteData) {}
 func bopArenaFrame(*System, float32, float32, float32) bool {return false}
 ''')

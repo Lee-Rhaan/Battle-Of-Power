@@ -23,7 +23,81 @@ var arenaBytes [4 * (8 + MaxSimul*2*13)]byte
 var portraitSource js.Value
 var portraitTexture *Texture_WebGL2
 
+var portraitView js.Value
+var portraitTarget *Texture_WebGL2
+var portraitFBO uint32
+var portraitWidth, portraitHeight int32
+
+func closePortraitTarget() {
+	bopPadding = 0
+	if portraitTarget == nil {
+		return
+	}
+	glDeleteFramebuffer(portraitFBO)
+	glDeleteTexture(portraitTarget.handle)
+	portraitTarget = nil
+	canvas := sys.window.canvas
+	canvas.Set("width", portraitWidth)
+	canvas.Set("height", portraitHeight)
+	canvas.Get("classList").Call("remove", "portrait-battle")
+}
+
+// A single colour attachment is enough for the 2D stages. Allocate once per
+// match/orientation and keep the normal framebuffer for menus and landscape.
+func openPortraitTarget(width, height int32) bool {
+	closePortraitTarget()
+	portraitTarget = gfx.newTexture(width, height, 32, false).(*Texture_WebGL2)
+	portraitTarget.SetData(nil)
+	glBindTexture(gl_TEXTURE_2D, 0)
+	portraitFBO = glGenFramebuffer()
+	glBindFramebuffer(gl_FRAMEBUFFER, portraitFBO)
+	glFramebufferTexture2D(gl_FRAMEBUFFER, gl_COLOR_ATTACHMENT0, gl_TEXTURE_2D, portraitTarget.handle, 0)
+	canvas := sys.window.canvas
+	portraitWidth, portraitHeight = int32(canvas.Get("width").Int()), int32(canvas.Get("height").Int())
+	if glCheckFramebufferStatus(gl_FRAMEBUFFER) != gl_FRAMEBUFFER_COMPLETE {
+		closePortraitTarget()
+		glBindFramebuffer(gl_FRAMEBUFFER, gfx.(*Renderer_WebGL2).fbo)
+		return false
+	}
+	canvas.Set("width", width)
+	canvas.Set("height", height)
+	canvas.Get("classList").Call("add", "portrait-battle")
+	return true
+}
+
+func beginPortraitTarget(s *System, ratio float64) {
+	w, h := s.scrrect[2], s.scrrect[3]
+	if ratio < 1 || ratio > 3 || s.msaa > 0 || len(gfx.(*Renderer_WebGL2).postShaderSelect) != 1 {
+		closePortraitTarget()
+		return
+	}
+	// Round up to avoid reallocations when mobile browser chrome moves.
+	step := w / 8
+	height := min(4096, (int32(float64(w)*ratio)+step-1)/step*step)
+	if portraitTarget == nil || portraitTarget.height != height {
+		if !openPortraitTarget(w, height) {
+			return
+		}
+	}
+	bopPadding = (height - h) / 2
+	glBindFramebuffer(gl_FRAMEBUFFER, portraitFBO)
+	glViewport(0, 0, w, height)
+}
+
+func (r *Renderer_WebGL2) presentPortrait() {
+	r.DisableScissor()
+	glBindFramebuffer(gl_READ_FRAMEBUFFER, portraitFBO)
+	glBindFramebuffer(gl_DRAW_FRAMEBUFFER, 0)
+	w, h := portraitTarget.width, portraitTarget.height
+	glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, gl_COLOR_BUFFER_BIT, gl_NEAREST)
+	glBindFramebuffer(gl_FRAMEBUFFER, 0)
+	bopPadding = 0
+}
+
 func releasePortrait() {
+	bopTallSprite = false
+	closePortraitTarget()
+	portraitView = js.Undefined()
 	if portraitTexture != nil {
 		glDeleteTexture(portraitTexture.handle)
 		portraitTexture = nil
@@ -31,16 +105,18 @@ func releasePortrait() {
 	}
 }
 
-func bopDrawPortrait(s *System, x, y, scale float32) (drawn bool) {
+func preparePortrait(s *System, x, y, scale float32) {
+	bopTallSprite = false
 	defer func() {
 		if recover() != nil {
 			releasePortrait()
-			drawn = false
+			glBindFramebuffer(gl_FRAMEBUFFER, gfx.(*Renderer_WebGL2).fbo)
 		}
 	}()
 	callback := js.Global().Get("BOPPortraitFrame")
-	if callback.Type() != js.TypeFunction {
-		return false
+	if callback.Type() != js.TypeFunction || s.stage == nil {
+		releasePortrait()
+		return
 	}
 	shake := s.envShake.getOffset()
 	sx, sy := 1280/float32(s.gameWidth), 720/float32(s.gameHeight)
@@ -49,19 +125,28 @@ func bopDrawPortrait(s *System, x, y, scale float32) (drawn bool) {
 	view := callback.Invoke(s.stage.name, pan, ground, scale, shake[0]*sx, s.brightness)
 	if !view.Truthy() {
 		releasePortrait()
-		return false
+		return
 	}
 	image := view.Index(0)
 	if portraitTexture == nil || !portraitSource.Equal(image) {
 		releasePortrait()
 		w, h := image.Get("naturalWidth").Int(), image.Get("naturalHeight").Int()
 		if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
-			return false
+			return
 		}
 		portraitTexture = gfx.newTexture(int32(w), int32(h), 32, true).(*Texture_WebGL2)
 		portraitTexture.SetDataFromTexImageSource(image)
 		portraitSource = image
 	}
+	portraitView = view
+	beginPortraitTarget(s, view.Index(5).Float())
+}
+
+func bopDrawPortrait(s *System) bool {
+	if portraitTexture == nil {
+		return false
+	}
+	view := portraitView
 	tex := portraitTexture
 	dx, dy := float32(s.scrrect[2])/1280, float32(s.scrrect[3])/720
 	left, top := float32(view.Index(1).Float())*dx, float32(view.Index(2).Float())*dy
@@ -121,7 +206,7 @@ func bopArenaFrame(s *System, x, y, scale float32) (active bool) {
 	center := (s.cam.Offset[0]-x*cs)*1280/float32(s.gameWidth) + 640
 	ground := (s.cam.GroundLevel() + s.cam.Offset[1] - y) * 720 / float32(s.gameHeight)
 	unit := cs * 1280 / float32(s.gameWidth)
-	result := cb.Invoke(arenaBuffer, names, s.stage.name, center, ground, unit, arenaResult(s))
+	result := cb.Invoke(arenaBuffer, names, s.stage.name, center, ground, unit, arenaResult(s), bopTallSprite)
 	if result.Type() != js.TypeNumber {
 		return false
 	}
