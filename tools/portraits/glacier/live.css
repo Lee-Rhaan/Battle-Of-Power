@@ -194,7 +194,8 @@ body #bop-touch-pad .bop-dpad span:nth-child(5):before {transform:rotate(180deg)
  .live-hud {--banner:min(55vw,calc(50dvh - 45vw - 60px))}
 }
 @media (orientation:portrait) and (pointer:coarse) and (max-aspect-ratio:2/3) {
- .live-hud {--banner:min(38vw,calc(50dvh - 45vw - 55px))}
- .live-team .live-fighter:first-child .live-face {width:104%;border-radius:3vw 3vw 0 0}
- .live-hud:has(.live-fighter+.live-fighter){--banner:min(30vw,calc(50dvh - 57vw - 55px))}
+ .live-hud {--banner:min(28vw,calc(50dvh - 45vw - 55px))}
+ .live-team .live-fighter:first-child .live-face {width:80%;border-radius:3vw 3vw 0 0}
+ .live-hud:has(.live-fighter+.live-fighter){--banner:min(22vw,calc(50dvh - 57vw - 55px))}
+ .live-hud:before {font-size:6.5vw;bottom:calc(100% + var(--banner)*.5 - 3.25vw)}
 }

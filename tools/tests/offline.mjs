@@ -338,12 +338,12 @@ test('an unresponsive cache cannot hold the install lock after cancel', {timeout
  assert.equal((await api.saveOffline(plan,()=>{})).saved,plan.total);
 });
 
-test('arena picks share scenery, recover eviction and never install unrelated maps',async()=>{
+test('arena picks recover portrait eviction and never install unrelated maps',async()=>{
  const sprite={...entry,path:'stages/bop-1.sff'};
  const other={...entry,path:'stages/bop-2.sff',sha:sha('unused')};
- const sky={...entry,path:'stages/expanse/sky-0.webp',sha:sha('clouds'),crc:crc32('clouds')};
- const stageDeps={'stages/bop-1.def':[sprite.path,sky.path],'stages/bop-2.def':[other.path,sky.path]};
- const {api,disk,requests}=await launcher({...manifest,entries:[sprite,other,sky],stageDeps},
+ const world={...entry,path:'stages/portrait/01.webp',sha:sha('clouds'),crc:crc32('clouds')};
+ const stageDeps={'stages/bop-1.def':[sprite.path,world.path],'stages/bop-2.def':[other.path]};
+ const {api,disk,requests}=await launcher({...manifest,entries:[sprite,other,world],stageDeps},
   new Map([[url('clouds'),'clouds']]));
  assert.equal((await api.installedArenas()).size,0);
  const plan=await api.arenaPlan(['bop-1']);
@@ -351,7 +351,7 @@ test('arena picks share scenery, recover eviction and never install unrelated ma
  await api.saveOffline(plan,()=>{});
  assert.deepEqual([...await api.installedArenas()],['bop-1']);
  assert.equal((await api.arenaPlan(['bop-2'])).total,6);
- assert.equal(await (await api.arenaArt('bop-1')).sky.text(),'clouds');
+ assert.equal(await (await api.arenaArt('bop-1')).text(),'clouds');
  disk.delete(url('clouds'));
  assert.equal((await api.installedArenas()).size,0);
  assert.equal((await api.arenaPlan(['bop-1'])).total,6);

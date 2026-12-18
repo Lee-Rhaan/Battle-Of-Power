@@ -23,12 +23,8 @@ SCENES = [
 ]
 
 
-# Sky, floor and native panorama travel separately so a second arena
-# with the same material reuses the first download.
-FLOORS = {'deck': 0, 'wet': 1, 'stone': 7, 'grass': 3, 'sand': 4, 'alloy': 5,
-          'silver': 6, 'pit': 8, 'ice': 9, 'jungle': 10, 'race': 11,
-          'marble': 12, 'magma': 13, 'library': 14}
-
+# Each arena has one full-height portrait painting. The engine and the
+# surrounding mobile view both use the same decoded image.
 def scenery_paths(stage):
     stem = Path(stage).stem
     if not stem.startswith('bop-') or not stem[4:].isdigit():
@@ -36,9 +32,7 @@ def scenery_paths(stage):
     i = int(stem[4:])-1
     if not 0 <= i < len(SCENES):
         return []
-    floor = 2 if SCENES[i][0] == 'Blossom Gate' else FLOORS[SCENES[i][1]]
-    return [f'stages/expanse/sky-{i}.webp',
-            f'stages/expanse/ground-{floor}.webp']
+    return [f'stages/portrait/{i+1:02}.webp']
 
 
 def archive(images):
@@ -67,13 +61,12 @@ def stages(content):
         raise ValueError('Expected the original ExtraStages list')
     # Put the new coliseum in the retired slot. All previous IDs
     # therefore stay stable for v6 Cup checkpoints, including round overrides.
-    for texture in (ART/'expanse').glob('*.webp'):
-        target = content/'stages/expanse'/texture.name
-        target.parent.mkdir(exist_ok=True)
-        shutil.copyfile(texture, target)
+    portrait_dir = content/'stages/portrait'
+    portrait_dir.mkdir(exist_ok=True)
     paths = []
     for i in [20, *range(20), *range(21, len(SCENES))]:
         title, surface = SCENES[i]
+        shutil.copyfile(ART/'portrait'/f'{i+1:02}.webp', portrait_dir/f'{i+1:02}.webp')
         with Image.open(ART/f'{i+1:02}.webp') as bg, Image.open(ART/(surface+'.webp')) as floor:
             if bg.size != (1120, 450) or floor.size != (1254, 200):
                 raise ValueError('Incorrect stage texture dimensions for '+title)
@@ -176,6 +169,10 @@ def bridge(src):
                         return nil
                 }
         }''')
+    match = 'func (s *System) runMatch() (reload bool) {'
+    patch(system, match, match+'\n        defer releasePortrait()')
+    patch(system, 's.stage.draw(0, bgx, bgy, scl)',
+          'if !bopDrawPortrait(s, x, y, scl) { s.stage.draw(0, bgx, bgy, scl) }')
     patch(system, 'gfx.EndFrame()', 'gfx.EndFrame()\n                bopArenaPresented()')
     draw = 's.draw(dx, dy, dscl)'
     patch(system, draw, 'bopArenaActive = bopArenaFrame(s, dx, dy, dscl)\n                '+draw)
@@ -191,6 +188,8 @@ package main
 var bopArenaActive bool
 func bopArenaContact(*Char, bool) {}
 func bopArenaPresented() {}
+func releasePortrait() {}
+func bopDrawPortrait(*System, float32, float32, float32) bool {return false}
 func bopArenaRim(*Char, *SpriteData) {}
 func bopArenaFrame(*System, float32, float32, float32) bool {return false}
 ''')

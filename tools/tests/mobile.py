@@ -21,8 +21,8 @@ def serve(route):
             '<body><script src="bop-assets.js"></script></body></html>'))
     elif path == 'bop-assets.js':
         route.fulfill(path=ROOT / path)
-    elif path in ('sky-2.webp', 'ground-2.webp'):
-        route.fulfill(path=ROOT / 'tools/venues/expanse' / path)
+    elif path == '03.webp':
+        route.fulfill(path=ROOT / 'tools/venues/portrait' / path)
     elif path.startswith('bop-ui/'):
         asset = ART / path.removeprefix('bop-ui/')
         if asset.is_file() and ART in asset.resolve().parents:
@@ -268,9 +268,33 @@ def check_menu(page):
             assert page.locator('.live-scenery').evaluate("e=>e.style.getPropertyValue('--heat')") == '0'
             page.emulate_media(reduced_motion='no-preference')
             page.evaluate('liveData[14]=3;drawScore()')
-            assert page.locator('.live-face').first.bounding_box()['height'] <= .41*width
-            page.wait_for_function('''()=>['sky','ground'].every(kind=>
-                document.querySelector('.arena-'+kind).style.backgroundImage.includes('blob:'))''')
+            face = page.locator('.live-face').first.bounding_box()
+            assert face['height'] <= .29*width and face['width'] <= .34*width
+            page.wait_for_function('''()=>document.querySelector('.arena-world')?.naturalWidth>0''')
+            assert page.evaluate('''()=>{
+                const project=(x,y,zoom,shake)=>BOPPortraitFrame('Blossom Gate',x,y,zoom,shake,1);
+                const [image,left,top,w,h]=project(0,635,1,0);
+                const foot=(635-top)/h;
+                const transform=image.style.transform;
+                project(0,635,1,.0001);
+                if(image.style.transform!==transform)return false;
+                const [,shakeX,shakeY,shakeWidth]=project(0,651,1,12);
+                const [,pan,up,width,height]=project(210,740,.85,8);
+                const box=image.getBoundingClientRect();
+                const px=innerWidth/1280;
+                return image.naturalWidth>=800 && image.naturalHeight>=1600 &&
+                    shakeWidth===w && shakeX===left-12 && shakeY===top+16 &&
+                    left!==pan && w!==width && Math.abs(up+foot*height-740)<.01 &&
+                    Math.abs(box.x-pan*px)<1 && Math.abs(box.y-innerHeight/2-(up-360)*px)<1 &&
+                    box.top<=0 && box.bottom>=innerHeight &&
+                    !BOPPortraitFrame('High Seas',0,635,1,0,1);
+            }''')
+            page.evaluate('BOPArenaFrame()')
+            assert not page.locator('.live-hud').is_visible()
+            assert page.locator('.arena-world').is_visible()
+            assert page.evaluate('drawScore()')
+        if width>height:
+            assert page.evaluate("BOPPortraitFrame('Blossom Gate',0,635,1,0,1)===null")
         button('Match menu').tap()
         button('Show controls').tap()
         assert page.locator('#bop-touch-pad').is_visible()
@@ -283,6 +307,7 @@ def check_menu(page):
     assert page.evaluate("BOPCupUI('battleExitPoll')") == 'exit'
     page.evaluate("BOPCupUI('recover','Match interrupted')")
     assert not page.locator('.live-hud').count()
+    assert not page.locator('.live-scenery').count()
     assert not page.evaluate('drawScore()')
     assert page.locator('.cup-tile.active').is_visible()
     assert page.locator('#bop-cup-ui button:visible').all_text_contents() == [
@@ -365,10 +390,10 @@ def main():
             const maps = new Set();
             BOPAssets.installedArenas = async () => new Set(maps);
             BOPAssets.arenaPlan = async keys => ({arena:true,keys,total:keys.every(k=>maps.has(k))?0:1});
-            BOPAssets.arenaArt = async () => ({
-                sky:await (await fetch('/sky-2.webp')).blob(),
-                ground:await (await fetch('/ground-2.webp')).blob()
-            });
+            BOPAssets.arenaArt = async key => {
+                if(key!=='bop-3')throw Error('Unexpected arena '+key);
+                return (await fetch('/03.webp')).blob();
+            };
             BOPAssets.installedFighters = async () => new Set(saved);
             BOPAssets.fighterPlan = async keys => ({keys, total:keys.every(k => saved.has(k)) ? 0 : 1});
             BOPAssets.saveOffline = async plan => {

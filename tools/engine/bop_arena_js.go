@@ -18,6 +18,64 @@ var arenaHits [MaxSimul * 2]int32
 var arenaBuffer js.Value
 var arenaBytes [4 * (8 + MaxSimul*2*13)]byte
 
+// One cached WebGL upload per decoded portrait, shared by every frame.
+// Never draw over layer 0 unless a complete matching texture is available.
+var portraitSource js.Value
+var portraitTexture *Texture_WebGL2
+
+func releasePortrait() {
+	if portraitTexture != nil {
+		glDeleteTexture(portraitTexture.handle)
+		portraitTexture = nil
+		portraitSource = js.Undefined()
+	}
+}
+
+func bopDrawPortrait(s *System, x, y, scale float32) (drawn bool) {
+	defer func() {
+		if recover() != nil {
+			releasePortrait()
+			drawn = false
+		}
+	}()
+	callback := js.Global().Get("BOPPortraitFrame")
+	if callback.Type() != js.TypeFunction {
+		return false
+	}
+	shake := s.envShake.getOffset()
+	sx, sy := 1280/float32(s.gameWidth), 720/float32(s.gameHeight)
+	pan := (s.cam.Offset[0] - x*scale*s.cam.BaseScale()) * sx
+	ground := (s.cam.GroundLevel() + s.cam.Offset[1] - y - shake[1]) * sy
+	view := callback.Invoke(s.stage.name, pan, ground, scale, shake[0]*sx, s.brightness)
+	if !view.Truthy() {
+		releasePortrait()
+		return false
+	}
+	image := view.Index(0)
+	if portraitTexture == nil || !portraitSource.Equal(image) {
+		releasePortrait()
+		w, h := image.Get("naturalWidth").Int(), image.Get("naturalHeight").Int()
+		if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+			return false
+		}
+		portraitTexture = gfx.newTexture(int32(w), int32(h), 32, true).(*Texture_WebGL2)
+		portraitTexture.SetDataFromTexImageSource(image)
+		portraitSource = image
+	}
+	tex := portraitTexture
+	dx, dy := float32(s.scrrect[2])/1280, float32(s.scrrect[3])/720
+	left, top := float32(view.Index(1).Float())*dx, float32(view.Index(2).Float())*dy
+	xs := float32(view.Index(3).Float()) * dx / float32(tex.width)
+	ys := float32(view.Index(4).Float()) * dy / float32(tex.height)
+	RenderSprite(RenderParams{
+		tex: tex, size: [2]uint16{uint16(tex.width), uint16(tex.height)},
+		x: -left, y: -top, xts: xs, xbs: xs, ys: ys, vs: 1, xas: 1, yas: 1,
+		window: &s.scrrect, mask: -1, pfx: s.bgPalFX,
+		blendMode: TT_none, blendAlpha: [2]int32{int32(255 * s.brightness), 0},
+	})
+	return true
+}
+
 func bopArenaContact(c *Char, guard bool) {
 	pn := c.playerNo
 	if pn < 0 || pn >= len(arenaHits) || len(sys.chars[pn]) == 0 || sys.chars[pn][0] != c {
