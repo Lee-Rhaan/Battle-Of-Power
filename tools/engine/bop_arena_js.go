@@ -52,6 +52,36 @@ func bopArenaFrame(s *System, x, y, scale float32) (active bool) {
 	if !arenaBuffer.Truthy() {
 		arenaBuffer = js.Global().Get("Uint8Array").New(len(arenaBytes))
 	}
+	names, size := arenaSnapshot(s, x, y, scale)
+	if size == 0 {
+		return off()
+	}
+	js.CopyBytesToJS(arenaBuffer, arenaBytes[:size])
+	result := cb.Invoke(arenaBuffer, names, s.stage.name)
+	if result.Type() != js.TypeNumber {
+		return false
+	}
+	arenaDetail = result.Int() - 1
+	return arenaDetail >= 0
+}
+
+// Keep the native display if a character hides part of its HUD.
+func arenaFighter(s *System, pn int) *Char {
+	if pn < 0 || pn >= len(arenaHits) || len(s.chars[pn]) == 0 {
+		return nil
+	}
+	c := s.chars[pn][0]
+	if c == nil || c.asf(ASF_nolifebardisplay) || c.asf(ASF_nopowerbardisplay) ||
+		c.asf(ASF_nofacedisplay) || c.asf(ASF_nonamedisplay) ||
+		c.asf(ASF_nowinicondisplay) || c.asf(ASF_nocombodisplay) {
+		return nil
+	}
+	return c
+}
+
+// Write the eight-word header and thirteen words per fighter consumed by live.js.
+// A zero byte count means an incomplete team, so no partial frame is published.
+func arenaSnapshot(s *System, x, y, scale float32) (string, int) {
 	at := 0
 	put := func(values ...int32) {
 		for _, v := range values {
@@ -66,17 +96,14 @@ func bopArenaFrame(s *System, x, y, scale float32) (active bool) {
 	put(s.round, s.roundState(), seconds, s.wins[0], s.wins[1], s.matchWins[0], s.matchWins[1], 0)
 	cs := scale * s.cam.BaseScale()
 	var names strings.Builder
-	for side, order := range fs.teamOrder {
+	for side, order := range s.fightScreen.teamOrder {
 		if len(order) == 0 {
-			return off()
+			return "", 0
 		}
 		for _, pn := range order {
-			if pn < 0 || pn >= len(arenaHits) || len(s.chars[pn]) == 0 {
-				return off()
-			}
-			c := s.chars[pn][0]
-			if c.asf(ASF_nolifebardisplay) || c.asf(ASF_nopowerbardisplay) || c.asf(ASF_nofacedisplay) || c.asf(ASF_nonamedisplay) || c.asf(ASF_nowinicondisplay) || c.asf(ASF_nocombodisplay) {
-				return off()
+			c := arenaFighter(s, pn)
+			if c == nil {
+				return "", 0
 			}
 			px := .5 + (s.cam.Offset[0]+(c.interPos[0]*c.localscl-x)*cs)/float32(s.gameWidth)
 			py := (s.cam.GroundLevel() + s.cam.Offset[1] - y + c.interPos[1]*c.localscl*cs) / float32(s.gameHeight)
@@ -87,13 +114,7 @@ func bopArenaFrame(s *System, x, y, scale float32) (active bool) {
 		}
 	}
 	binary.LittleEndian.PutUint32(arenaBytes[28:], uint32((at/4-8)/13))
-	js.CopyBytesToJS(arenaBuffer, arenaBytes[:at])
-	result := cb.Invoke(arenaBuffer, names.String(), s.stage.name)
-	if result.Type() != js.TypeNumber {
-		return false
-	}
-	arenaDetail = result.Int() - 1
-	return arenaDetail >= 0
+	return names.String(), at
 }
 
 // An independent draw record keeps palette, animation, collision and native
