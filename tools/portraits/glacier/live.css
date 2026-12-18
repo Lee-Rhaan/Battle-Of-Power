@@ -1,8 +1,11 @@
 /* Stage picker and presentation preferences */
 body #bop-dialog .bop-dialog-card:has(.arena-gallery) {width:min(700px,100%)}
-body #bop-dialog .arena-gallery {grid-template-columns:repeat(auto-fit,minmax(min(43%,174px),1fr));gap:10px}
+body #bop-dialog .arena-gallery {
+ grid-template-columns:repeat(auto-fit,minmax(min(43%,174px),1fr));
+ grid-auto-rows:max-content;align-content:start;gap:10px
+}
 body #bop-dialog .arena-gallery .bop-option {
- position:relative;display:grid;grid-template-rows:auto 1fr;text-align:center;gap:5px;padding:4px 4px 9px;
+ position:relative;display:grid;grid-template-rows:auto auto;min-height:max-content;text-align:center;gap:5px;padding:4px 4px 9px;
  font:clamp(16px,4vw,21px)/1 var(--display);text-transform:uppercase;align-items:center
 }
 body #bop-dialog .arena-gallery .bop-option[aria-selected=true]:after {
@@ -11,7 +14,6 @@ body #bop-dialog .arena-gallery .bop-option[aria-selected=true]:after {
 .stage-thumb {display:block;aspect-ratio:2.25;border-radius:9px;background:url(scenes.webp) 0 0 /200% 300%;box-shadow:inset 0 -10px 14px #0d24552b}
 .stage-thumb.shuffle {background:url(cup.webp) right center/cover}
 .stage-thumb.dojo {background:linear-gradient(#9bcaff60 1px,transparent 1px),linear-gradient(90deg,#9bcaff60 1px,transparent 1px),linear-gradient(#112456,#2953d4 80%,#061e57);background-size:15px 15px,15px 15px,cover}
-.stage-thumb.moon {background:radial-gradient(circle at 29% 39%,#f8faff 0 10%,#95b6ff66 11%,transparent 21%),linear-gradient(#091238,#385497 62%,#0c1c4d 63%,#316698 79%,#17162c 80%)}
 .live-switch {display:flex;gap:5px;margin:14px 0;padding:8px 0;border:0;min-width:0}
 .live-switch legend {font:24px var(--display);text-transform:uppercase}
 body #bop-cup-ui .live-switch button {min-width:0;flex:1;font:clamp(14px,3.8vw,20px)/1.1 var(--display);padding:6px 2px;text-transform:uppercase}

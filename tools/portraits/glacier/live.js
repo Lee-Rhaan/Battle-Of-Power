@@ -1,10 +1,11 @@
 // Browser presentation only. The native fighter, clock and match outcome stay authoritative.
 (() => {
 'use strict';
-const scenes=['High Seas','Leaf Valley','Blossom Gate','Red Canyon','Neon Skyline','Broken City'];
+const cinema=window.BOPCinema;
+const scenes=cinema.themes.map(row=>row[0]);
 const motion=matchMedia('(prefers-reduced-motion: reduce)');
 const modes=['Performance','Balanced','Cinematic'];
-const lights=['Original','Sunset','Moonlight'];
+const lights=cinema.lightNames;
 const clamp=(x,min=0,max=1)=>Math.min(max,Math.max(min,x));
 const el=(tag,cls,text)=>{
  const node=document.createElement(tag);
@@ -20,6 +21,8 @@ function preference(key,list,initial){
  return initial;
 }
 let quality=preference('detail',modes,1),light=preference('light',lights,0);
+const switches=['Off','On'];
+let music=preference('score',switches,1),replay=preference('replay',switches,1);
 function settings(content){
  function group(title,key,list,index,set){
   const section=el('fieldset','live-switch');
@@ -39,27 +42,30 @@ function settings(content){
  }
  group('Battle detail','detail',modes,quality,i=>quality=i);
  group('Arena lighting','light',lights,light,i=>light=i);
+ group('Adaptive music','score',switches,music,i=>music=i);
+ group('Instant replay','replay',switches,replay,i=>replay=i);
+ content.append(el('small','cup-muted','Replays run on Balanced and Cinematic. Reduced motion disables replays and camera effects.'));
 }
 function thumbnail(button,label){
  const thumb=el('span','stage-thumb');
  thumb.ariaHidden='true';
  const i=scenes.indexOf(label);
- if(i>=0)thumb.style.backgroundPosition=(i%2*100)+'% '+Math.floor(i/2)*50+'%';
+ if(i>=0)cinema.gallery(thumb,i);
  else if(/training|stage0/i.test(label))thumb.classList.add('dojo');
- else if(/takezo/i.test(label))thumb.classList.add('moon');
  else thumb.classList.add('shuffle');
  button.prepend(thumb);
 }
 
-let match,hud,canvas,fx,clock,stage,players=[],lastNames,round,scene,painted,words;
+let match,hud,canvas,fx,clock,stage,players=[],lastNames,round,painted,words;
 let bursts=[],focusUntil=0,shakeUntil=0,noticeUntil=0;
 function begin(options){
  end();
- match={...options,byKey:new Map(options.fighters.map(f=>[f.key,f]))};
+ match={...options,stagecraft:cinema.setup({...options,music,replay}),byKey:new Map(options.fighters.map(f=>[f.key,f]))};
 }
 function hide(){
  if(!hud||hud.hidden)return;
  hud.hidden=fx.hidden=true;
+ match.stagecraft.layer.hidden=match.stagecraft.replay.hidden=true;
  document.body.classList.remove('live-match');
  canvas.style.removeProperty('transform');
  canvas.style.removeProperty('transform-origin');
@@ -69,6 +75,7 @@ function hide(){
 }
 function end(){
  hide();
+ cinema.stop(match?.stagecraft);
  hud?.remove();fx?.remove();
  match=hud=fx=canvas=words=null;
  players=[];clock=stage=lastNames=null;bursts=[];
@@ -84,10 +91,12 @@ function mount(){
  fx.width=quality===2?1280:800;
  fx.height=fx.width*9/16;
  hud.hidden=fx.hidden=true;
+ match.stagecraft.layer.hidden=match.stagecraft.replay.hidden=true;
  document.body.append(hud,fx);
  if(getComputedStyle(hud).getPropertyValue('--live-ready')!=='1'){
   hud.remove();fx.remove();hud=null;return false;
  }
+ cinema.attach(match.stagecraft,canvas,fx);
  match.ctx=fx.getContext('2d');
  match.ctx?.scale(fx.width/1280,fx.height/720);
  return true;
@@ -127,7 +136,7 @@ function lineup(names,data){
   const call=el('div','live-call');
   card.append(face,name,score,life,meter,count,hits,call);
   team.append(card);
-  players.push({at,key,side,accent,card,score,hp,damage,meter,power,count,hits,call,
+  players.push({at,key,label,universe:f?.universe,side,accent,card,score,hp,damage,meter,power,count,hits,call,
    contact:data[at+10],lastLife:data[at+2],air:data[at+11],callUntil:0,aura:0,trail:0});
  }
  round=data[0];lastNames=names;
@@ -136,6 +145,7 @@ function setText(node,text){
  if(node.textContent!==text)node.textContent=text;
 }
 function burst(kind,p,now){
+ cinema.contact(match.stagecraft,p,kind,now);
  if(bursts.length>=20)bursts.shift();
  bursts.push({kind,at:now,x:p.x,y:kind==='slam'?p.foot:p.y,color:p.accent});
  if(kind==='heavy'||kind==='slam')shakeUntil=now+115;
@@ -192,7 +202,10 @@ function update(p,d,now,detail){
    p.hitUntil=now+750;
   }
  }
- if(detail&&p.air< -3&&d[a+11]>=0&&now<p.hitUntil)burst('slam',p,now);
+ if(detail&&p.air< -3&&d[a+11]>=0){
+  cinema.landed(match.stagecraft,p,now);
+  if(now<p.hitUntil)burst('slam',p,now);
+ }
  p.contact=serial;p.lastLife=life;p.air=d[a+11];
 }
 function detailLevel(){
@@ -220,7 +233,10 @@ function showCall(p,kind,value,now){
   const until=p.callUntil;
   match.catalog().then(catalog=>{
    const entry=catalog[p.key]?.abilities?.find(a=>a.state===value);
-   if(entry?.name&&p.callUntil===until)p.call.textContent=entry.name;
+   if(entry?.name&&p.callUntil===until){
+    p.call.textContent=entry.name;
+    if(p.caption)p.caption.textContent=entry.name;
+   }
   }).catch(()=>{});
  }
 }
@@ -240,48 +256,15 @@ function event(kind,side,value){
  const now=performance.now();
  fighterEvent(p,kind,value,now);
  if(!Object.hasOwn(calls,kind)||kind==='phase'&&value!==3)return true;
- if(kind!=='ko'&&now<noticeUntil)return true;
+ if(!['ko','clash','dualSuper'].includes(kind)&&now<noticeUntil)return true;
  showCall(p,kind,value,now);
- if(detailLevel())highlight(p,kind,now);
+ if(detailLevel()){
+  highlight(p,kind,now);
+  cinema.event(match.stagecraft,p,kind,now);
+ }
  return true;
 }
 
-// All effects are drawn in a 1280 x 720 space over the native viewport. No
-// texture readback, retained sprite copies or separate simulation loop.
-function atmosphere(ctx,now,detail){
- const tint=['','#fc672f24','#18276847'][light];
- if(tint){ctx.fillStyle=tint;ctx.fillRect(0,0,1280,720);}
- if(!detail||scene<0)return;
- const drift=[-1,1,1,-1,-1,-1][scene];
- ctx.fillStyle=['#bbf8ff','#ecff78','#ffbfd6','#ffe18a','#ffc3ff','#ff9847'][scene];
- for(let i=0;i<detail*13;i++){
-  const t=now*.001+i*137;
-  const x=(i*293+t*48+Math.cos(t)*24)%1290;
-  const y=(t*(24+i%7)+i*113)%700;
-  ctx.globalAlpha=.35+(i%5)*.13;
-  ctx.beginPath();
-  ctx.ellipse(x,drift>0?y:700-y,scene===2?8:4,1.8,Math.sin(t*4),0,Math.PI*2);
-  ctx.fill();
- }
- ctx.globalAlpha=1;
- if(scene===4&&detail===2){
-  const phase=now%9400;
-  if(phase<480){
-   ctx.save();
-   ctx.globalAlpha=.62*Math.sin(phase*Math.PI/480);
-   ctx.strokeStyle='#fce4ff';ctx.shadowColor='#8275ff';ctx.shadowBlur=12;ctx.lineWidth=3;
-   ctx.beginPath();ctx.moveTo(405,0);ctx.lineTo(295,74);ctx.lineTo(341,69);
-   ctx.lineTo(220,150);ctx.lineTo(258,142);ctx.lineTo(157,218);ctx.stroke();
-   ctx.restore();
-  }
-  const glow=.12*(1+Math.sin(now*.002));
-  const cloud=ctx.createLinearGradient(0,0,0,300);
-  cloud.addColorStop(0,'rgba(191,164,255,'+glow+')');
-  cloud.addColorStop(1,'rgba(160,130,255,0)');
-  ctx.fillStyle=cloud;
-  ctx.fillRect(0,0,1280,300);
- }
-}
 function fighterFX(ctx,p,time,detail){
  const {x,y,height,accent}=p;
  if(p.aura>time){
@@ -349,7 +332,7 @@ function paint(now,detail){
  if(!detail&&match.lastDetail===0)return;
  match.lastDetail=detail;painted=now;
  ctx.clearRect(0,0,1280,720);
- atmosphere(ctx,now,detail);
+ cinema.paint(ctx,match.stagecraft,now,detail);
  let transform='';
  if(detail){
   const focus=clamp((focusUntil-now)/350);
@@ -369,7 +352,7 @@ function paint(now,detail){
  }else bursts=[];
  if(transform!==canvas.style.transform)canvas.style.transform=fx.style.transform=transform;
 }
-window.BOPArenaFrame=(buffer,names,arena)=>{
+window.BOPArenaFrame=(buffer,names,arena,...view)=>{
  try{
   if(!match||!buffer){hide();return false;}
   if(!hud&&!mount())return false;
@@ -378,76 +361,23 @@ window.BOPArenaFrame=(buffer,names,arena)=>{
   if(hud.hidden){
    hud.hidden=fx.hidden=false;match.lastDetail=null;
    document.body.classList.add('live-match');
-   scene=scenes.indexOf(arena);
-   stage.textContent=arena;
+   match.stagecraft.layer.hidden=false;
   }
+  setText(stage,arena);
   const now=performance.now(),detail=detailLevel();
   setText(clock,words[2]<0?'∞':String(words[2]));
   clock.classList.toggle('urgent',words[2]>=0&&words[2]<=10);
   for(const p of players)update(p,words,now,detail);
+  const sample=cinema.update(match.stagecraft,players,words,arena,view,now,detail,light);
   paint(now,detail);
-  return 1+detail;
+  return 1+detail+(sample?4:0);
  }catch(error){
   end();console.warn('Using native fight display',error);return false;
  }
 };
 
-function celebrate(card,name,key,competition,path){
- const poster=el('canvas','victory-print');
- poster.width=1080;poster.height=720;
- const ctx=poster.getContext('2d');
- if(!ctx)return;
- const load=async src=>{
-  const img=new Image();img.src='bop-ui/'+src+'.webp';
-  try{await img.decode();return img;}catch{return null;}
- };
- const save=el('button','victory-save','Save victory poster');
- save.disabled=true;save.type='button';
- const panel=el('div','victory');
- card.after(panel);
- if(path.length)panel.append(el('div','victory-path','Defeated  ·  '+path.join('  ›  ')));
- panel.append(save);
- save.onclick=()=>poster.toBlob(blob=>{
-  if(!blob)return;
-  const link=el('a','');
-  link.href=URL.createObjectURL(blob);link.download='Battle-of-Power-champion.png';
-  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
- });
- Promise.all([load('glacier/cup'),key&&/^[a-z0-9_-]+$/.test(key)?load(key):null,document.fonts.ready])
- .then(([cup,portrait])=>{
-  if(!card.isConnected||!cup){save.remove();return;}
-  ctx.fillStyle='#061931';ctx.fillRect(0,0,1080,720);
-  ctx.drawImage(cup,1080-1590,0,1590,530);
-  if(portrait){
-   ctx.save();ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(615,0);ctx.lineTo(456,570);ctx.lineTo(0,570);ctx.clip();
-   ctx.drawImage(portrait,0,0,615,615);ctx.strokeStyle='#ffdd89';ctx.lineWidth=16;ctx.stroke();ctx.restore();
-  }
-  const shade=ctx.createLinearGradient(0,230,0,535);
-  shade.addColorStop(0,'#06193100');shade.addColorStop(1,'#061931');
-  ctx.fillStyle=shade;ctx.fillRect(0,230,1080,490);
-  ctx.textAlign='center';
-  function label(text,y,font,color){
-   ctx.fillStyle=color;ctx.font=font;ctx.fillText(text.toUpperCase(),540,y,994);
-  }
-  label(competition,425,'bold 32px sans-serif','#d1ebff');
-  label('★  CHAMPION  ★',524,'105px BopDisplay, sans-serif','#ffde83');
-  label(name,612,'82px BopDisplay, sans-serif','#ffffff');
-  label(path.length?path.join('   ›   '):'BATTLE OF POWER',682,'bold 31px sans-serif','#9edcff');
-  card.classList.add('victory-card');
-  poster.setAttribute('aria-label',name+' · '+competition+' champion');
-  card.replaceChildren(poster);save.disabled=false;
-  if(!motion.matches&&quality){
-   for(let i=0;i<34;i++){
-    const chip=el('i','victory-chip');
-    chip.style.left=i*29%100+'%';
-    chip.style.animationDelay=(i%13)*.1+'s';
-    card.append(chip);
-   }
-  }
- }).catch(error=>{
-  save.remove();
-  console.warn('Victory poster unavailable',error);
- });
+function celebrate(...args){
+ window.BOPPodium?.(...args,quality>0&&!motion.matches);
 }
 window.BOPLive={begin,end,event,settings,thumbnail,celebrate};
 })();

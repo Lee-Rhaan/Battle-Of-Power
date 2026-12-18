@@ -61,6 +61,12 @@ def check_menu(page):
     for mode in ['Performance', 'Cinematic', 'Balanced', 'Sunset', 'Moonlight', 'Original']:
         button(mode).tap()
         assert button(mode).get_attribute('aria-pressed') == 'true'
+    for setting in ['Adaptive music', 'Instant replay']:
+        controls = page.get_by_role('group', name=setting)
+        for option in ['Off', 'On']:
+            toggle = controls.get_by_role('button', name=option, exact=True)
+            toggle.tap()
+            assert toggle.get_attribute('aria-pressed') == 'true'
     button('Back to settings').tap()
     button('Back to home').tap()
     button('Fight').tap()
@@ -124,7 +130,13 @@ def check_menu(page):
     page.evaluate('BOPStartEngine()')
     button('Fight').tap()
     button('Arena').tap()
-    assert dialog.locator('.stage-thumb').count() >= 2
+    assert dialog.locator('.stage-thumb[data-weather]').count() == 21
+    assert dialog.locator('.arena-gallery').evaluate('''list =>
+        list.scrollHeight>list.clientHeight && [...list.querySelectorAll('.stage-thumb')].every(
+            thumb=>thumb.offsetHeight+16<=thumb.parentElement.offsetHeight)''')
+    dialog.get_by_role('button', name='Crown Coliseum', exact=True).tap()
+    assert button('Arena').inner_text() == 'Crown Coliseum'
+    button('Arena').tap()
     dialog.get_by_role('button', name='Mountain').tap()
     assert button('Arena').inner_text() == 'Mountain'
     button('Team mode').tap()
@@ -166,7 +178,7 @@ def check_menu(page):
     assert strip.locator('button').first.get_attribute('aria-label') == 'Remove Pain'
     modes.first.tap()
     button('Arena').tap()
-    assert dialog.locator('.stage-thumb').count() >= 2
+    assert dialog.locator('.stage-thumb[data-weather]').count() == 21
     dialog.get_by_role('button', name='Mountain').tap()
     button('Filter by universe').tap()
     dialog.get_by_role('button', name='All universes', exact=True).tap()
@@ -205,6 +217,9 @@ def check_menu(page):
     page.evaluate("BOP29Event('persistentForm','',1,0)")
     assert page.locator('.live-fighter.awakened').count() == 0
     assert page.locator('.live-round').inner_text() == 'FINAL'
+    page.evaluate("BOP29Event('super','',1,3000)")
+    assert page.locator('.cinema-flash.cut-in strong').text_content() == 'Pain'
+    page.evaluate("BOP29Event('clash','',1,0)")
     assert page.locator('.live-count').all_text_contents() == ['2', '1']
     assert page.locator('.live-hits').first.inner_text() == '3 HITS'
     assert page.evaluate("liveData[2]=9;liveData[23]=145;liveData[31]=2;drawScore()")
@@ -220,6 +235,9 @@ def check_menu(page):
         button('Match menu').tap()
         button('Hide controls').tap()
         assert not page.locator('#bop-touch-pad').is_visible()
+        assert page.locator('body.clean-view').count() == 1
+        page.touchscreen.tap(width // 2, height // 2)
+        assert page.locator('body.clean-view').count() == 0
         button('Match menu').tap()
         button('Show controls').tap()
         assert page.locator('#bop-touch-pad').is_visible()
@@ -243,15 +261,47 @@ def check_menu(page):
     page.get_by_role('button', name='Resume saved Cup', exact=False).tap()
     assert page.evaluate("BOPCupUI('poll')") == 'start|1|240|8|manual|0,1|arena=4'
 
+    page.set_viewport_size(dict(width=390,height=844))
+    page.evaluate(r'''async () => {
+        const ui=BOPCupUI;
+        ui('begin','0,1');ui('round','1|M,0,1');ui('match','1,1,1,0,1,1');
+        ui('fight');ui('nativeMatchReady');
+        const data=window.liveData, ctx=document.querySelector('#ikemen-canvas').getContext('2d');
+        const frame=flags=>BOPArenaFrame(new Uint8Array(data.buffer),
+            'pain\tPain\nshanks\tShanks\n','Crown Coliseum',640,635,4,flags);
+        ctx.fillStyle='#fedcba';
+        ctx.fillRect(0,0,300,150);
+        for(let i=0;i<5;i++){
+            if(frame(0)&4)BOPRecordFrame();
+            await new Promise(resolve=>setTimeout(resolve,110));
+        }
+        data[1]=3; data[23]=0;
+        frame(1|4|8|16);
+        window.showReplay=()=>frame(1|4|8|16);
+    }''')
+    assert page.locator('.cinema-flash strong').text_content() == 'Perfect'
+    page.wait_for_function("()=>{showReplay();return !document.querySelector('.instant-replay').hidden}")
+    assert page.locator('.instant-replay canvas').evaluate(
+        "el=>el.getContext('2d').getImageData(50,100,1,1).data[0]>100")
     page.evaluate('''() => {
-        BOPCupUI('begin','0,1'); BOPCupUI('round','1|M,0,1');
         BOPCupUI('result','1,0,1,0,1,1'); BOPCupUI('champion','0');
     }''')
     page.locator('.victory-print').wait_for()
-    assert 'Shanks' in page.locator('.victory-path').inner_text()
+    assert 'Shanks' in page.locator('.victory-path').text_content()
+    assert not page.locator('.podium-bracket').is_visible()
+    button('View bracket').tap()
+    assert page.locator('.podium-bracket .cup-tile').first.is_visible()
+    button('Hide bracket').tap()
+    assert page.locator('.film-buttons button').count() == 1
+    page.locator('.film-buttons button').tap()
+    assert page.locator('.film-buttons button').get_attribute('aria-pressed') == 'true'
     with page.expect_download() as download:
         button('Save victory poster').tap()
     assert download.value.path().read_bytes().startswith(b'\x89PNG')
+    button('New tournament').tap()
+    assert page.evaluate("BOPCupUI('poll')") == 'cancel'
+    page.evaluate("BOPStartEngine()")
+    assert page.evaluate("BOPCupUI('homePoll')") == 'randomtest'
     page.evaluate(r"""BOPCupUI('setup', BOPRoster.map((f, id) =>
         [id, f.label, f.universe, f.key].join('\t')).join('\n'))""")
     button('Random selection').tap()
@@ -285,7 +335,8 @@ def main():
                 plan.keys.forEach(key => saved.add(key));
                 return {cancelled:false};
             };
-            window.BOPStartEngine = () => BOPCupUI('homeOpen', '@stage\\t4\\tMountain\\n' + BOPRoster.map((f, id) =>
+            window.BOPStartEngine = () => BOPCupUI('homeOpen', '@stage\\t4\\tMountain\\n' +
+                BOPCinema.themes.map(([name],i) => '@stage\\t'+(5+i)+'\\t'+name+'\\n').join('') + BOPRoster.map((f, id) =>
                 [id, f.label, f.universe, f.key].join('\\t')).join('\\n'));
             BOPShowHome();
         }""")

@@ -1,4 +1,5 @@
 @import url('live.css');
+@import url('cinema.css');
 /* Shared by startup, menus and the in-game HTML overlays. All assets ship offline. */
 @font-face {
   font-family: BopDisplay;
