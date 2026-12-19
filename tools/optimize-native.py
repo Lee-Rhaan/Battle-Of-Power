@@ -6837,6 +6837,8 @@ def bop50_measure(d,refs,visible=True,details=None):
             d.name, air, sizes, boxes, lambda pairs: bop_idle_visible_heights(data, pairs, boxes))
         details['art'] = dict(height=statistics.median(frames), sprites=len(sizes),
                               format=data[15], sample=sample, **actions)
+        if (Path(__file__).parent/'engine/motion'/d.name/'atlas.json').is_file():
+            details['art']['sourceDigest'] = hashlib.sha256(data).hexdigest()
         details.update(heightSources=sources,bodyDisagreements=disagreements,
                        canvasHeight320=round(statistics.median(canvases)*sy*320/width,2))
     return p,raw,sec,sx,sy,h,len(frames)
@@ -7585,8 +7587,8 @@ def bopuryu_dispatch(files):
     print('Uryu: split seven native techniques and charge into explicit human/CPU routes',flush=True)
 
 
-# Nominal standing height in a 320-wide arena, up from 67 in build 274.
-BOP_REFERENCE_HEIGHT=71.0
+# Nominal standing height in a 320-wide arena, before camera projection.
+BOP_REFERENCE_HEIGHT=88.0
 # Compact silhouettes and heavyweight silhouettes retain their relative size.
 # Keep reach changes modest and route them through the existing geometry pass.
 BOP_HEIGHT_FACTORS = {

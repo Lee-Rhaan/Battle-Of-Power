@@ -122,7 +122,15 @@ const portrait=matchMedia('(orientation:portrait) and (pointer:coarse)');
 const walkways=[
  .610,.575,.605,.581,.611,.586,.592,.562,.580,
  .604,.587,.612,.577,.614,.549,.585,.588,.618,
- .625,.592,.581,.553,.553,.596,.584,.586,.594
+ .625,.592,.581,.553,.553,.596,.584,.586,.594,
+ .548,.558,.558,.554,.568,.580,.559,.555,.569,
+ .555,.550,.560,.568,.566,.558,.575,.550,.552,
+ .574,.555,.586,.565,.596,.556,.580,.576,.560,
+ .551,.578,.543,.547,.562,.562,.545,.568,.540,
+ .609,.559,.586,.554,.552,.550,.557,.564,.580,
+ .561,.565,.586,.576,.578,.556,.588,.562,.582,
+ .567,.587,.551,.548,.569,.572,.544,.581,.579,
+ .596,.578,.575,.564,.553,.590,.540,.555,.552
 ];
 function clearScenery(s){
  s.backdrop.remove();
@@ -154,21 +162,22 @@ async function loadScenery(s,arena){
 // Both renderers use these same destination bounds in native 1280x720
 // coordinates. The full image extends beyond the native crop on both sides.
 // Native ground motion includes vertical follow, shake and zoom.
-window.BOPPortraitFrame=(arena,pan,ground,zoom,shake,brightness)=>{
+window.BOPPortraitFrame=(arena,pan,ground,_zoom,shake,brightness)=>{
  const s=active;
  if(!portrait.matches||!s?.projection||s.arena!==arena)return null;
  const frame=s.projection,image=frame[0];
- const ratio=image.naturalHeight/image.naturalWidth,foot=walkways[s.scene]??.62;
+ const ratio=image.naturalHeight/image.naturalWidth,foot=walkways[s.scene];
  frame[5]=innerHeight/innerWidth;
  const half=640*frame[5];
- // Allow shake around the normal 635px floor without rescaling the world.
- const above=(half+Math.max(ground,635+40)-360)/foot;
- const below=(half-Math.min(ground,635-40)+360)/(1-foot);
- const width=Math.max(1450,Math.max(above,below)/ratio+24)*(1+.38*clamp(zoom-.85));
+ // Frame the painting once around the foot line. The stage camera already
+ // moves the actors. Following its zoom again cropped the landmarks at FIGHT.
+ const above=(half+Math.max(ground,675)-360)/foot;
+ const below=(half-Math.min(ground,595)+360)/(1-foot);
+ const width=Math.max(1344,Math.max(above,below)/ratio+4);
  const height=width*ratio;
  const travel=(width-1280)/2;
  // Leave room for horizontal shake even at either end of the stage.
- const shift=Math.max(32-travel,Math.min(travel-32,pan*.24));
+ const shift=Math.max(16-travel,Math.min(travel-16,pan*.12));
  const left=-travel+Math.max(-travel,Math.min(travel,shift-shake));
  const top=ground-height*foot;
  // Keep both renderers on the last shared bounds for subpixel rounding noise.
@@ -322,17 +331,133 @@ const habitats={
  lava:'embers',ash:'embers',bubbles:'shoal',stars:'comets',shadow:'wisps',
  orbs:'wisps',lanterns:'festival',stadium:'festival',pit:'embers'
 };
+// A second plane below the painted walkway. Keep its motion tied to the
+// visible portrait extent so the controls never mark the end of the world.
+const underpasses={
+ reef:[1,11,25,28,37,39,47,55,62,64,67,69,73,82,94],
+ mist:[2,4,9,22,29,33,36,42,43,51,52,59,61,66,68,71,86],
+ transit:[5,15,19,24,31,35,44,50,53,77,78,92,97,99],
+ cinders:[6,8,10,20,26,30,46,48,65,83,87,89,93],
+ astral:[7,12,13,14,17,18,27,40,49,54,57,58,60,63,74,76,79,80,84,91,98],
+ festival:[16,21,34,38,56,70,72,81,85,88,95],
+ canopy:[3,23,32,41,45,75,90,96]
+};
+function underpass(scene){
+ return Object.keys(underpasses).find(key=>underpasses[key].includes(scene+1));
+}
+function school(ctx,t,flight,dir){
+ for(let i=0;i<12;i++){
+  const lane=i%3,beat=t*(6+lane)+i;
+  const x=(t*(61+lane*12)+i*97+flight*125)%1590-155;
+  const y=434+lane*114+58*Math.sin(i*3.7+t)+flight*36*Math.cos(i);
+  const size=1+lane*.53;
+  ctx.save();ctx.translate(dir<0?1280-x:x,y);
+  ctx.scale(dir*size,size);ctx.rotate(.14*Math.cos(t+i));
+  ctx.globalAlpha=.7+lane*.09;
+  ctx.fillStyle=['#12436c','#0c5480','#073151'][lane];
+  fish(ctx,beat);
+  ctx.fillStyle=i%3?'#69f5ff':'#ffb139';
+  ctx.beginPath();ctx.ellipse(0,-1,9,2,.05,0,tau);ctx.fill();
+  ctx.fillStyle='#fffce1';ctx.fillRect(5,-2,1.6,1.6);
+  ctx.restore();
+ }
+}
+function shallows(ctx,t,flight,dir){
+ school(ctx,t,flight,dir);
+ ctx.strokeStyle='#ceffff';
+ for(let i=0;i<28;i++){
+  const u=(i*.618+t*.12)%1;
+  const x=(i*181)%1280+12*Math.cos(t*2+i),y=940-657*u;
+  ctx.globalAlpha=.75*Math.sin(u*Math.PI);
+  ctx.lineWidth=1+i%2;ctx.beginPath();ctx.arc(x,y,2+i%5,0,tau);ctx.stroke();
+  const crest=353+(i*157)%247+Math.sin(t*2+i)*9;
+  ctx.globalAlpha*=.54;
+  ctx.beginPath();ctx.moveTo(x,crest);
+  ctx.quadraticCurveTo(x+21,crest-4,x+41+15*Math.cos(i+t*2),crest);ctx.stroke();
+ }
+}
+function updraft(ctx,t,flight,dir){
+ for(let i=0;i<7;i++){
+  const lane=i%3;
+  const x=(t*96+i*256+flight*94)%1630-180;
+  const y=435+i*42+72*Math.sin(t+i*.45)-flight*(60+lane*33);
+  ctx.save();ctx.translate(dir<0?1280-x:x,y);
+  ctx.rotate(dir*Math.cos(t+i)*.24);
+  const scale=1.1+i*.27;
+  ctx.scale(scale,scale);
+  ctx.fillStyle='#162842';wing(ctx,t*4+i);
+  ctx.translate(0,-1);ctx.fillStyle='#fff6df';wing(ctx,t*4+i);
+  ctx.restore();
+ }
+}
+function express(ctx,t,flight){
+ for(let lane=0;lane<3;lane++){
+  const speed=260+lane*134,x=(t*speed+lane*552)%2160-550;
+  const y=422+lane*151;
+  const color=lane===1?'#ff6557':'#a2f5ff';
+  ctx.save();ctx.translate(640,y);ctx.rotate((lane-1)*.21);
+  ctx.scale(lane===1?-1:1,1);ctx.translate(x-640,0);
+  const trail=ctx.createLinearGradient(-410,0,0,0);
+  trail.addColorStop(0,color+'00');trail.addColorStop(1,color);
+  ctx.strokeStyle=trail;ctx.lineWidth=3+flight*3;
+  line(ctx,-410,0,0,0);line(ctx,-250,9,0,9);
+  glow(ctx,0,4,34,color,.85);
+  ctx.restore();
+ }
+}
+function windfall(ctx,t,flight,kind,color){
+ const rising=kind!=='canopy',festival=kind==='festival';
+ const count=festival?6:22;
+ for(let i=0;i<count;i++){
+  const u=(i*.618+t*(.05+i%4*.012))%1;
+  const y=224+u*807,x=(i*287)%1280+Math.sin(i+t*.7)*(60+flight*90);
+  ctx.save();ctx.translate(x,rising?1255-y:y);
+  ctx.globalAlpha=Math.sin(u*Math.PI)*.87;
+  if(festival){
+   ctx.scale(1+u,1+u);skyLantern(ctx,color,t+i);
+  }else if(rising){
+   glow(ctx,0,0,16+i%7,color,.53);
+   ctx.fillStyle='#fff7ce';ctx.beginPath();ctx.ellipse(0,0,3,6,Math.sin(i+t),0,tau);ctx.fill();
+  }else{
+   ctx.rotate(i+t*1.4);ctx.scale(1,.7+.5*Math.cos(i+t*3));
+   ctx.fillStyle=i%2?color:'#ffa34b';
+   ctx.beginPath();ctx.moveTo(-15,0);ctx.quadraticCurveTo(3,-12,14,0);
+   ctx.quadraticCurveTo(-2,13,-15,0);ctx.fill();
+   ctx.strokeStyle='#fff8bf';line(ctx,-14,0,10,0);
+  }
+  ctx.restore();
+ }
+}
+function foreground(ctx,s,now,color){
+ const depth=720+(s.padding||0)-s.ground;
+ if(depth<340)return;
+ const {below,phase,alarm,direction}=s.life;
+ const flight=Math.sin(Math.PI*clamp((alarm-now)/1850));
+ const t=now*.001+phase;
+ ctx.save();
+ ctx.translate((s.center-640)*.15,s.ground);
+ ctx.scale(1,depth/1000);
+ switch(below){
+ case 'reef':shallows(ctx,t,flight,direction);break;
+ case 'mist':updraft(ctx,t,flight,direction);break;
+ case 'transit':express(ctx,t,flight);break;
+ default:windfall(ctx,t,flight,below,color);
+ }
+ ctx.restore();
+}
 function populate(scene){
  const weather=themes[scene]?.[2];
  if(!weather)return null;
  const habitat=habitats[weather]||'flock';
  const props=[];
  const phase=crypto.getRandomValues(new Uint16Array(1))[0]*tau/65536;
- for(let i=-3;i<=3;i++){
-  const world=i*78+Math.sin(phase+i)*9;
+ // Leave the central fighting lane clear. Place breakables at the edges
+ // of the opening shot and just beyond it as the camera follows a dash.
+ for(const i of [-2,-1,1,2]){
+  const world=i*118+Math.sin(phase+i)*7;
   props.push({world,broken:null,angle:i*2.4+phase});
  }
- return {habitat,props,phase,alarm:0,direction:1,damage:0};
+ return {habitat,below:underpass(scene),props,phase,alarm:0,direction:1,damage:0};
 }
 function disturb(s,world,now,strong){
  const life=s.life;
@@ -466,12 +591,13 @@ function sceneryLife(ctx,s,now){
  if(!s.life)return;
  const {habitat,props,damage}=s.life,color=themes[s.scene][3];
  migration(ctx,s,now,color);
- const scale=s.unit/4;
+ foreground(ctx,s,now,color);
+ const scale=s.unit/2.9;
  const crystal=['wisps','embers','comets','shoal'].includes(habitat);
  for(const prop of props){
   const x=s.center+prop.world*s.unit;
   if(x< -120||x>1400)continue;
-  const y=s.ground-78*scale;
+  const y=s.ground-49*scale;
   // Keep painted props from obscuring a fighter passing in front.
   const near=s.players.some(p=>Math.abs(p.x-x)<p.height*.36&&p.foot>y-110);
   ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);

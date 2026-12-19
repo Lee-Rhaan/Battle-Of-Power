@@ -6,7 +6,17 @@ All 203 fighters have a four-drawing animated stance in character selection. Eac
 
 In a fight, **Enhanced sprites** treats the fighter's native animation consistently through movement, attacks, hits and transformations. It resolves palette colors before reconstructing contours. The stage, fighter accent, nearby abilities and contact events affect light and shading. Costume changes, helper bodies, animation timing and attack reach remain under engine control. Custom shaders and screen backdrops keep their original rendering. Performance mode and **Classic sprites** skip the enhancement.
 
-The nominal standing height is 71 units at a width of 320, up from 67. Visible body bounds exclude transparent padding. Individual factors put Chopper at 58.22, Broly at 79.52 and Kaido at 81.65. The existing scaling pass adjusts the sprite and literal world anchors together.
+The nominal standing height is 88 units at a width of 320, up from 71. Visible body bounds exclude transparent padding. Individual factors put Chopper at 72.16, Broly at 98.56 and Kaido at 101.2. The existing scaling pass adjusts the sprite and literal world anchors together.
+
+## Luffy (Egghead) in combat
+
+The motion pack remasters the supplied animation using [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0). Inference ran offline on color and alpha separately at 4×. The final WebP pages use different resolutions according to pose size. Linked sprites reuse the same pixels. The browser runs no neural network.
+
+The pack covers 1,876 sprite IDs in 702 complete AIR actions. That includes the normal stance, movement, attacks, damage poses, transformations and summoned bodies. The remaining 225 actions include visual effects, cut-ins and unresolved source IDs. They retain native rendering. The separate illustration inventory below counts newly drawn frames only.
+
+The compiler checks the original SFF digest against `tools/engine/motion/luffy/atlas.json` before publishing the pack. Each frame row records the group and number, original canvas size, visible rectangle, page number and destination rectangle. Both rectangles use left, top, width and height. The renderer looks up the actual sprite after remapping, including linked poses, so timing and facing stay tied to the source. A palette override keeps indexed rendering.
+
+The optional 30 pages total about 20 MiB. They start loading for a selected fighter and use the existing service worker cache. At most three pages are resident as WebGL textures at once. If a page is missing when combat starts, the entire round uses the standard contour renderer. An already loaded pack can play through introductions. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
 
 ## What is illustrated
 

@@ -69,13 +69,16 @@ vec4 bopContour(vec4 a, vec4 b, vec4 c, vec4 d, vec2 f, float width, float conte
 vec3 bopShade(vec3 rgb, float height, vec2 normal, float ridge) {
     float luma = dot(rgb, bopLuma);
     vec3 pigment = mix(vec3(luma), rgb, bopGrade.z);
-    // A gentle S curve protects ink black and white costume highlights.
-    pigment += (luma - 0.5) * (luma * (1.0 - luma)) * bopGrade.y;
+    // Keep the second and third darkest paint bands legible against ink.
+    // A channel-wise lift retains black outlines and saturated highlights.
+    pigment += pigment * (1.0 - pigment) * (0.28 + 0.12 * bopGrade.y);
     float light = dot(normal, vec2(bopGrade.w * 0.78, -0.63));
     float rim = smoothstep(0.04, 0.9, light);
-    float sky = 0.055 - 0.12 * height;
-    vec3 fill = bopRadiance.rgb * (rim * 0.46 + bopRadiance.a);
-    return clamp(pigment * (1.0 + sky + ridge * 0.18) + fill * (1.0 - pigment), 0.0, 1.0);
+    float sky = 0.085 - 0.15 * height;
+    // Shade the lit side of internal creases. Keep the stroke itself dark.
+    float highlight = smoothstep(0.10, 0.68, ridge) * smoothstep(0.045, 0.4, luma);
+    vec3 fill = bopRadiance.rgb * (rim * 0.58 + bopRadiance.a + highlight * 0.23);
+    return clamp(pigment * (1.0 + sky + ridge * 0.13) + fill * (1.0 - pigment), 0.0, 1.0);
 }
 
 // WebGL uploads browser-decoded images with straight alpha. Suppress

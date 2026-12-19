@@ -212,7 +212,7 @@ func bopArenaFrame(s *System, x, y, scale float32) (active bool) {
 		return false
 	}
 	bopOriginal = result.Int()&8 != 0
-	bopHD = !bopOriginal && len(bopSheets) != 0
+	bopHD = !bopOriginal && len(bopSheets)+len(bopMotion) != 0
 	bopArtActive = true
 	bopChooseArt(s)
 	arenaRecord = result.Int()&4 != 0
@@ -314,6 +314,9 @@ func bopArenaRim(c *Char, sprite *SpriteData) {
 		(bopHD && bopHasSheet(c, sprite)) ||
 		c.aimg != nil || sprite.trans != TT_default || sprite.customShader.name != "" ||
 		sprite.anim == nil || sprite.anim.curtrans != TT_none || sprite.pfx == nil || sprite.pfx.enable {
+		return
+	}
+	if file, _ := bopMotionPose(c, sprite); file != "" {
 		return
 	}
 	rim := *sprite

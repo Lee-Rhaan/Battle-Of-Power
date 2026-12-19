@@ -2067,8 +2067,10 @@ function quickPicker(){
   if(launch.disabled||!homeMatchReady())return;
   const ids=[homeA,homeB];
   if(homeRules.team!=='single')ids.push(...homeRules.partners);
-  if(preview&&!await ensureFighters(ids.map(id=>findHomeFighter(id).key)))return;
+  const keys=ids.map(id=>findHomeFighter(id).key);
+  if(preview&&!await ensureFighters(keys))return;
   if(preview&&!await prepareArenas([homeRules.stage]))return;
+  window.BOPLive?.warmMotion(keys,true);
   homeSend(homeMatchCommand());
  },'primary');
  const random=button('Random fighters',async()=>{

@@ -50,6 +50,36 @@ function settings(content){
  content.append(el('small','cup-muted','Enhanced sprites apply the same lighting and contour treatment to stances, moves and transformations. Performance mode uses classic sprites. Reduced motion disables replays and camera effects.'));
 }
 let drawingIndex;
+// Start fetching only the confirmed lineup, while the game opens the arena.
+// The engine claims each Image once and locks the set before active combat.
+const pendingMotion=new Map();
+let motionCatalog;
+window.BOPMotionImage=file=>{
+ const image=pendingMotion.get(file);
+ pendingMotion.delete(file);
+ return image;
+};
+async function warmMotion(keys,committed=false){
+ if(!quality||!art)return;
+ try{
+  motionCatalog??=fetch('bop-ui/cels/motion.json').then(response=>response.json());
+  const catalog=await motionCatalog;
+  const files=new Set(keys.flatMap(key=>catalog[key]||[]));
+  if(committed){
+   for(const file of pendingMotion.keys())if(!files.has(file))pendingMotion.delete(file);
+  }
+  for(const file of files){
+   if(pendingMotion.has(file)||!/^[a-z0-9_-]+\.webp$/.test(file))continue;
+   const image=new Image();
+   image.decoding='async';
+   image.src='bop-ui/cels/'+file;
+   pendingMotion.set(file,image);
+  }
+ }catch{
+  // The optional art cache may be absent offline.
+  motionCatalog=null;
+ }
+}
 async function illustrate(slot,key){
  if(!/^[a-z0-9_-]+$/.test(key))return;
  try{
@@ -63,6 +93,7 @@ async function illustrate(slot,key){
   sheet.src='bop-ui/cels/'+file;
   await sheet.decode();
   if(!slot.isConnected||slot.firstElementChild!==selected)return;
+  warmMotion([key]);
   const drawing=el('canvas','slot-drawing');
   drawing.setAttribute('aria-hidden','true');
   drawing.width=520;
@@ -457,5 +488,5 @@ window.BOPArenaFrame=(buffer,names,arena,...view)=>{
 function celebrate(...args){
  window.BOPPodium?.(...args,quality>0&&!motion.matches);
 }
-window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,illustrate,celebrate};
+window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,illustrate,celebrate,warmMotion};
 })();
