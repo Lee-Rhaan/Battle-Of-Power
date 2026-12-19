@@ -43,6 +43,25 @@ class IncrementalBuild(unittest.TestCase):
                                      BOP_RANGE_CACHE='.bop-range-cache'))
         self.addCleanup(native.previous_zip_entries.cache_clear)
 
+    def test_release_label_and_browser_revision(self):
+        site = Path.cwd()
+        web = site / 'native'
+        web.mkdir()
+        (site / 'index.html').write_text('launcher')
+        (web / 'index.html').write_text('<script src="bop-assets.js"></script>'
+                                        '<script src="main.js"></script>')
+        assets = Path(__file__).resolve().parents[2] / 'bop-assets.js'
+        self.assertIn(f"COMBAT_REV='{native.GAME_VERSION}'", assets.read_text())
+        (web / 'bop-assets.js').write_bytes(assets.read_bytes())
+        (web / 'bop-worker.js').write_text('// fixture')
+        (web / 'bop-manifest.json').write_text('{}')
+        with patch.dict(os.environ, GITHUB_REF='refs/pull/123/merge', GITHUB_RUN_NUMBER='456'):
+            native.finalize(site)
+        build = json.loads((site / 'build.json').read_text())
+        self.assertEqual(build['pullRequest'], 123)
+        self.assertEqual(build['run'], '456')
+        self.assertEqual(build['version'], native.GAME_VERSION)
+
     def test_ogg_page_crc_and_stable_audio_conversion(self):
         self.assertEqual(native.ogg_crc(b'123456789'),0x89a1897f)
         if os.getenv('BOP_FAST_DEFLATE')!='1':return

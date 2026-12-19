@@ -289,7 +289,7 @@ def bridge(src):
                 }
         }''')
     match = 'func (s *System) runMatch() (reload bool) {'
-    patch(system, match, match+'\n        defer releasePortrait()\n        defer bopReleaseArt()')
+    patch(system, match, match+'\n        defer releasePortrait()\n        defer bopReleaseArt()\n        bopPrepareMatchArt(s)')
     portrait_hooks(patch)
     prepare = 'if s.envcol_time == 0 {\n                // Determine fill color'
     patch(system, prepare, 'preparePortrait(s, x, y, scl)\n        '+prepare)
@@ -320,6 +320,7 @@ func bopArenaRim(*Char, *SpriteData) {}
 func bopBindArt(*RenderParams) {}
 func bopPrepareCel(*RenderParams) {}
 func bopReleaseArt() {}
+func bopPrepareMatchArt(*System) {}
 func bopArenaFrame(*System, float32, float32, float32) bool {return false}
 ''')
 

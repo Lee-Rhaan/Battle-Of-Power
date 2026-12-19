@@ -4,6 +4,7 @@ package main
 
 import (
 	"container/list"
+	"sort"
 	"syscall/js"
 )
 
@@ -13,8 +14,7 @@ type bopProfile struct {
 	grade, accent [3]float32
 }
 
-// A form or super can hide the native life bars. Retain the last valid
-// quality setting independently of HUD visibility until the match ends.
+// Match artwork is independent of the HUD, arena detail and round number.
 var bopOriginal, bopHD, bopArtActive bool
 
 type bopCel struct {
@@ -28,7 +28,8 @@ type bopSheet struct {
 }
 
 type bopUpload struct {
-	image   js.Value
+	pixels  js.Value
+	size    [2]int32
 	texture *Texture_WebGL2
 }
 
@@ -44,7 +45,56 @@ type bopPose struct {
 
 type bopAtlas struct {
 	pages  []string
-	frames map[[2]uint16]bopPose
+	sizes  [][2]int32
+	frames string
+}
+
+// fighter_art.motion_frames writes 13 big-endian uint16 fields. Search the
+// immutable table in place, including for linked sprites and afterimages.
+const bopRecordSize = 26
+
+func bopField(row string, column int) uint16 {
+	return uint16(row[2*column])<<8 | uint16(row[2*column+1])
+}
+
+func (atlas bopAtlas) pose(group, number uint16) (bopPose, bool) {
+	count := len(atlas.frames) / bopRecordSize
+	i := sort.Search(count, func(i int) bool {
+		row := atlas.frames[i*bopRecordSize:]
+		g := bopField(row, 0)
+		return g > group || g == group && bopField(row, 1) >= number
+	})
+	if i == count {
+		return bopPose{}, false
+	}
+	row := atlas.frames[i*bopRecordSize:]
+	if bopField(row, 0) != group || bopField(row, 1) != number {
+		return bopPose{}, false
+	}
+	pose := bopPose{page: int(bopField(row, 8))}
+	for j := range pose.source {
+		pose.source[j] = float32(bopField(row, 2+j))
+	}
+	for j := range pose.rect {
+		pose.rect[j] = int32(bopField(row, 9+j))
+	}
+	return pose, true
+}
+
+func bopOriginalPalette(c *Char, draw *SpriteData) bool {
+	idx := draw.anim.spr.palidx
+	if draw.pfx == nil || idx < 0 || idx >= len(draw.pfx.remap) || draw.pfx.remap[idx] == idx {
+		return true
+	}
+	// SFF1 appends external ACT colors and remaps the base body to its
+	// default palette even for player one. Keep alternate costumes indexed.
+	gi := c.gi()
+	if gi.sff.header.Version[0] != 1 || gi.palettedata == nil {
+		return false
+	}
+	base := gi.sff.GetSprite(0, 0)
+	slot, ok := gi.palettedata.palList.PalTable[[2]uint16{1, 1}]
+	return ok && base != nil && base.palidx == idx && draw.pfx.remap[idx] == slot
 }
 
 func bopMotionPose(c *Char, draw *SpriteData) (string, bopPose) {
@@ -58,14 +108,13 @@ func bopMotionPose(c *Char, draw *SpriteData) (string, bopPose) {
 	}
 	spr := anim.spr
 	atlas := bopMotion[key]
-	pose, ok := atlas.frames[[2]uint16{spr.Group, spr.Number}]
+	pose, ok := atlas.pose(spr.Group, spr.Number)
 	if !ok {
 		return "", bopPose{}
 	}
 	// An alternate color map may itself be a transformation. Preserve the
 	// indexed shader in that case instead of baking in the default palette.
-	idx := spr.palidx
-	if draw.pfx != nil && idx >= 0 && idx < len(draw.pfx.remap) && draw.pfx.remap[idx] != idx {
+	if !bopOriginalPalette(c, draw) {
 		return "", bopPose{}
 	}
 	return atlas.pages[pose.page], pose
@@ -131,7 +180,7 @@ func bopPoseTexture(page *bopUpload, rect [4]int32) *Texture_WebGL2 {
 		return entry.Value.(bopCachedPose).texture
 	}
 	x, y, w, h := rect[0], rect[1], rect[2], rect[3]
-	if x < 0 || y < 0 || w < 1 || h < 1 || x+w > int32(page.image.Get("naturalWidth").Int()) || y+h > int32(page.image.Get("naturalHeight").Int()) {
+	if x < 0 || y < 0 || w < 1 || h < 1 || x+w > page.size[0] || y+h > page.size[1] {
 		return nil
 	}
 	bytes := w * h * 4
@@ -139,17 +188,7 @@ func bopPoseTexture(page *bopUpload, rect [4]int32) *Texture_WebGL2 {
 		bopEvictPose()
 	}
 	texture := gfx.newTexture(w, h, 32, true).(*Texture_WebGL2)
-	if pixels := page.image.Get("pixels"); pixels.Type() == js.TypeFunction {
-		texture.SetDataFromTexImageSource(pixels.Invoke(x, y, w, h))
-	} else {
-		// The optional presentation script may be absent during engine boot.
-		const skipPixels, skipRows = 0x0CF4, 0x0CF3
-		glPixelStorei(skipPixels, x)
-		glPixelStorei(skipRows, y)
-		texture.SetDataFromTexImageSource(page.image)
-		glPixelStorei(skipPixels, 0)
-		glPixelStorei(skipRows, 0)
-	}
+	texture.SetDataFromTexImageSource(page.pixels.Invoke(x, y, w, h))
 	bopPoses[key] = bopPoseOrder.PushFront(bopCachedPose{key, texture})
 	bopPoseBytes += bytes
 	return texture
@@ -181,7 +220,7 @@ func bopReleaseArt() {
 		bopEvictPose()
 	}
 	bopRecent = nil
-	bopArtActive, bopHD = false, false
+	bopArtActive, bopHD, bopOriginal = false, false, false
 	clear(bopFlashes[:])
 	for _, entry := range bopUploads {
 		if entry.texture != nil {
@@ -190,59 +229,96 @@ func bopReleaseArt() {
 	}
 	clear(bopUploads)
 	clear(bopLineup)
-	bopRound = -1
 }
 
-// Keep the choice of artwork stable for a full round. A late network
-// response cannot swap in a new drawing after the first attack.
+// Resolve the actual combatants before the first intro frame, even in modes
+// that skip the picker. Late pages cannot change a fighter between rounds.
 var bopLineup = make(map[string]bool)
-var bopRound int32 = -1
 
-func bopChooseArt(s *System) {
-	if !bopHD || s.round == bopRound {
+func bopPrepareMatchArt(s *System) {
+	live := js.Global().Get("BOPLive")
+	if !live.Truthy() || live.Get("prepareMotion").Type() != js.TypeFunction {
 		return
 	}
-	// Request complete sets during introductions. Freeze the list at the
-	// first active frame, even if the HUD was hidden during the entrance.
-	if s.roundState() >= 2 {
-		bopRound = s.round
+	bopOriginal = !live.Get("enhanced").Truthy()
+	bopArtActive = true
+	if bopOriginal {
+		return
 	}
+	files := make([]any, 0)
 	for _, team := range s.chars {
 		if len(team) == 0 || team[0] == nil {
 			continue
 		}
 		key := bop33Key(team[0].gi().def)
-		sheets := bopSheets[key]
-		pages := bopMotion[key].pages
-		ready := len(sheets)+len(pages) != 0
-		for _, file := range pages {
-			ready = bopRequestSheet(file, true) && ready
+		if _, seen := bopLineup[key]; seen {
+			continue
 		}
-		for _, sheet := range sheets {
-			ready = bopRequestSheet(sheet.file, false) && ready
+		bopLineup[key] = false
+		for _, file := range bopMotion[key].pages {
+			files = append(files, file)
 		}
-		// An already warm set can play from the first frame. Never change
-		// an intro in progress or revert to its source on later rounds.
-		enabled, seen := bopLineup[key]
-		bopLineup[key] = ready && (!seen || enabled || bopRound == s.round)
+		for _, sheet := range bopSheets[key] {
+			files = append(files, sheet.file)
+		}
+	}
+	if len(bopLineup) == 0 {
+		return
+	}
+	// prepareMotion always settles within the browser's preload deadline.
+	// Yield the WASM goroutine so fetch and worker callbacks can run.
+	done := make(chan struct{})
+	finish := js.FuncOf(func(js.Value, []js.Value) any {
+		close(done)
+		return nil
+	})
+	defer finish.Release()
+	live.Call("prepareMotion", files).Call("then", finish, finish)
+	<-done
+	for key := range bopLineup {
+		bopLineup[key] = bopReadyArt(key)
+		bopHD = bopHD || bopLineup[key]
 	}
 }
 
-func bopRequestSheet(file string, motion bool) bool {
-	entry := bopUploads[file]
-	if entry == nil {
-		image := js.Undefined()
-		if lookup := js.Global().Get("BOPMotionImage"); motion && lookup.Type() == js.TypeFunction {
-			image = lookup.Invoke(file, true)
-		}
-		if !image.Truthy() {
-			image = js.Global().Get("Image").New()
-			image.Set("src", "bop-ui/cels/"+file)
-		}
-		entry = &bopUpload{image: image}
-		bopUploads[file] = entry
+// Publish only complete sets. A missing or stale page must not keep the
+// other decoded pages of that fighter alive until the end of the match.
+func bopReadyArt(key string) bool {
+	atlas, sheets := bopMotion[key], bopSheets[key]
+	set := make(map[string]*bopUpload, len(atlas.pages)+len(sheets))
+	for i, file := range atlas.pages {
+		set[file] = bopReadPage(file, atlas.sizes[i])
 	}
-	return entry.image.Get("complete").Bool() && entry.image.Get("naturalWidth").Int() > 0
+	for _, sheet := range sheets {
+		set[sheet.file] = bopReadPage(sheet.file, [2]int32{})
+	}
+	for _, page := range set {
+		if page == nil {
+			return false
+		}
+	}
+	for file, page := range set {
+		bopUploads[file] = page
+	}
+	return len(set) > 0
+}
+
+// Keep the crop function and page bounds in Go. A new pose needs only one
+// call into the browser before its texture upload, and cached poses need none.
+func bopReadPage(file string, expected [2]int32) *bopUpload {
+	image := js.Global().Call("BOPMotionImage", file)
+	if !image.Truthy() || !image.Get("complete").Bool() {
+		return nil
+	}
+	size := [2]int32{int32(image.Get("naturalWidth").Int()), int32(image.Get("naturalHeight").Int())}
+	if expected != [2]int32{} && size != expected {
+		return nil
+	}
+	pixels := image.Get("pixels")
+	if pixels.Type() != js.TypeFunction || size[0] <= 0 || size[1] <= 0 {
+		return nil
+	}
+	return &bopUpload{pixels: pixels, size: size}
 }
 
 func bopSheetTexture(file string) *Texture_WebGL2 {
@@ -254,15 +330,12 @@ func bopSheetTexture(file string) *Texture_WebGL2 {
 		bopTouchPage(entry)
 		return entry.texture
 	}
-	if !entry.image.Get("complete").Bool() {
+	w, h := entry.size[0], entry.size[1]
+	if w > 4096 || h > 4096 {
 		return nil
 	}
-	w, h := entry.image.Get("naturalWidth").Int(), entry.image.Get("naturalHeight").Int()
-	if w < 1 || h < 1 || w > 4096 || h > 4096 {
-		return nil
-	}
-	entry.texture = gfx.newTexture(int32(w), int32(h), 32, true).(*Texture_WebGL2)
-	entry.texture.SetDataFromTexImageSource(entry.image)
+	entry.texture = gfx.newTexture(w, h, 32, true).(*Texture_WebGL2)
+	entry.texture.SetDataFromTexImageSource(entry.pixels.Invoke(0, 0, w, h))
 	bopTouchPage(entry)
 	return entry.texture
 }

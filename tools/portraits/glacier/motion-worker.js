@@ -20,7 +20,25 @@ function packRows(pixels,width,height){
   }
   rows[y+1]=end;
  }
- return {width,height,rows,data:packed.slice(0,end)};
+ const {stride,jumps}=indexRows(packed,rows,width,height);
+ return {width,height,rows,data:packed.slice(0,end),stride,jumps};
+}
+// Each 128-pixel column points to the first run that can overlap it.
+// Offsets are relative to the row, bounded by its width plus one word.
+function indexRows(packed,rows,width,height){
+ const stride=Math.ceil(width/128),jumps=new Uint16Array(stride*height);
+ for(let y=0;y<height;y++){
+  let j=rows[y];
+  for(let col=1;col<stride;col++){
+   while(j<rows[y+1]){
+    const head=packed[j],len=head&65535;
+    if((head>>>16)+len>col*128)break;
+    j+=1+len;
+   }
+   jumps[y*stride+col]=j-rows[y];
+  }
+ }
+ return {stride,jumps};
 }
 async function decode(blob){
  const image=await createImageBitmap(blob);
@@ -39,7 +57,7 @@ async function decode(blob){
 globalThis.onmessage=async({data})=>{
  try{
   const page=await decode(data);
-  globalThis.postMessage(page,[page.rows.buffer,page.data.buffer]);
+  globalThis.postMessage(page,[page.jumps.buffer,page.rows.buffer,page.data.buffer]);
  }catch{
   globalThis.postMessage(null);
  }

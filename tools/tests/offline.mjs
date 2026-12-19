@@ -183,9 +183,11 @@ test('Cup replay follows stable keys when a fighter retires',async()=>{
  const source=await readFile(new URL('../../bop-assets.js',import.meta.url),'utf8');
  const functions=source.slice(source.indexOf('function validCheckpoint('),source.indexOf('// WASM linear memory'));
  const ids=new Map([[3,'ace'],[4,'tanjiro'],[5,'kratos']]);
- const remap=runInNewContext(functions+'\nremapCup',{roster:ids,portraitKeys:ids});
+ const COMBAT_REV=source.match(/const COMBAT_REV='([\d.]+)'/)[1];
+ const remap=runInNewContext(functions+'\nremapCup',{COMBAT_REV,roster:ids,portraitKeys:ids});
  const old={version:'6.0.0',keys:{3:'ace',5:'tanjiro',6:'kratos'},seeds:[3,5,6],
   wins:1,seconds:240,results:[[1,5,6,6,1,2]],current:{round:2,a:3,b:6,attempt:1}};
+ for(const version of ['7.0.0',COMBAT_REV])assert.ok(remap({...old,version}));
  const updated=remap(old);
  assert.deepEqual([...updated.seeds],[3,4,5]);
  assert.deepEqual([...updated.results[0]],[1,4,5,5,1,2]);
