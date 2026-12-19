@@ -1,0 +1,412 @@
+; Egghead Luffy. The fighter supplies the AIR sequences and collision boxes.
+; This form owns its controls only while in these states. A clean hit, throw,
+; or round reset leaves it without a persistent flag, helper or stat modifier.
+
+[Statedef 13600]
+type = S
+movetype = I
+physics = N
+ctrl = 0
+velset = 0,0
+anim = 9900
+poweradd = -1000
+
+[State 13600, Begin at the inflation frames]
+type = ChangeAnim
+trigger1 = time = 0
+value = 9900
+elem = 10
+
+[State 13600, Charge]
+type = PlaySnd
+trigger1 = time = 0
+value = S950,2
+
+[State 13600, Pressure ring]
+type = Explod
+trigger1 = time = 0
+anim = 7405
+pos = 0, -40 * const(size.yscale)
+scale = .32,.32
+ownpal = 1
+sprpriority = 3
+removetime = 30
+removeongethit = 1
+
+[State 13600, Harden]
+type = PalFX
+trigger1 = time = 30
+time = 12
+add = 72,18,5
+sinadd = 60,30,20,12
+
+[State 13600, Steam burst]
+type = Explod
+trigger1 = time = 34
+anim = 7042
+pos = 0, -48 * const(size.yscale)
+scale = .8,.8
+ownpal = 1
+sprpriority = 3
+removetime = 20
+removeongethit = 1
+
+[State 13600, Armored landing]
+type = PlaySnd
+trigger1 = time = 36
+value = S7,25
+
+[State 13600, Landing impact]
+type = EnvShake
+trigger1 = time = 36
+time = 7
+ampl = -3
+freq = 90
+
+[State 13600, Start the clock once per transformation]
+type = MapSet
+trigger1 = time = 36
+map = "bop_tank_until"
+value = GameTime + 600
+
+[State 13600, Ready]
+type = ChangeState
+trigger1 = time >= 36
+value = 13601
+
+[Statedef 13601]
+type = S
+movetype = I
+physics = N
+ctrl = 0
+velset = 0,0
+anim = 11402
+facep2 = 1
+
+[State 13601, Release]
+type = ChangeState
+trigger1 = RoundState != 2 || GameTime >= Map(bop_tank_until)
+trigger2 = !AILevel && command = "x"
+value = 13607
+
+[State 13601, Face a cross-up]
+type = Turn
+trigger1 = P2Dist X < 0
+
+[State 13601, Compress and rise]
+type = ChangeAnim
+trigger1 = time > 0 && time % 54 = 0
+value = 11402
+
+[State 13601, Vent steam on alternating sides]
+type = Explod
+trigger1 = timemod = 27,0
+anim = 11200
+pos = ifelse(time % 54 = 0,45,-45) * const(size.xscale), -85 * const(size.yscale)
+vel = ifelse(time % 54 = 0,1,-1),-1.7
+scale = .55,.55
+sprpriority = 1
+ownpal = 1
+removetime = 20
+removeongethit = 1
+
+[State 13601, Walk]
+type = VelSet
+trigger1 = !AILevel
+x = ifelse(command = "holdfwd", 2.6, ifelse(command = "holdback", -1.9, 0))
+
+[State 13601, Brace]
+type = ChangeState
+trigger1 = !AILevel && command = "y"
+trigger2 = AILevel && P2MoveType = A && P2BodyDist X < 100 && random < 220
+value = 13605
+
+[State 13601, Belly check]
+type = ChangeState
+trigger1 = !AILevel && command = "a"
+trigger2 = AILevel && time >= 5 && P2BodyDist X < 90
+value = 13602
+
+[State 13601, Rolling charge]
+type = ChangeState
+trigger1 = !AILevel && command = "b"
+trigger2 = AILevel && time >= 10 && P2BodyDist X >= 220
+value = 13603
+
+[State 13601, Cannonball]
+type = ChangeState
+trigger1 = !AILevel && command = "c"
+trigger2 = AILevel && time >= 8 && P2BodyDist X = [90,220)
+value = 13604
+
+[Statedef 13602]
+type = S
+movetype = A
+physics = N
+ctrl = 0
+velset = 0,0
+anim = 11400
+
+[State 13602, Short windup]
+type = ChangeAnim
+trigger1 = time = 5
+value = 11400
+elem = 2
+
+[State 13602, Lunge]
+type = VelSet
+trigger1 = time = 5
+x = 5
+
+[State 13602, Plant feet]
+type = VelSet
+trigger1 = time = 10
+x = 0
+
+[State 13602, Check]
+type = HitDef
+trigger1 = animelem = 3
+attr = S, NA
+damage = 48,4
+guardflag = MA
+hitflag = MAF
+pausetime = 5,6
+sparkno = S7000
+hitsound = S0,12
+ground.type = High
+ground.hittime = 12
+ground.slidetime = 10
+ground.velocity = -7
+air.velocity = -5,-3
+
+[State 13602, Recover before the AIR loop]
+type = ChangeState
+trigger1 = time >= 17
+value = 13601
+
+[Statedef 13603]
+type = A
+movetype = A
+physics = N
+ctrl = 0
+velset = 0,0
+anim = 13100
+
+[State 13603, Curl]
+type = ChangeAnim
+trigger1 = time = 4
+value = 13100
+elem = 2
+
+[State 13603, Center the ball above the ground]
+type = PosSet
+trigger1 = time = 4
+y = -40 * const(size.yscale)
+
+[State 13603, Launch]
+type = VelSet
+trigger1 = time = 9
+x = 14
+
+[State 13603, Spin around the native ball axis]
+type = AngleDraw
+trigger1 = time >= 4
+value = -15 * (time - 4)
+
+[State 13603, Rolling wake]
+type = Explod
+trigger1 = time >= 9 && time % 6 = 0
+anim = 11200
+pos = -35 * const(size.xscale), 32 * const(size.yscale)
+vel = -2,-1
+scale = .4,.4
+ownpal = 1
+sprpriority = -1
+removetime = 14
+removeongethit = 1
+
+[State 13603, Single impact across the looping frames]
+type = HitDef
+trigger1 = time = 14
+attr = A, SA
+damage = 86,9
+hitflag = MAF
+guardflag = MA
+pausetime = 7,8
+sparkno = S7000
+hitsound = S0,12
+ground.type = High
+ground.hittime = 16
+ground.velocity = -9,-5
+air.velocity = -9,-5
+fall = 1
+
+[State 13603, Uncurl]
+type = ChangeState
+trigger1 = MoveContact
+trigger2 = time >= 56 || RoundState != 2
+value = 13608
+
+[Statedef 13608]
+type = S
+movetype = I
+physics = N
+ctrl = 0
+velset = 0,0
+anim = 11402
+
+[State 13608, Land]
+type = PosSet
+trigger1 = time = 0
+y = 0
+
+[State 13608, Recover]
+type = ChangeState
+trigger1 = time >= 12
+value = 13601
+
+[Statedef 13604]
+type = S
+movetype = A
+physics = N
+ctrl = 0
+velset = 0,0
+anim = 21500
+
+[State 13604, Extend]
+type = ChangeAnim
+trigger1 = time = 0
+value = 21500
+elem = 2
+
+[State 13604, Build pressure]
+type = PalFX
+trigger1 = time = 0
+time = 26
+sinadd = 80,24,8,52
+
+[State 13604, Release pressure]
+type = Explod
+trigger1 = animelem = 3
+anim = 7042
+pos = 80 * const(size.xscale), -56 * const(size.yscale)
+vel = 6,0
+scale = .65,.65
+sprpriority = 3
+ownpal = 1
+removetime = 12
+
+[State 13604, Blast]
+type = HitDef
+trigger1 = animelem = 3
+attr = S, SA
+damage = 118,12
+hitflag = MAF
+guardflag = MA
+pausetime = 9,12
+sparkno = S7000
+hitsound = S7,25
+ground.type = High
+ground.hittime = 20
+ground.velocity = -14,-6
+air.velocity = -14,-6
+fall = 1
+envshake.time = 10
+envshake.ampl = -4
+
+[State 13604, Recover]
+type = ChangeState
+trigger1 = animtime = 0
+value = 13601
+
+[Statedef 13605]
+type = S
+movetype = I
+physics = N
+ctrl = 0
+anim = 11401
+velset = 0,0
+
+; A reversal needs Clsn1 against the incoming Clsn1. Hold the compressed
+; contact frame for the catch window, then let its recovery frames play.
+[State 13605, Expose the belly]
+type = ChangeAnim
+trigger1 = time = [2,11]
+value = 11400
+elem = 3
+
+[State 13605, Brace flash]
+type = PalFX
+trigger1 = time = 2
+time = 11
+add = 32,48,78
+
+[State 13605, Catch a melee strike]
+type = ReversalDef
+trigger1 = time = [2,12]
+reversal.attr = SCA, NA, SA
+pausetime = 5,12
+sparkno = S7000
+hitsound = S4,1
+p1stateno = 13606
+
+[State 13605, Recover on miss]
+type = ChangeState
+trigger1 = time >= 23
+value = 13601
+
+[Statedef 13606]
+type = S
+movetype = A
+physics = S
+ctrl = 0
+anim = 11403
+velset = 6,0
+
+[State 13606, Rebound]
+type = HitDef
+trigger1 = animelem = 2
+attr = S, SA
+damage = 136,10
+hitflag = MAF
+guardflag = MA
+pausetime = 8,12
+sparkno = S7000
+hitsound = S7,25
+ground.type = High
+ground.hittime = 20
+ground.velocity = -16,-7
+air.velocity = -16,-7
+fall = 1
+envshake.time = 11
+envshake.ampl = -5
+
+[State 13606, Recover]
+type = ChangeState
+trigger1 = animtime = 0
+value = 13601
+
+[Statedef 13607]
+type = S
+movetype = I
+physics = N
+ctrl = 0
+anim = 11402
+velset = 0,0
+
+[State 13607, Deflate]
+type = Explod
+trigger1 = time = 0
+anim = 11200
+pos = 0,-50 * const(size.yscale)
+scale = 1.2,1.2
+ownpal = 1
+sprpriority = 3
+removetime = 18
+removeongethit = 1
+
+[State 13607, Return to normal]
+type = ChangeState
+trigger1 = time >= 8 || RoundState != 2
+value = 0
+ctrl = 1
