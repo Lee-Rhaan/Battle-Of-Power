@@ -1925,6 +1925,7 @@ function homeSend(value){if(homeCommand)return;
  homeHide();
 }
 function homeDashboard(){
+ window.BOPLive?.warmMotion([]);
  homeMode='';homeA=homeB=null;homeRules=defaultMatchRules();homeScroll=0;
  homeShow('Battle of Power','');
  panel.classList.add('glacier-home');
@@ -2103,7 +2104,9 @@ function quickPicker(){
  function update(){
   const ready=homeMatchReady();
   heading.textContent=ready?'Match ready':titleOf(side);
-  count.textContent=[homeA,homeB].filter(id=>findHomeFighter(id)).length+' / 2 selected';
+  const picks=[homeA,homeB].map(findHomeFighter).filter(Boolean);
+  count.textContent=picks.length+' / 2 selected';
+  window.BOPLive?.warmMotion(picks.map(f=>f.key));
   for(const [i,b] of slots.entries()){
    const id=i===0?homeA:homeB;
    if(slotValues[i]!==id){

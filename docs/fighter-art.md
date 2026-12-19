@@ -16,7 +16,9 @@ All 702 AIR actions that use this pack retain their source timing, original spri
 
 The compiler checks the original SFF digest against `tools/engine/motion/luffy/atlas.json` before publishing the pack. Each frame row records the group and number, original canvas size, visible rectangle, page number and destination rectangle. Both rectangles use left, top, width and height. The renderer looks up the actual sprite after remapping, including linked poses, so timing and facing stay tied to the source. A palette override keeps indexed rendering.
 
-The optional 31 WebP pages total about 22.3 MiB. Character selection starts loading the pack. Confirming a match in the fighter picker waits up to eight seconds for the selected pages to decode. At most three pages are resident as WebGL textures at once. If a page is missing when combat starts, the entire round uses the standard contour renderer. An already loaded pack can play through introductions. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
+The optional 31 WebP pages total about 22.3 MiB. Character selection starts loading the pack. Confirming a match in the fighter picker waits up to eight seconds for the selected pages to decode. If a page is missing when combat starts, the entire round uses the standard contour renderer. An already loaded pack can play through introductions. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
+
+A worker decodes one page at a time and stores nontransparent pixel runs by row in CPU memory. The renderer uploads only a pose's exact rectangle on a cache miss. A 24 MiB WebGL texture cache shared by both sides reuses poses across repeats and aliases, evicts the least recently used poses first and releases them at match end. This limit covers motion textures only. CPU memory for the decoded rows depends on the selected fighters. Luffy’s rows use about 118 MiB in Chromium, shared when both players choose him. Changing the selection cancels unused pages. Browsers without worker canvas support crop the pose on a regular canvas.
 
 ## What is illustrated
 

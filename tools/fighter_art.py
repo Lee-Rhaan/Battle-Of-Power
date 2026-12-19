@@ -267,9 +267,7 @@ def motion_frames(atlas):
             raise ValueError('Invalid motion rectangle')
         if left + width > w or top + height > h or x + dx > bw or y + dy > bh:
             raise ValueError('Motion rectangle exceeds its page or source canvas')
-        region = ((x+.5)/bw, (y+.5)/bh, (dx-1)/bw, (dy-1)/bh)
-        uv = ','.join(f'{v:.8f}' for v in region)
-        yield (f'{{{group},{number}}}:{{{page},[4]float32{{{uv}}},'
+        yield (f'{{{group},{number}}}:{{{page},[4]int32{{{x},{y},{dx},{dy}}},'
                f'[6]float32{{{w},{h},{left},{top},{width},{height}}}}},')
 
 

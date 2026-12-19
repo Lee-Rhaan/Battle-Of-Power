@@ -152,23 +152,23 @@ mugenversion = 1.1
 author = "Battle of Power"
 
 [Camera]
-boundleft = -500
-boundright = 500
+boundleft = -650
+boundright = 650
 boundhigh = -450
 boundlow = 0
 verticalfollow = .85
 floortension = 200
 tension = 200
 zoomin = 1.06
-zoomout = .92
+zoomout = .80
 
 [PlayerInfo]
-p1startx = -280
-p2startx = 280
+p1startx = -340
+p2startx = 340
 p1facing = 1
 p2facing = -1
-p3startx = -400
-p4startx = 400
+p3startx = -480
+p4startx = 480
 leftbound = -4000
 rightbound = 4000
 

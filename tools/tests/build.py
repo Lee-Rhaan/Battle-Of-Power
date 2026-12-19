@@ -1,4 +1,5 @@
 """Small, offline regression tests for incremental packaging and cache promotion."""
+import configparser
 import contextlib
 import hashlib
 import importlib.util
@@ -166,6 +167,33 @@ class IncrementalBuild(unittest.TestCase):
             self.assertEqual(native.fighter_download_limit_mib(key,{key:dict(row,**change)}),100)
         self.assertEqual(native.fighter_download_limit_mib('gogeta'),200)
 
+    def check_arena_spacing(self, stage):
+        layout = configparser.ConfigParser()
+        layout.read(stage)
+        camera = layout['Camera']
+        players = layout['PlayerInfo']
+        starts = [players.getint(f'p{i}startx') for i in range(1, 5)]
+        self.assertEqual(starts, [-340, 340, -480, 480])
+        self.assertEqual((camera.getint('boundleft'), camera.getint('boundright')), (-650, 650))
+        wide, close = camera.getfloat('zoomout'), camera.getfloat('zoomin')
+        self.assertEqual((wide, close), (.80, 1.06))
+        # Fit both partners at close zoom and a 1,380-unit ranged exchange at
+        # maximum separation, with the normal screen margins on both sides.
+        for edge in ('screenleft', 'screenright'):
+            margin = layout.getint('Bound', edge)
+            self.assertLess(max(map(abs, starts)) + margin, 640 / close)
+            self.assertLess(1380 / 2 + margin, 640 / wide)
+
+        # Landscape parallax follows only a fraction of camera pan and zoom.
+        # Even a close-up at the wall needs enough paint beyond both edges.
+        panorama = layout['BG Panorama']
+        scale = float(panorama['scalestart'].split(',')[0])
+        delta = float(panorama['delta'].split(',')[0])
+        for zoom in (wide, 1, close):
+            pan = camera.getint('boundright') + 640 / wide - 640 / zoom
+            half_span = (1120 * scale / 2 - pan * delta) * (1 + (zoom - 1) * delta)
+            self.assertGreaterEqual(half_span, 640 + 16)
+
     def test_native_stage_pack(self):
         content = Path('content')
         (content/'stages').mkdir(parents=True)
@@ -186,12 +214,15 @@ class IncrementalBuild(unittest.TestCase):
             scenery = arenas.scenery_paths(path)
             self.assertEqual(len(scenery), 1)
             for material in scenery:
+                source = arenas.ART/'portrait'/Path(material).name
+                self.assertEqual((content/material).read_bytes(), source.read_bytes())
                 with arenas.Image.open(content/material) as texture:
                     self.assertGreaterEqual(texture.width, 800)
                     self.assertGreaterEqual(texture.height, 1600)
                     self.assertLessEqual(max(texture.size), 4096)
                     texture.verify()
             stage = content/path
+            self.check_arena_spacing(stage)
             self.assertIn(f'name = "{name}"', stage.read_text())
             pack = stage.with_suffix('.sff').read_bytes()
             self.assertEqual(pack[:12], b'ElecbyteSpr\0')
@@ -380,7 +411,7 @@ class IncrementalBuild(unittest.TestCase):
         original.write_bytes(b'original')
         (ui / images[0].name).write_bytes(b'pack-art')
         self.assertEqual(portraits.install(Path('.')), len(images))
-        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css', 'live.css', 'live.js', 'cinema.js', 'podium.js', 'cinema.css'):
+        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css', 'live.css', 'live.js', 'motion-worker.js', 'cinema.js', 'podium.js', 'cinema.css'):
             self.assertTrue((ui / 'glacier' / asset).is_file())
         self.assertEqual(original.read_bytes(), b'original')
         paths = [str(p) for p in ui.rglob('*.webp') if p != original]

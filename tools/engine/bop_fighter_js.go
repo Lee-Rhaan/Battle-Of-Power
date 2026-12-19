@@ -2,7 +2,10 @@
 
 package main
 
-import "syscall/js"
+import (
+	"container/list"
+	"syscall/js"
+)
 
 // Per-fighter calibration is immutable. Lighting uses the current native
 // poses and contact times, and never writes to sprites or their palettes.
@@ -35,7 +38,7 @@ var bopUploads = make(map[string]*bopUpload)
 // original archive. Look them up after RemapSprite, including helper bodies.
 type bopPose struct {
 	page   int
-	uv     [4]float32
+	rect   [4]int32
 	source [6]float32 // full width/height, crop left/top, visible width/height
 }
 
@@ -76,7 +79,7 @@ func bopApplyMotion(rp *RenderParams, file string, pose bopPose) {
 	if !original && (w != body[4] || h != body[5]) {
 		return
 	}
-	texture := bopSheetTexture(file)
+	texture := bopPoseTexture(bopUploads[file], pose.rect)
 	if texture == nil {
 		return
 	}
@@ -87,7 +90,69 @@ func bopApplyMotion(rp *RenderParams, file string, pose bopPose) {
 		rp.xbs *= body[4] / w
 		rp.ys *= body[5] / h
 	}
-	rp.tex, rp.paltex, rp.mask, rp.bopUV = texture, nil, 0, pose.uv
+	// Sample between texel centers exactly as on the packed page.
+	dx, dy := 1/float32(pose.rect[2]), 1/float32(pose.rect[3])
+	rp.tex, rp.paltex, rp.mask = texture, nil, 0
+	rp.bopUV = [4]float32{dx / 2, dy / 2, 1 - dx, 1 - dy}
+}
+
+// Motion sheets are delivery containers, not draw textures. Keep a bounded
+// working set of actual poses, shared by aliases, mirrors and afterimages.
+type bopPoseKey struct {
+	page *bopUpload
+	rect [4]int32
+}
+
+type bopCachedPose struct {
+	key     bopPoseKey
+	texture *Texture_WebGL2
+}
+
+const bopPoseBudget = 24 << 20
+
+var bopPoses = make(map[bopPoseKey]*list.Element)
+var bopPoseOrder list.List
+var bopPoseBytes int32
+
+func bopEvictPose() {
+	old := bopPoseOrder.Remove(bopPoseOrder.Back()).(bopCachedPose)
+	delete(bopPoses, old.key)
+	bopPoseBytes -= old.key.rect[2] * old.key.rect[3] * 4
+	glDeleteTexture(old.texture.handle)
+}
+
+func bopPoseTexture(page *bopUpload, rect [4]int32) *Texture_WebGL2 {
+	if page == nil {
+		return nil
+	}
+	key := bopPoseKey{page, rect}
+	if entry := bopPoses[key]; entry != nil {
+		bopPoseOrder.MoveToFront(entry)
+		return entry.Value.(bopCachedPose).texture
+	}
+	x, y, w, h := rect[0], rect[1], rect[2], rect[3]
+	if x < 0 || y < 0 || w < 1 || h < 1 || x+w > int32(page.image.Get("naturalWidth").Int()) || y+h > int32(page.image.Get("naturalHeight").Int()) {
+		return nil
+	}
+	bytes := w * h * 4
+	for bopPoseBytes+bytes > bopPoseBudget && bopPoseOrder.Len() > 0 {
+		bopEvictPose()
+	}
+	texture := gfx.newTexture(w, h, 32, true).(*Texture_WebGL2)
+	if pixels := page.image.Get("pixels"); pixels.Type() == js.TypeFunction {
+		texture.SetDataFromTexImageSource(pixels.Invoke(x, y, w, h))
+	} else {
+		// The optional presentation script may be absent during engine boot.
+		const skipPixels, skipRows = 0x0CF4, 0x0CF3
+		glPixelStorei(skipPixels, x)
+		glPixelStorei(skipRows, y)
+		texture.SetDataFromTexImageSource(page.image)
+		glPixelStorei(skipPixels, 0)
+		glPixelStorei(skipRows, 0)
+	}
+	bopPoses[key] = bopPoseOrder.PushFront(bopCachedPose{key, texture})
+	bopPoseBytes += bytes
+	return texture
 }
 
 // Keep only three adjacent pages in GPU memory. A whole moveset at full
@@ -112,6 +177,9 @@ func bopTouchPage(page *bopUpload) {
 }
 
 func bopReleaseArt() {
+	for bopPoseOrder.Len() > 0 {
+		bopEvictPose()
+	}
 	bopRecent = nil
 	bopArtActive, bopHD = false, false
 	clear(bopFlashes[:])
@@ -148,10 +216,10 @@ func bopChooseArt(s *System) {
 		pages := bopMotion[key].pages
 		ready := len(sheets)+len(pages) != 0
 		for _, file := range pages {
-			ready = bopRequestSheet(file) && ready
+			ready = bopRequestSheet(file, true) && ready
 		}
 		for _, sheet := range sheets {
-			ready = bopRequestSheet(sheet.file) && ready
+			ready = bopRequestSheet(sheet.file, false) && ready
 		}
 		// An already warm set can play from the first frame. Never change
 		// an intro in progress or revert to its source on later rounds.
@@ -160,12 +228,12 @@ func bopChooseArt(s *System) {
 	}
 }
 
-func bopRequestSheet(file string) bool {
+func bopRequestSheet(file string, motion bool) bool {
 	entry := bopUploads[file]
 	if entry == nil {
 		image := js.Undefined()
-		if lookup := js.Global().Get("BOPMotionImage"); lookup.Type() == js.TypeFunction {
-			image = lookup.Invoke(file)
+		if lookup := js.Global().Get("BOPMotionImage"); motion && lookup.Type() == js.TypeFunction {
+			image = lookup.Invoke(file, true)
 		}
 		if !image.Truthy() {
 			image = js.Global().Get("Image").New()

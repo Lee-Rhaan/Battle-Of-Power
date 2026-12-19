@@ -324,8 +324,6 @@ function venueMotion(ctx,kind,color,t,ground,detail){
   for(let i=0;i<6;i++)glow(ctx,100+i*223,220+Math.cos(t+i)*140,100,color,.18);
  }
 }
-// Props use the native camera's world units, so a broken lantern stays
-// broken when the camera leaves it behind and returns later in the match.
 const habitats={
  surf:'gulls',falls:'gulls',rain:'traffic',storm:'traffic',speed:'traffic',
  lava:'embers',ash:'embers',bubbles:'shoal',stars:'comets',shadow:'wisps',
@@ -449,29 +447,8 @@ function populate(scene){
  const weather=themes[scene]?.[2];
  if(!weather)return null;
  const habitat=habitats[weather]||'flock';
- const props=[];
  const phase=crypto.getRandomValues(new Uint16Array(1))[0]*tau/65536;
- // Leave the central fighting lane clear. Place breakables at the edges
- // of the opening shot and just beyond it as the camera follows a dash.
- for(const i of [-2,-1,1,2]){
-  const world=i*118+Math.sin(phase+i)*7;
-  props.push({world,broken:null,angle:i*2.4+phase});
- }
- return {habitat,below:underpass(scene),props,phase,alarm:0,direction:1,damage:0};
-}
-function disturb(s,world,now,strong){
- const life=s.life;
- if(!life)return;
- life.alarm=now+1850;
- life.direction=world>0?-1:1;
- const reach=strong?95:44;
- for(const prop of life.props){
-  const offset=prop.world-world;
-  if(prop.broken!==null||Math.abs(offset)>reach)continue;
-  prop.broken=now;
-  prop.direction=offset<0?-1:1;
-  life.damage++;
- }
+ return {habitat,below:underpass(scene),phase,alarm:0,direction:1};
 }
 function wing(ctx,t){
  const lift=Math.sin(t)*7;
@@ -544,71 +521,11 @@ function migration(ctx,s,now,color){
   ctx.restore();
  }
 }
-function beacon(ctx,kind,color,t){
- ctx.fillStyle='#222039';
- ctx.fillRect(-3,-65,6,65);
- ctx.fillRect(-8,-9,16,9);
- if(kind==='traffic'){
-  ctx.fillRect(-14,-74,28,27);
-  ctx.fillStyle=color;ctx.fillRect(-11,-71,22,21);
-  ctx.strokeStyle='#212239';ctx.lineWidth=3;
-  line(ctx,-6,-55,0,-66);line(ctx,0,-66,6,-55);
- }else{
-  ctx.fillRect(-17,-68,34,4);
-  ctx.fillRect(-12,-73,24,5);
-  ctx.fillStyle=color;
-  ctx.fillRect(-9,-63,18,16);
-  ctx.fillStyle='#fffbd1';ctx.fillRect(-5,-60,10,11);
-  ctx.fillStyle='#25223b';ctx.fillRect(-12,-47,24,4);
-  ctx.strokeStyle=color;ctx.lineWidth=2;
-  line(ctx,0,-41,Math.sin(t*3)*5,-25);
- }
- glow(ctx,0,-58,47,color,.28+Math.sin(t*4)*.05);
-}
-function spire(ctx,color,t){
- ctx.fillStyle='#28243e';
- ctx.beginPath();ctx.moveTo(-12,0);ctx.lineTo(-15,-32);
- ctx.lineTo(-3,-58);ctx.lineTo(12,-39);ctx.lineTo(7,0);ctx.fill();
- ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(-15,-32);
- ctx.lineTo(-3,-58);ctx.lineTo(-4,-26);ctx.lineTo(7,0);ctx.fill();
- glow(ctx,-3,-37,29,color,.28+.12*Math.cos(t*2));
-}
-function fragments(ctx,prop,now,color){
- const age=(now-prop.broken)/1000;
- ctx.fillStyle='#282337';ctx.fillRect(-7,-13,14,13);
- for(let i=0;i<9;i++){
-  const seed=prop.angle+i*2.4;
-  const t=clamp(age/(.54+.22*Math.cos(seed)));
-  const x=(prop.direction*41+Math.sin(seed)*49)*t;
-  const y=-52*(1-t)-Math.sin(t*Math.PI)*(25+i*6);
-  ctx.save();ctx.translate(x,y);ctx.rotate(seed+t*8);
-  ctx.fillStyle=i%3?'#292339':color;ctx.fillRect(-4,-3,9,6);
-  ctx.restore();
- }
- if(age<.5)glow(ctx,0,-53,78,color,.6*(1-age*2));
-}
 function sceneryLife(ctx,s,now){
  if(!s.life)return;
- const {habitat,props,damage}=s.life,color=themes[s.scene][3];
+ const color=themes[s.scene][3];
  migration(ctx,s,now,color);
  foreground(ctx,s,now,color);
- const scale=s.unit/2.9;
- const crystal=['wisps','embers','comets','shoal'].includes(habitat);
- for(const prop of props){
-  const x=s.center+prop.world*s.unit;
-  if(x< -120||x>1400)continue;
-  const y=s.ground-49*scale;
-  // Keep painted props from obscuring a fighter passing in front.
-  const near=s.players.some(p=>Math.abs(p.x-x)<p.height*.36&&p.foot>y-110);
-  ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
-  ctx.globalAlpha=near ? .15 : .88;
-  const t=now*.001+prop.angle;
-  if(prop.broken!==null)fragments(ctx,prop,now,color);
-  else if(crystal)spire(ctx,color,t);
-  else beacon(ctx,habitat,color,t);
-  ctx.restore();
- }
- if(damage>=4)glow(ctx,640,s.ground+240,760,color,.12+Math.sin(now*.002)*.035);
 }
 function paintSky(ctx,s,now,detail){
  const tint=tints[s.light];
@@ -624,7 +541,10 @@ function paintSky(ctx,s,now,detail){
 function scar(s,x,now,strong){
  if(s.scars.length>=14)s.scars.shift();
  const world=(x-s.center)/s.unit;
- disturb(s,world,now,strong);
+ if(s.life){
+  s.life.alarm=now+1850;
+  s.life.direction=world>0?-1:1;
+ }
  if(strong){
   s.wave={start:now,world};
   s.backdrop.classList.add('strike');
