@@ -2121,7 +2121,7 @@ def browser_smoke(site, *, run_matches=False):
             page.evaluate("""async()=>{const ui=BOPCupUI;ui('setup','0\\tLuffy\\n1\\tZoro\\n2\\tKaido');const panel=document.querySelector('#bop-cup-ui');const find=t=>[...panel.querySelectorAll('button')].find(b=>b.textContent===t);if(!find('Start Battle of Power Cup').disabled)throw Error('Cup accepts empty roster');if([...panel.querySelectorAll('label')].some(x=>x.textContent.includes('CPU level')))throw Error('CPU selector still visible');const select=label=>[...panel.querySelectorAll('label')].find(l=>l.textContent.startsWith(label))?.querySelector('select');const format=select('Format'),timer=select('Round timer');if(!format||!timer||format.value!=='1'||timer.value!=='240')throw Error('Cup defaults mismatch');if([...format.options].map(o=>o.value).sort().join(',')!=='1,2,3'||[...timer.options].map(o=>Number(o.value)).sort((a,b)=>a-b).join(',')!=='60,99,120,240')throw Error('Cup options missing');format.value='3';timer.value='60';find('Select all').click();find('Start Battle of Power Cup').click();const customCommand=ui('poll');if(customCommand!=='start|3|60|8|random|0,1,2')throw Error('Cup custom command mismatch: '+customCommand);ui('setup','0\\tLuffy\\n1\\tZoro\\n2\\tKaido');find('Select all').click();find('Start Battle of Power Cup').click();const defaultCommand=ui('poll');if(defaultCommand!=='start|1|240|8|random|0,1,2')throw Error('Cup default command mismatch: '+defaultCommand);ui('begin','0,1,2');ui('round','1|B,0;M,1,2');ui('match','1,1,2,1,2,1');if(!panel.querySelector('.cup-tile.active'))throw Error('Active matchup missing');find('Hold bracket').click();if(ui('poll')!=='hold')throw Error('Bracket hold failed');find('Resume tournament').click();if(ui('poll')!=='')throw Error('Bracket resume failed');ui('fight');if(!panel.hidden)throw Error('Cup blocks combat');const menu=document.querySelector('#bop-match-menu');menu.click();const exit=document.querySelector('#bop-battle-exit');if(!exit||!exit.getClientRects().length)throw Error('CPU battle exit missing');exit.click();document.querySelector('#bop-dialog [data-dialog-cancel]').click();await new Promise(r=>setTimeout(r,0));if(ui('battleExitPoll')!=='')throw Error('Cancelled exit sent command');menu.click();exit.click();document.querySelector('#bop-dialog [data-dialog-confirm]').click();await new Promise(r=>setTimeout(r,0));if(ui('battleExitPoll')!=='exit'||ui('battleExitPoll')!=='')throw Error('CPU exit command mismatch');ui('recover','Test interruption');if(panel.hidden||!panel.querySelector('.cup-board'))throw Error('Cup recovery lost bracket');find('Retry same match').click();if(ui('poll')!=='retry')throw Error('Cup retry command mismatch');ui('fight');ui('result','1,1,2,2,1,2');ui('round','2|M,0,2');ui('result','2,0,2,0,2,2');ui('champion','0');if(!panel.textContent.includes('Luffy')||!panel.textContent.includes('champion'))throw Error('Cup champion missing');if(!panel.querySelector('.cup-champion')||panel.querySelectorAll('.cup-line').length<1)throw Error('Connected Cup bracket missing');find('Battle intelligence').click();if(!panel.textContent.includes('2 decisive matches')||!panel.textContent.includes('1 completed cups'))throw Error('Cup history missing');find('Back').click();find('Return to menu').click();if(ui('poll')!=='cancel')throw Error('Cup exit mismatch');ui('close');}""")
             print('Cup browser UI protocol passed')
             # Exercise the shipped DOM and bridge commands, not a simulated combat result.
-            page.evaluate(r"""()=>{const ui=BOPCupUI,r='0\tLuffy\tOne Piece\tluffy\n1\tNaruto\tNaruto\tnaruto';if(ui('homeOpen',r)!=='ok')throw Error('Home bridge missing');const p=document.querySelector('#bop-cup-ui');const find=t=>[...p.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===t||b.textContent===t);if(p.querySelectorAll('.home-tile').length!==5||p.querySelector('.home-tile img'))throw Error('Unexpected home tiles');find('Spectate').click();if(!find('Watch battle').disabled)throw Error('Empty quick battle accepted');find('Luffy').click();if(ui('homePoll')!==''||!find('Watch battle').disabled)throw Error('First tap launched prematurely');find('Naruto').click();if(ui('homePoll')!==''||find('Watch battle').disabled)throw Error('Second tap must only confirm selection');find('Edit Fighter 01').click();find('Naruto').click();if(find('Watch battle').disabled)throw Error('Changing one slot cleared the other');find('Luffy').click();find('Watch battle').click();if(ui('homePoll')!=='quick|watch|0|1'||!p.hidden)throw Error('Quick native command mismatch');ui('homeOpen',r);find('Competitions').click();if(ui('homePoll')!=='randomtest')throw Error('Competition dispatch mismatch');ui('homeOpen',r);if(find('Classic menu')||find('Classic screen'))throw Error('Classic menu still visible');find('Spectate').click();find('Luffy').click();find('Naruto').click();find('More options').click();if(!p.textContent.includes('Luffy')||!p.textContent.includes('Naruto'))throw Error('Options lost fighters');const timer=[...p.querySelectorAll('label')].find(l=>l.textContent.startsWith('Round timer')).querySelector('select');timer.value='60';timer.dispatchEvent(new Event('change'));find('Apply options').click();if(find('Watch battle').disabled)throw Error('Options cleared selection');find('Watch battle').click();if(ui('homePoll')!=='match|watch|single|0|1|0|60|0|0|0')throw Error('Match options command mismatch');ui('homeClose');}""")
+            smoke_home_commands(page)
             page.evaluate(r"""async()=>{const ui=BOPCupUI,r='0\tLuffy\tOne Piece\tluffy\n1\tNaruto\tNaruto\tnaruto';ui('homeOpen',r);ui('homeBattleStart','training');const p=document.querySelector('#bop-touch-pad');if(!p||p.hidden)throw Error('Training controls missing');if(!document.querySelector('#bop-match-menu')||document.querySelector('#bop-match-menu').hidden)throw Error('Training exit missing');ui('homeBattleEnd','interrupted');ui('homeOpen',r);ui('homeBattleStart','watch');if(p.hidden)throw Error('Spectator controls missing');ui('homeBattleEnd','completed');ui('homeOpen',r);ui('fight');if(p.hidden)throw Error('Competition controls missing');ui('close');ui('homeOpen',r);const f=[...document.querySelectorAll('#bop-cup-ui button')].find(x=>x.getAttribute('aria-label')==='Spectate');f.click();const q=document.querySelector('#bop-cup-ui');for(const n of ['Luffy','Naruto','More options'])[...q.querySelectorAll('button')].find(x=>x.getAttribute('aria-label')===n||x.textContent===n).click();const trigger=[...q.querySelectorAll('.bop-option-trigger')].find(x=>x.getAttribute('aria-label')==='Round timer');trigger.click();const dialog=document.querySelector('#bop-dialog');if(dialog.hidden)throw Error('Themed picker missing');[...dialog.querySelectorAll('button')].find(x=>x.textContent==='120 seconds').click();await new Promise(r=>setTimeout(r,0));if(!trigger.textContent.includes('120'))throw Error('Themed picker did not update value');ui('homeOpen',r);}""")
             print('Arena navigation, player controls and themed option picker passed')
             print('Responsive home and quick-selection browser protocol passed')
@@ -2140,6 +2140,62 @@ NAV_APPLY_OPTIONS = 'Apply options'
 NAV_DOWNLOAD = 'Download'
 NAVIGATION_CALLS = 'window.__bopNavSmoke.calls'
 WATCH_BATTLE = 'Watch battle'
+
+
+def smoke_home_commands(page):
+    roster = '0\tLuffy\tOne Piece\tluffy\n1\tNaruto\tNaruto\tnaruto'
+
+    def watch_battle(expected):
+        # The native loop polls once per frame while selected art loads (up to 8s).
+        # homePoll consumes the command, so compare the first response outside the poll.
+        page.get_by_role('button', name=WATCH_BATTLE, exact=True).click()
+        command = page.wait_for_function("() => BOPCupUI('homePoll')", timeout=15000).json_value()
+        if command != expected:
+            raise AssertionError(f'Expected battle command {expected!r}, got {command!r}')
+        if not page.locator('#bop-cup-ui').evaluate('panel => panel.hidden'):
+            raise AssertionError('Battle launch left the home menu open')
+
+    page.evaluate("""roster => {
+        const ui = BOPCupUI;
+        if (ui('homeOpen', roster) !== 'ok') throw Error('Home bridge missing');
+        const p = document.querySelector('#bop-cup-ui');
+        const find = t => [...p.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === t || b.textContent === t);
+        if (p.querySelectorAll('.home-tile').length !== 5 || p.querySelector('.home-tile img')) throw Error('Unexpected home tiles');
+        find('Spectate').click();
+        if (!find('Watch battle').disabled) throw Error('Empty quick battle accepted');
+        find('Luffy').click();
+        if (ui('homePoll') !== '' || !find('Watch battle').disabled) throw Error('First tap launched prematurely');
+        find('Naruto').click();
+        if (ui('homePoll') !== '' || find('Watch battle').disabled) throw Error('Second tap must only confirm selection');
+        find('Edit Fighter 01').click();
+        find('Naruto').click();
+        if (find('Watch battle').disabled) throw Error('Changing one slot cleared the other');
+        find('Luffy').click();
+    }""", roster)
+    watch_battle('quick|watch|0|1')
+
+    page.evaluate("""roster => {
+        const ui = BOPCupUI;
+        const p = document.querySelector('#bop-cup-ui');
+        const find = t => [...p.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === t || b.textContent === t);
+        ui('homeOpen', roster);
+        find('Competitions').click();
+        if (ui('homePoll') !== 'randomtest') throw Error('Competition dispatch mismatch');
+        ui('homeOpen', roster);
+        if (find('Classic menu') || find('Classic screen')) throw Error('Classic menu still visible');
+        find('Spectate').click();
+        find('Luffy').click();
+        find('Naruto').click();
+        find('More options').click();
+        if (!p.textContent.includes('Luffy') || !p.textContent.includes('Naruto')) throw Error('Options lost fighters');
+        const timer = [...p.querySelectorAll('label')].find(l => l.textContent.startsWith('Round timer')).querySelector('select');
+        timer.value = '60';
+        timer.dispatchEvent(new Event('change'));
+        find('Apply options').click();
+        if (find('Watch battle').disabled) throw Error('Options cleared selection');
+    }""", roster)
+    watch_battle('match|watch|single|0|1|0|60|0|0|0')
+    page.evaluate("BOPCupUI('homeClose')")
 
 
 def browser_navigation_smoke(playwright, args, port, expansion_ids=(), universal_ids=(), group='all', match_plan=None):
