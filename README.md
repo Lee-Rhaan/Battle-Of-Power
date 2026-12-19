@@ -19,7 +19,7 @@ Character selection previews all 203 fighters with illustrated stances. In **Set
 
 The expansion adds ten locations each for Dragon Ball, Naruto, One Piece, Bleach, Demon Slayer and Jujutsu Kaisen, plus twelve guest locations. Each new arena includes an original AI-generated portrait painting and a separate landscape panorama. The first 27 arena IDs are unchanged.
 
-On Balanced and Cinematic, watch the sky during a clash. Flocks scatter, lanterns sway and passing craft change course. Heavy hits can shatter nearby lamps, signs and crystals. Damage stays in the arena between rounds and clears at the next match. These are visual effects and do not change collision or damage. Performance and reduced motion turn them off.
+On Balanced and Cinematic, watch the sky during a clash. Flocks scatter, lanterns sway and passing craft change course. Heavy hits crack the ground and kick up dust. Damage stays in the arena between rounds and clears at the next match. These are visual effects and do not change collision or damage. Performance and reduced motion turn them off.
 
 The portrait camera holds each painting steady as fighters close in. On Balanced and Cinematic, look beneath the platform for shoals, diving birds, rising lanterns and passing traffic. Fighters scale from a standing height of 88 units on a 320-unit stage, with individual adjustments for lighter and heavier builds. The browser smooths indexed sprites after looking up their palette colors. Cinematic mode also trails fast aerial movement.
 

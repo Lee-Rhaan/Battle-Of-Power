@@ -380,7 +380,7 @@ class IncrementalBuild(unittest.TestCase):
         original.write_bytes(b'original')
         (ui / images[0].name).write_bytes(b'pack-art')
         self.assertEqual(portraits.install(Path('.')), len(images))
-        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css', 'live.css', 'live.js', 'cinema.js', 'podium.js', 'cinema.css'):
+        for asset in ('BarlowCondensed-BlackItalic.woff', 'OFL.txt', 'arena.css', 'live.css', 'live.js', 'motion-worker.js', 'cinema.js', 'podium.js', 'cinema.css'):
             self.assertTrue((ui / 'glacier' / asset).is_file())
         self.assertEqual(original.read_bytes(), b'original')
         paths = [str(p) for p in ui.rglob('*.webp') if p != original]

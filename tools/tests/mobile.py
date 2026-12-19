@@ -431,16 +431,18 @@ def check_living_arenas(page):
             const frame=(round,time,center)=>cinema.update(state,[],[round,2,60,0,0,2,2],
                 name,[center,635,4,0],time,1,0);
             frame(1,1000,640);
-            if(state.life.damage!==0)throw Error('Stale damage in '+name);
-            const prop=state.life.props[3];
-            const player={x:640+4*prop.world};
+            if(state.scars.length||state.life.alarm)throw Error('Stale damage in '+name);
+            if(state.life.props?.length)throw Error('Unexpected roadside props in '+name);
+            const world=118;
+            const player={x:640+4*world};
             cinema.contact(state,player,'guard',1100);
-            if(prop.broken!==null)throw Error('Guard broke scenery');
+            if(state.scars.length||state.life.alarm)throw Error('Guard damaged scenery in '+name);
             cinema.contact(state,player,'heavy',1150);
+            if(state.life.alarm<=1150||state.life.direction!==-1)throw Error('Missing background reaction in '+name);
             cinema.paint(ctx,state,1250,1);
             frame(2,2100,300);
             cinema.paint(ctx,state,2150,1);
-            if(prop.broken!==1150||state.life.damage!==1)throw Error('Damage lost in '+name);
+            if(state.scars.length!==1||state.scars[0].world!==world)throw Error('Ground damage lost in '+name);
             names.push(name);
         }
         cinema.stop(state);
@@ -525,9 +527,24 @@ def main():
         }""")
         check_menu(page)
         page.evaluate("BOPLive.prepareMotion(['pain','pain'])")
-        assert page.evaluate('''() => {
-            const image=BOPMotionImage('pain-0.webp');
-            return image.complete && image.naturalWidth>0 && !BOPMotionImage('pain-0.webp');
+        assert page.evaluate('''async () => {
+            const page=BOPMotionImage('pain-0.webp');
+            if(!page.complete||BOPMotionImage('pain-0.webp'))return false;
+            const image=new Image();
+            image.src='bop-ui/cels/pain-0.webp';
+            await image.decode();
+            const canvas=document.createElement('canvas');
+            canvas.width=page.naturalWidth;canvas.height=page.naturalHeight;
+            const ctx=canvas.getContext('2d',{willReadFrequently:true});
+            ctx.drawImage(image,0,0);
+            // Clip across runs, reuse the buffer for a smaller crop, then hit the page edge.
+            for(const rect of [[0,0,512,384],[86,72,123,171],[760,7,264,377]]){
+                const expected=ctx.getImageData(...rect).data;
+                const actual=page.pixels(...rect);
+                if(!(actual instanceof Uint8Array)||actual.length!==expected.length)return false;
+                if(!expected.every((v,i)=>actual[i]===v))return false;
+            }
+            return true;
         }''')
         check_living_arenas(page)
         check_portrait_art(page)

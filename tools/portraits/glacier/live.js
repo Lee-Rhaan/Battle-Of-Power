@@ -50,32 +50,119 @@ function settings(content){
  content.append(el('small','cup-muted','Enhanced sprites include illustrated combat animations for Luffy (Egghead) and lighting and contour effects for the roster. Performance mode uses classic sprites. Reduced motion disables replays and camera effects.'));
 }
 let drawingIndex;
-// Start fetching only the confirmed lineup, while the game opens the arena.
-// The engine claims each Image once and locks the set before active combat.
+// Keep compressed rows off the GPU. WebGL copies a pose synchronously,
+// so the upload buffer can be shared across characters and afterimages.
+let scratch=new Uint32Array(0);
+function motionPixels({rows,data},x,y,w,h){
+ const count=w*h;
+ if(scratch.length<count)scratch=new Uint32Array(count);
+ else scratch.fill(0,0,count);
+ for(let row=0;row<h;row++){
+  const line=y+row;
+  for(let i=rows[line];i<rows[line+1];){
+   const header=data[i++],left=header>>>16,length=header&65535;
+   if(left>=x+w)break;
+   const start=Math.max(left,x),end=Math.min(left+length,x+w);
+   if(start<end)scratch.set(data.subarray(i+start-left,i+end-left),row*w+start-x);
+   i+=length;
+  }
+ }
+ return new Uint8Array(scratch.buffer,0,count*4);
+}
+// A single worker bounds peak decode memory, including on a mirror match.
+let decoder,idleTimer,queue=Promise.resolve();
+function packMotion(blob){
+ return new Promise(resolve=>{
+  clearTimeout(idleTimer);
+  decoder??=new Worker('bop-ui/glacier/motion-worker.js');
+  const worker=decoder;
+  const stop=()=>{
+   worker.terminate();
+   decoder=null;
+  };
+  worker.onmessage=event=>{
+   idleTimer=setTimeout(stop,1000);
+   resolve(event.data);
+  };
+  worker.onerror=()=>{stop();resolve(null);};
+  worker.postMessage(blob);
+ });
+}
+function decodeMotion(blob,signal){
+ const result=queue.then(()=>signal.aborted?null:packMotion(blob)).catch(()=>null);
+ // The queue must not retain the last decoded sheet after a match.
+ queue=result.then(()=>undefined);
+ return result;
+}
+async function loadMotion(page,file){
+ try{
+  const {signal}=page.controller;
+  const response=await fetch('bop-ui/cels/'+file,{signal});
+  if(!response.ok)return;
+  const blob=await response.blob();
+  const packed=await decodeMotion(blob,signal);
+  if(signal.aborted)return;
+  if(packed){
+   page.pixels=(x,y,w,h)=>motionPixels(packed,x,y,w,h);
+   page.naturalWidth=packed.width;
+   page.naturalHeight=packed.height;
+  }else{
+   // Older browsers without worker canvas support still upload only a pose.
+   const image=new Image();
+   image.src=URL.createObjectURL(blob);
+   try{await image.decode();}finally{URL.revokeObjectURL(image.src);}
+   page.naturalWidth=image.naturalWidth;
+   page.naturalHeight=image.naturalHeight;
+   page.pixels=(x,y,w,h)=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=w;canvas.height=h;
+    canvas.getContext('2d').drawImage(image,x,y,w,h,0,0,w,h);
+    return canvas;
+   };
+  }
+  page.complete=true;
+ }catch{
+  // Leave an incomplete set unavailable for the round on an offline miss.
+ }
+}
 const pendingMotion=new Map();
 let motionCatalog;
-window.BOPMotionImage=file=>{
- const image=pendingMotion.get(file);
+function motionPage(file){
+ const page={controller:new AbortController(),complete:false,naturalWidth:0,naturalHeight:0};
+ page.ready=loadMotion(page,file);
+ return page;
+}
+window.BOPMotionImage=(file,load=false)=>{
+ const page=pendingMotion.get(file);
  pendingMotion.delete(file);
- return image;
+ // Cup matches can start directly in the engine without visiting the picker.
+ return page||(load?motionPage(file):undefined);
 };
+function releaseUnused(files){
+ for(const [file,page] of pendingMotion){
+  if(files.has(file))continue;
+  page.controller.abort();
+  pendingMotion.delete(file);
+ }
+}
+let selection=0;
 async function warmMotion(keys,committed=false){
- if(!quality||!art)return;
+ const current=++selection;
+ if(!keys.length||!quality||!art){
+  releaseUnused(new Set());
+  return;
+ }
  try{
   motionCatalog??=fetch('bop-ui/cels/motion.json').then(response=>response.json());
   const catalog=await motionCatalog;
+  if(current!==selection)return;
   const files=new Set(keys.flatMap(key=>catalog[key]||[]));
-  if(committed){
-   for(const file of pendingMotion.keys())if(!files.has(file))pendingMotion.delete(file);
-  }
+  releaseUnused(files);
   for(const file of files){
    if(pendingMotion.has(file)||!/^[a-z0-9_-]+\.webp$/.test(file))continue;
-   const image=new Image();
-   image.decoding='async';
-   image.src='bop-ui/cels/'+file;
-   pendingMotion.set(file,image);
+   pendingMotion.set(file,motionPage(file));
   }
-  if(committed)await Promise.all([...pendingMotion.values()].map(image=>image.decode()));
+  if(committed)await Promise.all([...pendingMotion.values()].map(page=>page.ready));
  }catch{
   // The optional art cache may be absent offline.
   motionCatalog=null;
@@ -105,7 +192,6 @@ async function illustrate(slot,key){
   sheet.src='bop-ui/cels/'+file;
   await sheet.decode();
   if(!slot.isConnected||slot.firstElementChild!==selected)return;
-  void warmMotion([key]);
   const drawing=el('canvas','slot-drawing');
   drawing.setAttribute('aria-hidden','true');
   drawing.width=520;

@@ -134,7 +134,9 @@ class CombatTests(unittest.TestCase):
         frames = bop['fighter_art']()['motion_frames']
         row = [1, 2, 24, 32, 3, 4, 19, 25, 0, 8, 10, 38, 50]
         atlas = dict(pages=[[48, 64]], frames=[row])
-        self.assertIn('{24,32,3,4,19,25}', next(frames(atlas)))
+        pose = next(frames(atlas))
+        self.assertIn('[4]int32{8,10,38,50}', pose)
+        self.assertIn('{24,32,3,4,19,25}', pose)
         for index, invalid in [(4, 6), (8, -1), (9, 11), (12, 55)]:
             with self.subTest(index=index), self.assertRaises(ValueError):
                 atlas['frames'] = [row[:index] + [invalid] + row[index+1:]]
