@@ -93,7 +93,7 @@ async function illustrate(slot,key){
   sheet.src='bop-ui/cels/'+file;
   await sheet.decode();
   if(!slot.isConnected||slot.firstElementChild!==selected)return;
-  warmMotion([key]);
+  void warmMotion([key]);
   const drawing=el('canvas','slot-drawing');
   drawing.setAttribute('aria-hidden','true');
   drawing.width=520;

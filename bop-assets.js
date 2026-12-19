@@ -2070,7 +2070,7 @@ function quickPicker(){
   const keys=ids.map(id=>findHomeFighter(id).key);
   if(preview&&!await ensureFighters(keys))return;
   if(preview&&!await prepareArenas([homeRules.stage]))return;
-  window.BOPLive?.warmMotion(keys,true);
+  void window.BOPLive?.warmMotion(keys,true);
   homeSend(homeMatchCommand());
  },'primary');
  const random=button('Random fighters',async()=>{

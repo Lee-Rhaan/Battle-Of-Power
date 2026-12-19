@@ -9,6 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 ACCENTS = ROOT / 'engine/fighter_accents.json'
 CELS = ROOT / 'engine/cels'
+PUBLISHED_CELS = 'bop-ui/cels'
+GO_PACKAGE = 'package main'
 
 
 def lz5_pixels(payload, count):
@@ -142,9 +144,9 @@ def compile_sheets(upstream, roster, report):
     """Match complete actions to AIR IDs and publish only installed sheets."""
     import hashlib
     sheets = sheet_catalog()
-    folder = upstream/'bop-ui/cels'
+    folder = upstream/PUBLISHED_CELS
     folder.mkdir(parents=True, exist_ok=True)
-    lines = ['package main', 'var bopSheets = map[string]map[int32]bopSheet{']
+    lines = [GO_PACKAGE, 'var bopSheets = map[string]map[int32]bopSheet{']
     previews = {}
     for key in sorted(roster.intersection(sheets)):
         if not re.fullmatch(r'[a-z0-9_-]+', key):
@@ -273,9 +275,9 @@ def motion_frames(atlas):
 
 def compile_motion(upstream, report):
     """Match the original sprite file before publishing pose-preserving remasters."""
-    target = upstream/'bop-ui/cels'
+    target = upstream/PUBLISHED_CELS
     catalog = {}
-    lines = ['package main', 'var bopMotion = map[string]bopAtlas{']
+    lines = [GO_PACKAGE, 'var bopMotion = map[string]bopAtlas{']
     for manifest in sorted(MOTION.glob('*/atlas.json')):
         key = manifest.parent.name
         if key not in report or report[key].get('coverage', {}).get('ready'):
@@ -289,7 +291,7 @@ def compile_motion(upstream, report):
         if not pages or not atlas['frames']:
             raise ValueError('Empty motion set for ' + key)
         catalog[key] = pages
-        report[key]['motion'] = dict(pages=pages, sprites=len(atlas['frames']))
+        report[key]['motion'] = {'pages': pages, 'sprites': len(atlas['frames'])}
         files = ','.join(map(json.dumps, pages))
         lines.append(f'{json.dumps(key)}:{{[]string{{{files}}},map[[2]uint16]bopPose{{')
         lines.extend(motion_frames(atlas))
@@ -305,7 +307,7 @@ def compile_roster(upstream, roster, scales):
         raise ValueError('Fighter art coverage differs from installed roster')
     accents = json.loads(ACCENTS.read_text())
     report = {}
-    lines = ['package main', 'var bopFighterArt = map[string]bopProfile{']
+    lines = [GO_PACKAGE, 'var bopFighterArt = map[string]bopProfile{']
     for key in sorted(roster):
         info = scales[key]['art']
         material = profile(info['height'], info['sample'], accents.get(key))
@@ -349,7 +351,7 @@ def verify(upstream, table=None):
     generated = (upstream/'engine/src/bop_fighter_profiles_js.go').read_text()
     drawings = (upstream/'engine/src/bop_sheets_js.go').read_text()
     sheets = sheet_catalog()
-    folder = upstream/'bop-ui/cels'
+    folder = upstream/PUBLISHED_CELS
     previews = json.loads((folder/'index.json').read_text())
     motion = json.loads((folder/'motion.json').read_text())
     source = (upstream/'engine/src/bop_motion_js.go').read_text()
