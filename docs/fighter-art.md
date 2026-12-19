@@ -10,19 +10,19 @@ The nominal standing height is 88 units at a width of 320, up from 71. Visible b
 
 ## Luffy (Egghead) in combat
 
-The motion pack remasters the supplied animation using [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0). Inference ran offline on color and alpha separately at 4×. The final WebP pages use different resolutions according to pose size. Linked sprites reuse the same pixels. The browser runs no neural network.
+Enhanced sprites use a combat atlas built from the supplied fighter and AI-assisted redraws. The pack maps 1,801 sprite IDs to illustrated poses or composites. The longest attacks join an illustrated body to the original extended limb path, preserving its reach and direction. Another 75 IDs retain their previous effects, silhouettes and cut-in artwork. The earlier [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) remaster supplies those entries and parts of the composites.
 
-The pack covers 1,876 sprite IDs in 702 complete AIR actions. That includes the normal stance, movement, attacks, damage poses, transformations and summoned bodies. The remaining 225 actions include visual effects, cut-ins and unresolved source IDs. They retain native rendering. The separate illustration inventory below counts newly drawn frames only.
+All 702 AIR actions that use this pack retain their source timing, original sprite IDs, anchors and collision boxes. Coverage includes movement, guards, attacks, taking damage, abilities, transformations and helpers. The other 225 nonempty actions use native rendering and include separate effects, cut-ins and unresolved source IDs. The game keeps the original inactive hold at the end of action 305 to match its extended hurt box.
 
 The compiler checks the original SFF digest against `tools/engine/motion/luffy/atlas.json` before publishing the pack. Each frame row records the group and number, original canvas size, visible rectangle, page number and destination rectangle. Both rectangles use left, top, width and height. The renderer looks up the actual sprite after remapping, including linked poses, so timing and facing stay tied to the source. A palette override keeps indexed rendering.
 
-The optional 30 pages total about 20 MiB. They start loading for a selected fighter and use the existing service worker cache. At most three pages are resident as WebGL textures at once. If a page is missing when combat starts, the entire round uses the standard contour renderer. An already loaded pack can play through introductions. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
+The optional 31 WebP pages total about 22.3 MiB. Character selection starts loading the pack. Confirming a match in the fighter picker waits up to eight seconds for the selected pages to decode. At most three pages are resident as WebGL textures at once. If a page is missing when combat starts, the entire round uses the standard contour renderer. An already loaded pack can play through introductions. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
 
 ## What is illustrated
 
 The [fighter inventory](illustration-coverage.csv) covers 70,238 distinct nonempty actions and 308,226 sprite references, counted once per fighter and sprite ID. The source includes effects, helpers, reused poses and animations that never draw a fighter. These counts describe the material to review. They cannot predict an exact number of drawings needed.
 
-The source artwork in this branch consists of 812 stance drawings plus 32 attack drawings across six fighters. These are AI-assisted redraws from the supplied game assets. **No complete illustrated moveset is enabled in combat.** The build keeps partial sets out of the combat registry to prevent a jump in detail at the start of an attack.
+The separate action-sheet library contains 812 stance drawings and 32 attack drawings across six fighters. Its coverage report counts whole sets submitted through that library. Luffy uses the sprite-ID motion atlas described above, which the compiler publishes separately. The build keeps partial action-sheet sets out of combat.
 
 ### Luffy · action 200
 

@@ -2068,10 +2068,21 @@ function quickPicker(){
   const ids=[homeA,homeB];
   if(homeRules.team!=='single')ids.push(...homeRules.partners);
   const keys=ids.map(id=>findHomeFighter(id).key);
+  const command=homeMatchCommand();
   if(preview&&!await ensureFighters(keys))return;
   if(preview&&!await prepareArenas([homeRules.stage]))return;
-  void window.BOPLive?.warmMotion(keys,true);
-  homeSend(homeMatchCommand());
+  if(!launch.isConnected||launch.disabled||homeMatchCommand()!==command)return;
+  launch.disabled=true;
+  launch.setAttribute('aria-busy','true');
+  launch.textContent='Loading fighters…';
+  try{
+   await window.BOPLive?.prepareMotion?.(keys);
+   if(launch.isConnected&&homeMatchReady()&&homeMatchCommand()===command)homeSend(command);
+  }finally{
+   launch.removeAttribute('aria-busy');
+   launch.textContent=launchText[homeMode]||'Start fight';
+   launch.disabled=!homeMatchReady();
+  }
  },'primary');
  const random=button('Random fighters',async()=>{
   if(!homeRoster.length)return;
@@ -2109,7 +2120,7 @@ function quickPicker(){
    check.textContent=['✓','P1','P2','1+2'][index];
    b.dataset.side=['','one','two','both'][index];
   }
-  launch.disabled=!ready;
+  launch.disabled=!ready||launch.hasAttribute('aria-busy');
   const configured=hasCustomRules(homeRules);
   rulesSummary.hidden=!configured;
   rulesSummary.textContent=configured?describeRules(homeRules):'';

@@ -524,11 +524,10 @@ def main():
             BOPShowHome();
         }""")
         check_menu(page)
-        page.evaluate("BOPLive.warmMotion(['pain','pain'],true)")
-        assert page.evaluate('''async () => {
+        page.evaluate("BOPLive.prepareMotion(['pain','pain'])")
+        assert page.evaluate('''() => {
             const image=BOPMotionImage('pain-0.webp');
-            await image.decode();
-            return image.naturalWidth>0 && !BOPMotionImage('pain-0.webp');
+            return image.complete && image.naturalWidth>0 && !BOPMotionImage('pain-0.webp');
         }''')
         check_living_arenas(page)
         check_portrait_art(page)
