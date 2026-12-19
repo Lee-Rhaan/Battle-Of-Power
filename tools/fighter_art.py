@@ -9,6 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 ACCENTS = ROOT / 'engine/fighter_accents.json'
 CELS = ROOT / 'engine/cels'
+PUBLISHED_CELS = 'bop-ui/cels'
+GO_PACKAGE = 'package main'
 
 
 def lz5_pixels(payload, count):
@@ -142,9 +144,9 @@ def compile_sheets(upstream, roster, report):
     """Match complete actions to AIR IDs and publish only installed sheets."""
     import hashlib
     sheets = sheet_catalog()
-    folder = upstream/'bop-ui/cels'
+    folder = upstream/PUBLISHED_CELS
     folder.mkdir(parents=True, exist_ok=True)
-    lines = ['package main', 'var bopSheets = map[string]map[int32]bopSheet{']
+    lines = [GO_PACKAGE, 'var bopSheets = map[string]map[int32]bopSheet{']
     previews = {}
     for key in sorted(roster.intersection(sheets)):
         if not re.fullmatch(r'[a-z0-9_-]+', key):
@@ -236,13 +238,76 @@ def sheet_catalog():
     return json.loads((CELS/'sheets.json').read_text())
 
 
+MOTION = ROOT / 'engine/motion'
+
+
+def motion_page(path, expected, target):
+    from PIL import Image
+    import hashlib
+    with Image.open(path, formats=['WEBP']) as page:
+        if list(page.size) != expected or max(expected) > 2048 or page.mode != 'RGBA' or page.is_animated:
+            raise ValueError('Invalid motion page ' + str(path))
+        page.verify()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    name = f'{path.parent.name}-motion-{path.stem}-{digest}.webp'
+    shutil.copyfile(path, target/name)
+    return name
+
+
+def motion_frames(atlas):
+    """One entry per SFF ID. Aliases may legitimately share a rectangle."""
+    seen = set()
+    for group, number, w, h, left, top, width, height, page, x, y, dx, dy in atlas['frames']:
+        pair = group, number
+        if pair in seen or not 0 <= page < len(atlas['pages']):
+            raise ValueError('Duplicate sprite or unknown motion page')
+        seen.add(pair)
+        bw, bh = atlas['pages'][page]
+        if min(left, top, x, y) < 0 or min(width, height, dx, dy) < 1:
+            raise ValueError('Invalid motion rectangle')
+        if left + width > w or top + height > h or x + dx > bw or y + dy > bh:
+            raise ValueError('Motion rectangle exceeds its page or source canvas')
+        region = ((x+.5)/bw, (y+.5)/bh, (dx-1)/bw, (dy-1)/bh)
+        uv = ','.join(f'{v:.8f}' for v in region)
+        yield (f'{{{group},{number}}}:{{{page},[4]float32{{{uv}}},'
+               f'[6]float32{{{w},{h},{left},{top},{width},{height}}}}},')
+
+
+def compile_motion(upstream, report):
+    """Match the original sprite file before publishing pose-preserving remasters."""
+    target = upstream/PUBLISHED_CELS
+    catalog = {}
+    lines = [GO_PACKAGE, 'var bopMotion = map[string]bopAtlas{']
+    for manifest in sorted(MOTION.glob('*/atlas.json')):
+        key = manifest.parent.name
+        if key not in report or report[key].get('coverage', {}).get('ready'):
+            continue
+        atlas = json.loads(manifest.read_text())
+        if atlas['sff'] != report[key].get('sourceDigest'):
+            print(f'Skipping {key} motion art for a different sprite archive')
+            continue
+        pages = [motion_page(manifest.parent/f'{i}.webp', size, target)
+                 for i, size in enumerate(atlas['pages'])]
+        if not pages or not atlas['frames']:
+            raise ValueError('Empty motion set for ' + key)
+        catalog[key] = pages
+        report[key]['motion'] = {'pages': pages, 'sprites': len(atlas['frames'])}
+        files = ','.join(map(json.dumps, pages))
+        lines.append(f'{json.dumps(key)}:{{[]string{{{files}}},map[[2]uint16]bopPose{{')
+        lines.extend(motion_frames(atlas))
+        lines.append('}},')
+    lines.append('}')
+    (target/'motion.json').write_text(json.dumps(catalog, separators=(',', ':')))
+    (upstream/'engine/src/bop_motion_js.go').write_text('\n'.join(lines)+'\n')
+
+
 def compile_roster(upstream, roster, scales):
     """Compile from the installed roster so future imports follow the same path."""
     if not roster or set(scales) != set(roster):
         raise ValueError('Fighter art coverage differs from installed roster')
     accents = json.loads(ACCENTS.read_text())
     report = {}
-    lines = ['package main', 'var bopFighterArt = map[string]bopProfile{']
+    lines = [GO_PACKAGE, 'var bopFighterArt = map[string]bopProfile{']
     for key in sorted(roster):
         info = scales[key]['art']
         material = profile(info['height'], info['sample'], accents.get(key))
@@ -255,6 +320,7 @@ def compile_roster(upstream, roster, scales):
     lines.append('}')
     (upstream/'engine/src/bop_fighter_profiles_js.go').write_text('\n'.join(lines)+'\n')
     compile_sheets(upstream, set(roster), report)
+    compile_motion(upstream, report)
     (upstream/'bop-fighter-art.json').write_text(json.dumps(report, indent=2)+'\n')
     samples = sum(row['sample'] is not None for row in report.values())
     print(f'Fighter art: {len(report)} profiles, {samples} sampled palettes, '
@@ -285,8 +351,15 @@ def verify(upstream, table=None):
     generated = (upstream/'engine/src/bop_fighter_profiles_js.go').read_text()
     drawings = (upstream/'engine/src/bop_sheets_js.go').read_text()
     sheets = sheet_catalog()
-    folder = upstream/'bop-ui/cels'
+    folder = upstream/PUBLISHED_CELS
     previews = json.loads((folder/'index.json').read_text())
+    motion = json.loads((folder/'motion.json').read_text())
+    source = (upstream/'engine/src/bop_motion_js.go').read_text()
+    for key, pages in motion.items():
+        info = report[key]['motion']
+        if (info['pages'] != pages or info['sprites'] < 1 or
+                any(name not in source or not (folder/name).is_file() for name in pages)):
+            raise ValueError('Incomplete motion set for ' + key)
     for key, row in report.items():
         ready = row.get('coverage', {}).get('ready', False)
         if ready != (json.dumps(key) + ':' in drawings):

@@ -159,7 +159,7 @@ boundlow = 0
 verticalfollow = .85
 floortension = 200
 tension = 200
-zoomin = 1.18
+zoomin = 1.06
 zoomout = .92
 
 [PlayerInfo]
@@ -194,9 +194,9 @@ spr = {filename}.sff
 [BG Panorama]
 type = normal
 spriteno = 0,0
-start = 0,-112
-scalestart = 1.7,1.93
-delta = .18,.04
+start = 0,-84
+scalestart = 1.52,1.73
+delta = .14,.04
 mask = 0
 
 [BG Platform]

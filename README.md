@@ -13,7 +13,7 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 
 ## Fighter visuals
 
-Character selection previews all 203 fighters with illustrated stances. In **Settings → Cinematic director**, select **Enhanced sprites** for contour reconstruction and battle lighting, or **Classic sprites** for the original look. Fights use one style throughout. The [art and animation inventory](docs/fighter-art.md) shows which moves have new drawings and how the build handles incomplete sets.
+Character selection previews all 203 fighters with illustrated stances. In **Settings → Cinematic director**, select **Enhanced sprites** for contour reconstruction and battle lighting, or **Classic sprites** for the original look. Enhanced mode also loads a higher-resolution combat set for Luffy (Egghead) when available. Its first download is about 20 MiB. The [art and animation inventory](docs/fighter-art.md) shows which moves have new drawings and how the build handles incomplete sets.
 
 ## Living arenas
 
@@ -21,7 +21,7 @@ The expansion adds ten locations each for Dragon Ball, Naruto, One Piece, Bleach
 
 On Balanced and Cinematic, watch the sky during a clash. Flocks scatter, lanterns sway and passing craft change course. Heavy hits can shatter nearby lamps, signs and crystals. Damage stays in the arena between rounds and clears at the next match. These are visual effects and do not change collision or damage. Performance and reduced motion turn them off.
 
-Illustrated stages zoom in for close exchanges. Selected light and heavy fighters have individual size targets. The browser smooths indexed sprites after looking up their palette colors. Cinematic mode also trails fast aerial movement.
+The portrait camera holds each painting steady as fighters close in. On Balanced and Cinematic, look beneath the platform for shoals, diving birds, rising lanterns and passing traffic. Fighters scale from a standing height of 88 units on a 320-unit stage, with individual adjustments for lighter and heavier builds. The browser smooths indexed sprites after looking up their palette colors. Cinematic mode also trails fast aerial movement.
 
 CPU opponents recognize repeated attack openings. Vary your approach to keep them from anticipating another rush or ranged attack.
 

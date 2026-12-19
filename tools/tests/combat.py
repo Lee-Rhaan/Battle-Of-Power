@@ -81,7 +81,7 @@ class CombatTests(unittest.TestCase):
         self.assertTrue(art['coverage'](poses, sizes, poses)['ready'])
         sizes[(8000, 12)] = (200, 200)
         self.assertFalse(art['coverage'](poses, sizes, poses)['ready'])
-        self.assertEqual(bop['BOP_REFERENCE_HEIGHT'], 71)
+        self.assertEqual(bop['BOP_REFERENCE_HEIGHT'], 88)
         self.assertLess(bop['BOP_HEIGHT_FACTORS']['chopper_mikel'], 1)
         self.assertGreater(bop['BOP_HEIGHT_FACTORS']['kaido'], 1)
 
@@ -91,6 +91,37 @@ class CombatTests(unittest.TestCase):
         air = '[Begin Action 0]\n0,1,0,0,4\n[Begin Action 200]\n200,12,0,0,3'
         with self.assertRaisesRegex(ValueError, 'action 200'):
             art['measure_actions']('luffy', air, sizes, {}, lambda _: None)
+
+    def test_luffy_motion_assets(self):
+        art = bop['fighter_art']()
+        atlas = json.loads((art['MOTION']/'luffy/atlas.json').read_text())
+        (self.root/'engine/src').mkdir(parents=True)
+        folder = self.root/'bop-ui/cels'
+        folder.mkdir(parents=True)
+        report = {'luffy': dict(sourceDigest='different archive')}
+        art['compile_motion'](self.root, report)
+        self.assertEqual(json.loads((folder/'motion.json').read_text()), {})
+        report['luffy']['sourceDigest'] = atlas['sff']
+        art['compile_motion'](self.root, report)
+        self.assertEqual(report['luffy']['motion']['sprites'], 1876)
+        catalog = json.loads((folder/'motion.json').read_text())
+        self.assertTrue(all((folder/name).is_file() for name in catalog['luffy']))
+        poses = {(row[0], row[1]) for row in atlas['frames']}
+        for pose in ((0, 1), (200, 12), (5300, 3), (0, 706), (0, 1689)):
+            self.assertIn(pose, poses)
+
+    def test_motion_rectangles_preserve_source_padding_and_reject_bleed(self):
+        frames = bop['fighter_art']()['motion_frames']
+        row = [1, 2, 24, 32, 3, 4, 19, 25, 0, 8, 10, 38, 50]
+        atlas = dict(pages=[[48, 64]], frames=[row])
+        self.assertIn('{24,32,3,4,19,25}', next(frames(atlas)))
+        for index, invalid in [(4, 6), (8, -1), (9, 11), (12, 55)]:
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                atlas['frames'] = [row[:index] + [invalid] + row[index+1:]]
+                list(frames(atlas))
+        atlas['frames'] = [row, row]
+        with self.assertRaises(ValueError):
+            list(frames(atlas))
 
     def test_fighter_palette_ignores_transparent_padding(self):
         from PIL import Image

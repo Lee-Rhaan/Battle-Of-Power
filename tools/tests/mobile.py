@@ -22,8 +22,10 @@ def serve(route):
             '<body><script src="bop-assets.js"></script></body></html>'))
     elif path == 'bop-assets.js':
         route.fulfill(path=ROOT / path)
-    elif path == '03.webp':
+    elif len(path) == 7 and path[:2].isdigit() and path.endswith('.webp'):
         route.fulfill(path=ROOT / 'tools/venues/portrait' / path)
+    elif path == 'bop-ui/cels/motion.json':
+        route.fulfill(json={'pain': ['pain-0.webp']})
     elif path == 'bop-ui/cels/index.json':
         cels = ROOT / 'tools/engine/cels'
         sheets = json.loads((cels/'sheets.json').read_text())
@@ -311,13 +313,15 @@ def check_menu(page):
                 const transform=image.style.transform;
                 project(0,635,1,.0001);
                 if(image.style.transform!==transform)return false;
+                const [,zoomX,zoomY,zoomWidth]=project(0,635,1.06,0);
+                if(zoomX!==left||zoomY!==top||zoomWidth!==w)return false;
                 const [,shakeX,shakeY,shakeWidth]=project(0,651,1,12);
                 const [,pan,up,width,height]=project(210,740,.85,8);
                 const box=image.getBoundingClientRect();
                 const px=innerWidth/1280;
                 return image.naturalWidth>=800 && image.naturalHeight>=1600 &&
                     shakeWidth===w && shakeX===left-12 && shakeY===top+16 &&
-                    left!==pan && w!==width && Math.abs(up+foot*height-740)<.01 &&
+                    left!==pan && width>=1280 && Math.abs(up+foot*height-740)<.01 &&
                     Math.abs(box.x-pan*px)<1 && Math.abs(box.y-innerHeight/2-(up-360)*px)<1 &&
                     box.top<=0 && box.bottom>=innerHeight &&
                     !BOPPortraitFrame('High Seas',0,635,1,0,1);
@@ -446,6 +450,45 @@ def check_living_arenas(page):
     assert names == [name for name, _ in scenes]
 
 
+def check_portrait_art(page):
+    page.set_viewport_size(dict(width=591, height=1280))
+    page.evaluate("""async () => {
+        const cinema = window.BOPCinema;
+        const state = cinema.setup({music:false,replay:false});
+        const game = document.createElement('canvas');
+        document.body.append(game);
+        cinema.attach(state,game,game);
+        const canvas = document.createElement('canvas');
+        canvas.width=256;canvas.height=556;
+        const ctx=canvas.getContext('2d');
+        ctx.setTransform(.2,0,0,.2,0,206);
+        state.padding=1030;
+        for(const [name] of cinema.themes){
+            cinema.update(state,[],[1,2,60,0,0,2,2],name,[640,635,4,0],1000,1,0);
+            const project=(pan,ground,zoom)=>BOPPortraitFrame(name,pan,ground,zoom,0,1);
+            for(let retry=0;!state.projection && retry<100;retry++)
+                await new Promise(resolve=>setTimeout(resolve,20));
+            if(!state.projection||!state.life.below)throw Error('Missing scenery in '+name);
+            const [,left,top,w,h]=project(0,635,.92);
+            const foot=(635-top)/h;
+            if(w>1560||project(0,635,1.06)[3]!==w)
+                throw Error('Excess opening crop in '+name+' '+w);
+            for(const [pan,ground] of [[-500,595],[0,635],[500,890]]){
+                const [,x,y,width,height]=project(pan,ground,1);
+                if(x>0||x+width<1280||y> -1027||y+height<1747||
+                   Math.abs(y+foot*height-ground)>.01)
+                    throw Error('Uncovered frame or drifting floor in '+name);
+            }
+            cinema.paint(ctx,state,1250,1);
+            const pixels=ctx.getImageData(0,415,256,140).data;
+            if(!pixels.some((v,i)=>i%4===3 && v>0))throw Error('Empty foreground in '+name);
+            ctx.clearRect(0,-1030,1280,2780);
+        }
+        cinema.stop(state);
+        game.remove();
+    }""")
+
+
 def main():
     keys = ['pain', 'shanks']
     keys += sorted(p.stem for p in ART.glob('*.webp') if p.stem not in keys)
@@ -467,8 +510,7 @@ def main():
             BOPAssets.installedArenas = async () => new Set(maps);
             BOPAssets.arenaPlan = async keys => ({arena:true,keys,total:keys.every(k=>maps.has(k))?0:1});
             BOPAssets.arenaArt = async key => {
-                if(key!=='bop-3')throw Error('Unexpected arena '+key);
-                return (await fetch('/03.webp')).blob();
+                return (await fetch('/'+key.slice(4).padStart(2,'0')+'.webp')).blob();
             };
             BOPAssets.installedFighters = async () => new Set(saved);
             BOPAssets.fighterPlan = async keys => ({keys, total:keys.every(k => saved.has(k)) ? 0 : 1});
@@ -482,7 +524,14 @@ def main():
             BOPShowHome();
         }""")
         check_menu(page)
+        page.evaluate("BOPLive.warmMotion(['pain','pain'],true)")
+        assert page.evaluate('''async () => {
+            const image=BOPMotionImage('pain-0.webp');
+            await image.decode();
+            return image.naturalWidth>0 && !BOPMotionImage('pain-0.webp');
+        }''')
         check_living_arenas(page)
+        check_portrait_art(page)
         assert not errors, errors
         browser.close()
     print(f'Mobile menus passed across {len(SIZES)} viewport sizes and {len(keys)} fighters')

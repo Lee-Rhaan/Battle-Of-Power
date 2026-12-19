@@ -31,7 +31,88 @@ type bopUpload struct {
 
 var bopUploads = make(map[string]*bopUpload)
 
+// Motion pages contain the same silhouettes, costumes and poses as the
+// original archive. Look them up after RemapSprite, including helper bodies.
+type bopPose struct {
+	page   int
+	uv     [4]float32
+	source [6]float32 // full width/height, crop left/top, visible width/height
+}
+
+type bopAtlas struct {
+	pages  []string
+	frames map[[2]uint16]bopPose
+}
+
+func bopMotionPose(c *Char, draw *SpriteData) (string, bopPose) {
+	anim := draw.anim
+	if anim == nil || anim.spr == nil || anim.sff != c.gi().sff {
+		return "", bopPose{}
+	}
+	key := bop33Key(c.gi().def)
+	if !bopLineup[key] {
+		return "", bopPose{}
+	}
+	spr := anim.spr
+	atlas := bopMotion[key]
+	pose, ok := atlas.frames[[2]uint16{spr.Group, spr.Number}]
+	if !ok {
+		return "", bopPose{}
+	}
+	// An alternate color map may itself be a transformation. Preserve the
+	// indexed shader in that case instead of baking in the default palette.
+	idx := spr.palidx
+	if draw.pfx != nil && idx >= 0 && idx < len(draw.pfx.remap) && draw.pfx.remap[idx] != idx {
+		return "", bopPose{}
+	}
+	return atlas.pages[pose.page], pose
+}
+
+func bopApplyMotion(rp *RenderParams, file string, pose bopPose) {
+	body := pose.source
+	w, h := float32(rp.size[0]), float32(rp.size[1])
+	original := w == body[0] && h == body[1]
+	// The lossless SFF crop can move the origin before the draw call.
+	if !original && (w != body[4] || h != body[5]) {
+		return
+	}
+	texture := bopSheetTexture(file)
+	if texture == nil {
+		return
+	}
+	if original {
+		rp.x += rp.xts * body[2]
+		rp.y -= rp.ys * body[3]
+		rp.xts *= body[4] / w
+		rp.xbs *= body[4] / w
+		rp.ys *= body[5] / h
+	}
+	rp.tex, rp.paltex, rp.mask, rp.bopUV = texture, nil, 0, pose.uv
+}
+
+// Keep only three adjacent pages in GPU memory. A whole moveset at full
+// resolution can be much larger than the mobile WebGL texture budget.
+var bopRecent []*bopUpload
+
+func bopTouchPage(page *bopUpload) {
+	for i, item := range bopRecent {
+		if item == page {
+			copy(bopRecent[i:], bopRecent[i+1:])
+			bopRecent[len(bopRecent)-1] = page
+			return
+		}
+	}
+	if len(bopRecent) == 3 {
+		old := bopRecent[0]
+		glDeleteTexture(old.texture.handle)
+		old.texture = nil
+		bopRecent = bopRecent[1:]
+	}
+	bopRecent = append(bopRecent, page)
+}
+
 func bopReleaseArt() {
+	bopRecent = nil
 	bopArtActive, bopHD = false, false
 	clear(bopFlashes[:])
 	for _, entry := range bopUploads {
@@ -64,24 +145,34 @@ func bopChooseArt(s *System) {
 		}
 		key := bop33Key(team[0].gi().def)
 		sheets := bopSheets[key]
-		ready := len(sheets) != 0
-		for _, sheet := range sheets {
-			if !bopRequestSheet(sheet.file) {
-				ready = false
-			}
+		pages := bopMotion[key].pages
+		ready := len(sheets)+len(pages) != 0
+		for _, file := range pages {
+			ready = bopRequestSheet(file) && ready
 		}
-		// Until active play, all fighters retain their native intro art.
-		bopLineup[key] = ready && bopRound == s.round
+		for _, sheet := range sheets {
+			ready = bopRequestSheet(sheet.file) && ready
+		}
+		// An already warm set can play from the first frame. Never change
+		// an intro in progress or revert to its source on later rounds.
+		enabled, seen := bopLineup[key]
+		bopLineup[key] = ready && (!seen || enabled || bopRound == s.round)
 	}
 }
 
 func bopRequestSheet(file string) bool {
 	entry := bopUploads[file]
 	if entry == nil {
-		entry = &bopUpload{image: js.Global().Get("Image").New()}
-		entry.image.Set("src", "bop-ui/cels/"+file)
+		image := js.Undefined()
+		if lookup := js.Global().Get("BOPMotionImage"); lookup.Type() == js.TypeFunction {
+			image = lookup.Invoke(file)
+		}
+		if !image.Truthy() {
+			image = js.Global().Get("Image").New()
+			image.Set("src", "bop-ui/cels/"+file)
+		}
+		entry = &bopUpload{image: image}
 		bopUploads[file] = entry
-		return false
 	}
 	return entry.image.Get("complete").Bool() && entry.image.Get("naturalWidth").Int() > 0
 }
@@ -92,6 +183,7 @@ func bopSheetTexture(file string) *Texture_WebGL2 {
 		return nil
 	}
 	if entry.texture != nil {
+		bopTouchPage(entry)
 		return entry.texture
 	}
 	if !entry.image.Get("complete").Bool() {
@@ -103,6 +195,7 @@ func bopSheetTexture(file string) *Texture_WebGL2 {
 	}
 	entry.texture = gfx.newTexture(int32(w), int32(h), 32, true).(*Texture_WebGL2)
 	entry.texture.SetDataFromTexImageSource(entry.image)
+	bopTouchPage(entry)
 	return entry.texture
 }
 
@@ -121,11 +214,18 @@ func bopHasSheet(c *Char, sprite *SpriteData) bool {
 // Place the new silhouette on the visible native body, after facing has
 // been applied but before viewport culling and portrait HUD measurement.
 func bopPrepareCel(rp *RenderParams) {
-	if !bopHD || rp.customShader.name != "" || rp.bopDraw == nil || rp.bopDraw.bopEffect {
+	if !bopHD || rp.customShader.name != "" {
 		return
 	}
 	c := bopSubject(rp)
-	if c == nil || !bopHasSheet(c, rp.bopDraw) {
+	if c == nil {
+		return
+	}
+	if file, pose := bopMotionPose(c, rp.bopDraw); file != "" {
+		bopApplyMotion(rp, file, pose)
+		return
+	}
+	if !bopHasSheet(c, rp.bopDraw) {
 		return
 	}
 	anim := rp.bopDraw.anim
