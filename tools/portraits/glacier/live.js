@@ -47,7 +47,7 @@ function settings(content){
  group('Arena lighting','light',lights,light,i=>light=i);
  group('Adaptive music','score',switches,music,i=>music=i);
  group('Instant replay','replay',switches,replay,i=>replay=i);
- content.append(el('small','cup-muted','Enhanced sprites include illustrated combat animations for Luffy (Egghead) and lighting and contour effects for the roster. Performance mode uses classic sprites. Reduced motion disables replays and camera effects.'));
+ content.append(el('small','cup-muted','Enhanced sprites include remastered One Piece combat poses, illustrated Egghead Luffy animations and lighting for the full roster. Performance mode uses classic sprites. Reduced motion disables replays and camera effects.'));
 }
 let drawingIndex;
 // Keep compressed rows off the GPU. WebGL copies a pose synchronously,
@@ -153,7 +153,7 @@ async function warmMotion(keys,committed=false){
   return;
  }
  try{
-  motionCatalog??=fetch('bop-ui/cels/motion.json').then(response=>response.json());
+  motionCatalog??=fetch('bop-ui/cels/motion.json',{cache:'no-cache'}).then(response=>response.json());
   const catalog=await motionCatalog;
   if(current!==selection)return;
   const files=new Set(keys.flatMap(key=>catalog[key]||[]));

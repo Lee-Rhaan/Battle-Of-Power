@@ -4,6 +4,7 @@ from functools import lru_cache
 import math
 import re
 import shutil
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -255,20 +256,22 @@ def motion_page(path, expected, target):
 
 
 def motion_frames(atlas):
-    """One entry per SFF ID. Aliases may legitimately share a rectangle."""
+    """Sorted fixed-width records for bopAtlas.pose. Aliases can share a rectangle."""
     seen = set()
-    for group, number, w, h, left, top, width, height, page, x, y, dx, dy in atlas['frames']:
+    for row in sorted(atlas['frames']):
+        if len(row) != 13 or not all(type(v) is int and 0 <= v <= 65535 for v in row):
+            raise ValueError('Invalid motion record')
+        group, number, w, h, left, top, width, height, page, x, y, dx, dy = row
         pair = group, number
         if pair in seen or not 0 <= page < len(atlas['pages']):
             raise ValueError('Duplicate sprite or unknown motion page')
         seen.add(pair)
         bw, bh = atlas['pages'][page]
-        if min(left, top, x, y) < 0 or min(width, height, dx, dy) < 1:
+        if min(width, height, dx, dy) < 1:
             raise ValueError('Invalid motion rectangle')
         if left + width > w or top + height > h or x + dx > bw or y + dy > bh:
             raise ValueError('Motion rectangle exceeds its page or source canvas')
-        yield (f'{{{group},{number}}}:{{{page},[4]int32{{{x},{y},{dx},{dy}}},'
-               f'[6]float32{{{w},{h},{left},{top},{width},{height}}}}},')
+        yield struct.pack('>13H', *row)
 
 
 def compile_motion(upstream, report):
@@ -291,9 +294,11 @@ def compile_motion(upstream, report):
         catalog[key] = pages
         report[key]['motion'] = {'pages': pages, 'sprites': len(atlas['frames'])}
         files = ','.join(map(json.dumps, pages))
-        lines.append(f'{json.dumps(key)}:{{[]string{{{files}}},map[[2]uint16]bopPose{{')
-        lines.extend(motion_frames(atlas))
-        lines.append('}},')
+        # Store the index in the WASM data section. Avoid allocating one map
+        # per fighter and thousands of map entries before the game starts.
+        table = b''.join(motion_frames(atlas))
+        escaped = ''.join(f'\\x{byte:02x}' for byte in table)
+        lines.append(f'{json.dumps(key)}:{{[]string{{{files}}},"{escaped}"}},')
     lines.append('}')
     (target/'motion.json').write_text(json.dumps(catalog, separators=(',', ':')))
     (upstream/'engine/src/bop_motion_js.go').write_text('\n'.join(lines)+'\n')

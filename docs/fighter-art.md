@@ -8,6 +8,20 @@ In a fight, **Enhanced sprites** treats the fighter's native animation consisten
 
 The nominal standing height is 88 units at a width of 320, up from 71. Visible body bounds exclude transparent padding. Individual factors put Chopper at 72.16, Broly at 98.56 and Kaido at 101.2. The existing scaling pass adjusts the sprite and literal world anchors together.
 
+## One Piece combat remasters
+
+Version 7.1.0 adds motion artwork for the 43 active One Piece fighters beyond Egghead Luffy, including the alternate roster versions. Across 6,149 animation actions, at least one frame uses the new artwork. The 11,349 sprite IDs share 10,302 distinct poses. The comparison shows the original and packed sprites at matching sizes before arena lighting.
+
+![Punch, staff, suit, sword, Monster Point and dragon poses at the same scale](one-piece-combat.webp)
+
+These are offline remasters of the supplied sprites. [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) reconstructs fine lines on smaller poses. [Anime4K](https://github.com/bloc97/Anime4K) handles edge coverage and larger sprites. Shading follows local highlights and ink boundaries. Very small source sprites retain less detail than Luffy’s illustrated redraws.
+
+The compiler matches the source archive digest and stores each pose as 13 unsigned 16-bit fields sorted by sprite group and number. The engine searches that index after sprite remapping. The original fighter still selects every frame, attack, collision box and transformation. Default external ACT colors can use the remaster. Alternate palette remaps, separate particle effects and other unmapped sprites keep the native renderer.
+
+The 222 new WebP pages total about 148 MiB across the entire batch. Only the selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. The game runs no neural model during a fight. A missing page leaves the set disabled for that round.
+
+For regression checks, include Nami and Sanji’s movement and attacks in sprite group 8805, Sanji’s suit in 61, Chopper’s Monster Point in 300, Bonney’s change in 3004 and Kaido’s dragon in 22202. Check both directions, a palette swap and a rematch. Confirm that thin weapons keep their original reach and that translucent smoke still fades away.
+
 ## Luffy (Egghead) in combat
 
 Enhanced sprites use a combat atlas built from the supplied fighter and AI-assisted redraws. The pack maps 1,756 sprite IDs to illustrated poses or composites. The longest attacks join an illustrated body to the original extended limb path, preserving its reach and direction. Another 120 IDs use source-based remasters for effects, silhouettes, cut-ins and specific attack poses. These include the open hand and closed fist in Giant Hand, the Giant Head sequence, extended limbs and the Gear 5 flurry. Sky Fury uses the same fist for its punches and a separate sandal for the finishing kick. The earlier [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) remaster supplies those entries and parts of the composites.
@@ -54,7 +68,7 @@ The stance lasts 600 game ticks (about 10 seconds at 60 Hz). An attack in progre
 
 The [fighter inventory](illustration-coverage.csv) covers 70,238 distinct nonempty actions and 308,226 sprite references, counted once per fighter and sprite ID. The source includes effects, helpers, reused poses and animations that never draw a fighter. These counts describe the material to review. They cannot predict an exact number of drawings needed.
 
-The separate action-sheet library contains 812 stance drawings and 32 attack drawings across six fighters. Its coverage report counts whole sets submitted through that library. Luffy uses the sprite-ID motion atlas described above, which the compiler publishes separately. The build keeps partial action-sheet sets out of combat.
+The separate action-sheet library contains 812 stance drawings and 32 attack drawings across six fighters. Its coverage report counts whole sets submitted through that library. The compiler publishes the 44 One Piece motion sets separately by sprite ID. The build keeps partial action-sheet sets out of combat.
 
 ### Luffy · action 200
 

@@ -247,15 +247,50 @@ class CombatTests(unittest.TestCase):
         row = [1, 2, 24, 32, 3, 4, 19, 25, 0, 8, 10, 38, 50]
         atlas = dict(pages=[[48, 64]], frames=[row])
         pose = next(frames(atlas))
-        self.assertIn('[4]int32{8,10,38,50}', pose)
-        self.assertIn('{24,32,3,4,19,25}', pose)
-        for index, invalid in [(4, 6), (8, -1), (9, 11), (12, 55)]:
+        self.assertEqual(list(struct.unpack('>13H', pose)), row)
+        atlas['frames'] = [[4, 1, *row[2:]], row, [1, 1, *row[2:]]]
+        self.assertEqual([struct.unpack_from('>HH', p) for p in frames(atlas)],
+                         [(1, 1), (1, 2), (4, 1)])
+        for index, invalid in [(0, 65536), (1, -1), (4, 6), (8, -1), (9, 11), (12, 55)]:
             with self.subTest(index=index), self.assertRaises(ValueError):
                 atlas['frames'] = [row[:index] + [invalid] + row[index+1:]]
                 list(frames(atlas))
         atlas['frames'] = [row, row]
         with self.assertRaises(ValueError):
             list(frames(atlas))
+
+    def test_one_piece_combat_art(self):
+        from PIL import Image
+        art = bop['fighter_art']()
+        names = """
+            ace akainu aokiji_kaiser arlong blackbeard_kuro bonney_v2 brook_inseph
+            brook_shadowmercer buggy captain_morgan chopper_mikel crocodile doflamingo
+            franky_mikel franky_shadowmercer fujitora jinbei_pintax jinbei_wano kaido
+            katakuri kid kizaru_martix kuma law lucci mihawk nami_onigashima rayleigh
+            robin_onigashima roger_kaiser ryokugyu sanji sengoku shanks shiryu
+            smoker_kaiser smoker_mikel usopp_mikel whitebeard whitebeard_prime
+            zoro zoro_d zoro_wano
+        """.split()
+        geometry = []
+        for key in names:
+            folder = art['MOTION'] / key
+            atlas = json.loads((folder / 'atlas.json').read_text())
+            rows = sorted(atlas['frames'])
+            geometry.append([key, atlas['sff'], [r[:8] for r in rows]])
+            self.assertEqual(len(list(art['motion_frames'](atlas))), len(rows))
+            for page, size in enumerate(atlas['pages']):
+                with Image.open(folder / f'{page}.webp') as image:
+                    self.assertEqual(list(image.size), size)
+                    alpha = image.getchannel('A')
+                    for g, n, *_, index, x, y, w, h in rows:
+                        if index == page:
+                            self.assertIsNotNone(alpha.crop((x, y, x+w, y+h)).getbbox(),
+                                                 f'{key} empty pose {g},{n}')
+        # Pin archive bindings, IDs, canvases and visible bounds, independent of
+        # repacking or color edits. Includes Kaido's dragon and group 8805 attacks.
+        encoded = json.dumps(geometry, separators=(',', ':')).encode()
+        self.assertEqual(hashlib.sha256(encoded).hexdigest(),
+                         '7b138de59c44add08e7f6a1a76175e9945231d00cba03bd4ca8b9fcf4234e24a')
 
     def test_fighter_palette_ignores_transparent_padding(self):
         from PIL import Image

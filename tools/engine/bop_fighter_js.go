@@ -4,6 +4,7 @@ package main
 
 import (
 	"container/list"
+	"sort"
 	"syscall/js"
 )
 
@@ -44,7 +45,55 @@ type bopPose struct {
 
 type bopAtlas struct {
 	pages  []string
-	frames map[[2]uint16]bopPose
+	frames string
+}
+
+// fighter_art.motion_frames writes 13 big-endian uint16 fields. Search the
+// immutable table in place, including for linked sprites and afterimages.
+const bopRecordSize = 26
+
+func bopField(row string, column int) uint16 {
+	return uint16(row[2*column])<<8 | uint16(row[2*column+1])
+}
+
+func (atlas bopAtlas) pose(group, number uint16) (bopPose, bool) {
+	count := len(atlas.frames) / bopRecordSize
+	i := sort.Search(count, func(i int) bool {
+		row := atlas.frames[i*bopRecordSize:]
+		g := bopField(row, 0)
+		return g > group || g == group && bopField(row, 1) >= number
+	})
+	if i == count {
+		return bopPose{}, false
+	}
+	row := atlas.frames[i*bopRecordSize:]
+	if bopField(row, 0) != group || bopField(row, 1) != number {
+		return bopPose{}, false
+	}
+	pose := bopPose{page: int(bopField(row, 8))}
+	for j := range pose.source {
+		pose.source[j] = float32(bopField(row, 2+j))
+	}
+	for j := range pose.rect {
+		pose.rect[j] = int32(bopField(row, 9+j))
+	}
+	return pose, true
+}
+
+func bopOriginalPalette(c *Char, draw *SpriteData) bool {
+	idx := draw.anim.spr.palidx
+	if draw.pfx == nil || idx < 0 || idx >= len(draw.pfx.remap) || draw.pfx.remap[idx] == idx {
+		return true
+	}
+	// SFF1 appends external ACT colors and remaps the base body to its
+	// default palette even for player one. Keep alternate costumes indexed.
+	gi := c.gi()
+	if gi.sff.header.Version[0] != 1 || gi.palettedata == nil {
+		return false
+	}
+	base := gi.sff.GetSprite(0, 0)
+	slot, ok := gi.palettedata.palList.PalTable[[2]uint16{1, 1}]
+	return ok && base != nil && base.palidx == idx && draw.pfx.remap[idx] == slot
 }
 
 func bopMotionPose(c *Char, draw *SpriteData) (string, bopPose) {
@@ -58,14 +107,13 @@ func bopMotionPose(c *Char, draw *SpriteData) (string, bopPose) {
 	}
 	spr := anim.spr
 	atlas := bopMotion[key]
-	pose, ok := atlas.frames[[2]uint16{spr.Group, spr.Number}]
+	pose, ok := atlas.pose(spr.Group, spr.Number)
 	if !ok {
 		return "", bopPose{}
 	}
 	// An alternate color map may itself be a transformation. Preserve the
 	// indexed shader in that case instead of baking in the default palette.
-	idx := spr.palidx
-	if draw.pfx != nil && idx >= 0 && idx < len(draw.pfx.remap) && draw.pfx.remap[idx] != idx {
+	if !bopOriginalPalette(c, draw) {
 		return "", bopPose{}
 	}
 	return atlas.pages[pose.page], pose
