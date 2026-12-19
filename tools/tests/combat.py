@@ -1,5 +1,6 @@
 """Offline, asset-free checks of the production combat compiler."""
 from pathlib import Path
+import hashlib
 import json
 import runpy
 import struct
@@ -109,6 +110,25 @@ class CombatTests(unittest.TestCase):
         poses = {(row[0], row[1]) for row in atlas['frames']}
         for pose in ((0, 1), (200, 12), (5300, 3), (0, 706), (0, 1689)):
             self.assertIn(pose, poses)
+
+    def test_luffy_illustrations_preserve_combat_geometry(self):
+        from PIL import Image
+        folder = bop['fighter_art']()['MOTION'] / 'luffy'
+        atlas = json.loads((folder / 'atlas.json').read_text())
+        # Pin only sprite IDs, source dimensions and visible bounds from the
+        # Egghead archive. Texture locations can change on every repack.
+        geometry = sorted(row[:8] for row in atlas['frames'])
+        encoded = json.dumps(geometry, separators=(',', ':')).encode()
+        self.assertEqual(hashlib.sha256(encoded).hexdigest(),
+                         '1af387191b6b634fb4f1865c68835b28a71d50da61eb2d749870464d83315c69')
+        for index, size in enumerate(atlas['pages']):
+            with Image.open(folder / f'{index}.webp') as image:
+                self.assertEqual(list(image.size), size)
+                alpha = image.getchannel('A')
+                for group, number, *_, page, x, y, w, h in atlas['frames']:
+                    if index == page:
+                        self.assertIsNotNone(alpha.crop((x, y, x+w, y+h)).getbbox(),
+                                             f'Empty sprite {group},{number}')
 
     def test_motion_rectangles_preserve_source_padding_and_reject_bleed(self):
         frames = bop['fighter_art']()['motion_frames']

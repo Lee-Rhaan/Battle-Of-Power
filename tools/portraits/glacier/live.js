@@ -47,7 +47,7 @@ function settings(content){
  group('Arena lighting','light',lights,light,i=>light=i);
  group('Adaptive music','score',switches,music,i=>music=i);
  group('Instant replay','replay',switches,replay,i=>replay=i);
- content.append(el('small','cup-muted','Enhanced sprites apply the same lighting and contour treatment to stances, moves and transformations. Performance mode uses classic sprites. Reduced motion disables replays and camera effects.'));
+ content.append(el('small','cup-muted','Enhanced sprites include illustrated combat animations for Luffy (Egghead) and lighting and contour effects for the roster. Performance mode uses classic sprites. Reduced motion disables replays and camera effects.'));
 }
 let drawingIndex;
 // Start fetching only the confirmed lineup, while the game opens the arena.
@@ -75,9 +75,21 @@ async function warmMotion(keys,committed=false){
    image.src='bop-ui/cels/'+file;
    pendingMotion.set(file,image);
   }
+  if(committed)await Promise.all([...pendingMotion.values()].map(image=>image.decode()));
  }catch{
   // The optional art cache may be absent offline.
   motionCatalog=null;
+ }
+}
+// The engine locks a complete set at round start. Bound the wait for both
+// the catalog and the selected pages so an offline miss cannot stall play.
+async function prepareMotion(keys){
+ let timer;
+ try{
+  const timeout=new Promise(resolve=>{timer=setTimeout(resolve,8000);});
+  await Promise.race([warmMotion(keys,true),timeout]);
+ }finally{
+  clearTimeout(timer);
  }
 }
 async function illustrate(slot,key){
@@ -488,5 +500,5 @@ window.BOPArenaFrame=(buffer,names,arena,...view)=>{
 function celebrate(...args){
  window.BOPPodium?.(...args,quality>0&&!motion.matches);
 }
-window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,illustrate,celebrate,warmMotion};
+window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,illustrate,celebrate,warmMotion,prepareMotion};
 })();
