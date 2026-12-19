@@ -13,7 +13,7 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 
 ## Fighter visuals
 
-Character selection previews all 203 fighters with illustrated stances. In **Settings → Cinematic director**, select **Enhanced sprites** for contour reconstruction and battle lighting, or **Classic sprites** for the original look. Enhanced mode also loads a higher-resolution combat set for Luffy (Egghead) when available. Its first download is about 20 MiB. The [art and animation inventory](docs/fighter-art.md) shows which moves have new drawings and how the build handles incomplete sets.
+Character selection previews all 203 fighters with illustrated stances. In **Settings → Cinematic director**, select **Enhanced sprites** for contour reconstruction and battle lighting, or **Classic sprites** for the original look. Enhanced mode also loads a higher-resolution combat set for Luffy (Egghead) when available. Its first download is about 23 MiB. See [Luffy’s special inputs](docs/fighter-art.md#checking-luffys-controls). The [art and animation inventory](docs/fighter-art.md) shows which moves have new drawings and how the build handles incomplete sets.
 
 ## Living arenas
 

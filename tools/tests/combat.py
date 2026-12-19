@@ -121,14 +121,83 @@ class CombatTests(unittest.TestCase):
         encoded = json.dumps(geometry, separators=(',', ':')).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(),
                          '1af387191b6b634fb4f1865c68835b28a71d50da61eb2d749870464d83315c69')
+        # Ordered alpha masks catch a valid but wrong drawing (such as a foot
+        # closing the grab) without tying a pose to a page or lossy RGB values.
+        reviewed = [
+            ('Giant Hand, fist, Sky Fury sandal', 0, 1762, 1764, '682252ad067d46f6cc31'),
+            ('Giant Head', 0, 1753, 1757, '14a978acec46b3921a60'),
+            ('Gigant Stomp', 0, 1558, 1565, 'b970dbb5313e372abdf6'),
+            ('Bajrang Gun reach', 0, 1652, 1655, 'de5fcc1b586e388670ab'),
+            ('Gear 5 flurry', 0, 1749, 1752, 'f4452f0656dfb4b3447d'),
+            ('Gear 5 cloud', 0, 1721, 1725, '53874e5aacbc4a76a45b'),
+            ('Gear 5 spin', 0, 1686, 1688, '43374ec7f8eab95cd1ca'),
+            ('Stretch attacks', 200, 451, 468, 'af458ab95df85e67603d'),
+            ('Gear 4 reach', 300, 162, 165, '6dcd461c5c278ef44903'),
+        ]
+        tracked = {(group, n) for _, group, start, end, _ in reviewed for n in range(start, end+1)}
+        silhouettes = {}
         for index, size in enumerate(atlas['pages']):
             with Image.open(folder / f'{index}.webp') as image:
                 self.assertEqual(list(image.size), size)
                 alpha = image.getchannel('A')
                 for group, number, *_, page, x, y, w, h in atlas['frames']:
                     if index == page:
-                        self.assertIsNotNone(alpha.crop((x, y, x+w, y+h)).getbbox(),
-                                             f'Empty sprite {group},{number}')
+                        crop = alpha.crop((x, y, x+w, y+h))
+                        self.assertIsNotNone(crop.getbbox(), f'Empty sprite {group},{number}')
+                        if (group, number) in tracked:
+                            silhouettes[group, number] = crop.tobytes()
+
+        for move, group, start, end, expected in reviewed:
+            masks = (silhouettes[group, i] for i in range(start, end+1))
+            self.assertEqual(hashlib.sha256(b''.join(masks)).hexdigest()[:20], expected, move)
+
+    def test_luffy_rolls_and_overlapping_buttons(self):
+        command = self.root / 'Luffy Egg Head.cmd'
+        motions = [('Nightmare', 'F', 'x', 1)]
+        for button in 'abcyz':
+            for direction in 'FB':
+                motions.append((direction + button, direction, button, 15))
+        original = ''.join(
+            f'[Command]\nname = "{name}"\ncommand = ~D,D{direction},{direction},{button}\ntime = {time}\n\n'
+            for name, direction, button, time in motions)
+        original += '[Statedef -1]\n'
+        for state, name in [(900, 'BoundMan'), (66300, 'x'), (66315, 'BoundMan'),
+                            (66345, 'SnakeMan'), (70319, 'z'), (71150, 'Ba')]:
+            original += (f'[State -1]\ntype = ChangeState\nvalue = {state}\n'
+                         f'triggerall = command = "{name}"\n')
+            if state == 70319:
+                original += 'triggerall = p2dist x >= 175\n'
+            original += 'triggerall = power >= 1000\ntrigger1 = ctrl\n'
+        command.write_bytes(original.replace('\n', '\r\n').encode())
+        repair = bop['luffy_commands']
+        repair(command)
+        fixed = command.read_text()
+        repair(command)
+        self.assertEqual(fixed, command.read_text())
+        for _, direction, button, _ in motions:
+            self.assertIn(f'~D,D{direction},{direction},{button}\ntime = 15', fixed)
+            self.assertIn(f'~D,{direction},{button}\ntime = 10', fixed)
+        bodies = {bop['_bop25_field'](body, 'value'): body
+                  for _, _, _, kind, _, body in bop['_bop25_blocks'](fixed) if kind == 'state'}
+        for state in ('900', '66300'):
+            self.assertIn('command != "Nightmare"', bodies[state])
+        self.assertIn('command = "Nightmare"', bodies['66315'])
+        self.assertIn('command != "Sword MAX" && command != "Jet Python Left Arm"', bodies['66345'])
+        self.assertIn('statetype = A || p2dist x >= 175', bodies['70319'])
+        self.assertTrue(fixed.endswith(original[original.rindex('[State -1]'):]))
+
+    def test_luffy_fixed_giants_keep_world_offsets(self):
+        self.script.write_text(''.join(
+            f'[Statedef {state}]\nmovetype = A\n[State 0]\ntype = Helper\n'
+            f'stateno = {helper}\npostype = p1\npos = {offset}\n'
+            for state, helper, offset in [(71151, 71152, '0,70'), (71151, 693, '-3,-335'),
+                                          (71505, 71506, '-300+random%700,-185'), (71001, 71003, '70,-6')]))
+        original = self.script.read_bytes()
+        scale = bop['bopscale_geometry']
+        self.assertEqual(scale([self.script], 1.5, 'luffy')['spawnOffsets'], 1)
+        self.assertEqual(self.script.read_bytes(), original.replace(b'70,-6', b'105, -9'))
+        self.script.write_bytes(original)
+        self.assertEqual(scale([self.script], 1.5, 'other')['spawnOffsets'], 4)
 
     def test_motion_rectangles_preserve_source_padding_and_reject_bleed(self):
         frames = bop['fighter_art']()['motion_frames']

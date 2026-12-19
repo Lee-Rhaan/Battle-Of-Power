@@ -5055,8 +5055,65 @@ def bopitachi_selftest():
     print('Itachi Katon state recovery regression passed',flush=True)
 
 
+def luffy_motion(match):
+    """Keep the full roll and accept a short roll sampled without its diagonal."""
+    original, name, diagonal, direction, button = match.group(0, 1, 2, 3, 4)
+    if diagonal != 'D' + direction:
+        raise ValueError('Unexpected Luffy motion for ' + name)
+    if name == 'Nightmare':
+        original = _bop25_set(original, 'time', '15')
+    return (original + '\n\n[Command]\nname = "' + name + '"\n'
+            f'command = ~D,{direction},{button}\ntime = 10')
+
+
+def luffy_player_route(target, body):
+    # Plain X and Y supers precede directional moves on the same button.
+    if target in ('900', '66300'):
+        return _bop25_gate(body, 'command != "Nightmare"')
+    if target == '66345':
+        return _bop25_gate(body, 'command != "Sword MAX" && command != "Jet Python Left Arm"')
+    if target == '66315':
+        return body.replace('command = "BoundMan"', 'command = "Nightmare"')
+    if target == '70319':
+        # The close variant 70318 is ground-only. Cover the gap in air.
+        return body.replace('p2dist x >= 175', 'statetype = A || p2dist x >= 175')
+    return body
+
+
+def luffy_commands(path):
+    """Repair the installed Egghead player controls after CPU route extraction."""
+    text = path.read_text(encoding='latin1')
+    if '; BOP Egghead controls' in text:
+        return
+    pattern = (r'(?im)^\[command\]\nname = "([^"\n]+)"\n'
+               r'command = ~D,(D[FB]),([FB]),([abcxyz])\ntime = \d+$')
+    text, count = re.subn(pattern, luffy_motion, text)
+    if count != 11:
+        raise ValueError('Review changed Egghead quarter-circle commands')
+    changed = set()
+    parts = ['; BOP Egghead controls\n']
+    last = 0
+    for start, end, state, kind, header, body in _bop25_blocks(text):
+        if state != -1 or kind != 'state' or _bop25_field(body, 'type').lower() != 'changestate':
+            continue
+        target = _bop25_field(body, 'value')
+        updated = luffy_player_route(target, body)
+        if updated != body:
+            changed.add(target)
+        parts.extend((text[last:start], header, updated))
+        last = end
+    if changed != {'900', '66300', '66315', '66345', '70319'}:
+        raise ValueError('Review changed Egghead player routes')
+    path.write_text(''.join(parts) + text[last:], encoding='latin1')
+
+
 def bop41_character_repairs(key,files,insertion,r):
     repairs=[]
+    if key == 'luffy':
+        for path in files:
+            if path.name.casefold() == 'luffy egg head.cmd':
+                luffy_commands(path)
+                repairs.append('Egghead directional inputs, Nightmare, Ultra Slash and airborne down Z')
     if key=='itachi':
         bopitachi_katon_source(files,insertion)
         repairs.append('Katon state 480: bounded own-state CPU recovery after 240 ticks')
@@ -7800,6 +7857,9 @@ def bopscale_geometry(files,ratio,key=''):
             if _bop25_field(b,'space').lower() in ('screen','stage'):return b
             if t=='explod' and _bop25_field(b,'ontop')=='1':return b
             if _bop25_field(b,'redirectid'):return b
+            # The invisible root stages fixed-size giants in world coordinates.
+            # Their velocities, collision windows and ground effects are unscaled.
+            if key == 'luffy' and n in (71151, 71505):return b
             field='offset' if t=='projectile' else 'pos'
             value=_bop25_field(b,field)
             if not value:return b
