@@ -418,6 +418,26 @@ func bopSubject(rp *RenderParams) *Char {
 	return sys.chars[pn][0]
 }
 
+// Negative grades select illustrated poses. TankMan also carries the phase of
+// the reflection in this channel, without a second pass or texture upload.
+func bopIllustrationGrade(key string, c *Char, draw *SpriteData) float32 {
+	if key != "luffy" || c.ss.no < 13601 || c.ss.no > 13608 || c.ss.sb.playerNo != c.playerNo {
+		return -1
+	}
+	s := draw.anim.spr
+	if s.Group != 0 || s.Number < 1842 || s.Number > 1846 {
+		return -1
+	}
+	// Let the light travel slowly at rest and follow the windup in combat.
+	period := int32(108)
+	if c.ss.no == 13604 {
+		period = 26
+	} else if c.ss.no != 13601 {
+		period = 18
+	}
+	return -2 - float32(c.ss.time%period)/float32(period)
+}
+
 func bopBindArt(rp *RenderParams) {
 	if rp.customShader.name != "" {
 		return
@@ -429,12 +449,13 @@ func bopBindArt(rp *RenderParams) {
 		gfx.SetUniformF("bopGrade", 0, 0, 0, 0)
 		return
 	}
-	profile := bopFighterArt[bop33Key(c.gi().def)]
+	key := bop33Key(c.gi().def)
+	profile := bopFighterArt[key]
 	room, flash := bopLighting(c, profile)
 	bopSpill(c, &room)
 	g := profile.grade
 	if uv := rp.bopUV; uv[2] > 0 {
-		g = [3]float32{-1, .14, 1.02}
+		g = [3]float32{bopIllustrationGrade(key, c, rp.bopDraw), .14, 1.02}
 		gfx.SetUniformF("bopCel", uv[0], uv[1], uv[2], uv[3])
 	}
 	gfx.SetUniformF("bopGrade", g[0], g[1], g[2], c.facing)

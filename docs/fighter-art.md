@@ -36,6 +36,20 @@ The A moves require grounded control. Both C moves need 2,000 power. The other e
 
 At 3,000 power on the ground, down to forward plus X enters Nightmare from base form and starts Ultra Slash in Nightmare. Plain X keeps BoundMan and Elephant Gatling respectively. In Nightmare at full meter, check plain Y for Gigant Gatling, down to forward plus Y for Sword MAX and down to back plus Y for Taunt.
 
+#### Gear 4 TankMan
+
+From base form, stand on the ground and **hold Down and tap X** with at least 1,000 power. Keep holding Down through the button press even at full meter. TankMan spends 1,000 power once. After inflation, walk forward or back to set up a strike.
+
+| Button | Action |
+| --- | --- |
+| A | Lunge into a quick belly check. |
+| B | Curl into a rolling charge. Contact ends the roll. |
+| C | Wind up a longer, harder cannon strike. |
+| Y | Brace just before a normal or special melee hit to rebound. Throws and projectiles bypass the counter. |
+| X | Leave the stance when ready to act. |
+
+The stance lasts 600 game ticks (about 10 seconds at 60 Hz). An attack in progress can finish. A clean hit or throw interrupts the form. The Egghead pack supplied the input, animations and collision boxes but lacked the combat states. The timing, damage and controls above are reconstructed. Watch for alternating steam and a moving highlight on the illustrated armor that speeds up on attacks.
+
 ## What is illustrated
 
 The [fighter inventory](illustration-coverage.csv) covers 70,238 distinct nonempty actions and 308,226 sprite references, counted once per fighter and sprite ID. The source includes effects, helpers, reused poses and animations that never draw a fighter. These counts describe the material to review. They cannot predict an exact number of drawings needed.

@@ -133,6 +133,8 @@ class CombatTests(unittest.TestCase):
             ('Gear 5 spin', 0, 1686, 1688, '43374ec7f8eab95cd1ca'),
             ('Stretch attacks', 200, 451, 468, 'af458ab95df85e67603d'),
             ('Gear 4 reach', 300, 162, 165, '6dcd461c5c278ef44903'),
+            ('TankMan armor, cannon, compression and roll', 0, 1842, 1846, 'c932302be4859dfdfad5'),
+            ('TankMan inflation', 0, 2297, 2302, '27d79cb296c968facc0c'),
         ]
         tracked = {(group, n) for _, group, start, end, _ in reviewed for n in range(start, end+1)}
         silhouettes = {}
@@ -181,10 +183,51 @@ class CombatTests(unittest.TestCase):
                   for _, _, _, kind, _, body in bop['_bop25_blocks'](fixed) if kind == 'state'}
         for state in ('900', '66300'):
             self.assertIn('command != "Nightmare"', bodies[state])
+        self.assertIn('command != "holddown"', bodies['900'])
         self.assertIn('command = "Nightmare"', bodies['66315'])
         self.assertIn('command != "Sword MAX" && command != "Jet Python Left Arm"', bodies['66345'])
         self.assertIn('statetype = A || p2dist x >= 175', bodies['70319'])
         self.assertTrue(fixed.endswith(original[original.rindex('[State -1]'):]))
+
+    def test_luffy_tankman_routes_and_recovery(self):
+        refs = dict(cmd='Luffy Egg Head.cmd', cns='Luffy Egg Head.cns', anim='Luffy Egg Head.air')
+        player, main, air = (self.root / name for name in refs.values())
+        cpu = self.root / 'IA.cns'
+        files = [main, player, cpu]
+        disabled = 'triggerall = 0 ; BOP: missing target state '
+        for path, gate in ((player, 'command = "holddown"'), (cpu, 'ailevel > 0')):
+            path.write_text(f'[State -1]\ntype = ChangeState\n{disabled}13600\n'
+                            f'triggerall = power >= 1000\ntriggerall = {gate}\n'
+                            f'trigger1 = ctrl\nvalue = 13600\n[State -1]\n{disabled}4075\n')
+        poses = [(9900, 2302), (11400, 1845), (11401, 1845), (11402, 1842),
+                 (11403, 1842), (13100, 1846), (21500, 1843)]
+        actions = ''.join(f'[Begin Action {n}]\n0,{sprite},0,0,1\n' for n, sprite in poses)
+        install = bop['install_tankman']
+        main.write_text('[Statedef 0]\n')
+        air.write_text(actions.replace('0,1846', '0,1'))
+        with self.assertRaisesRegex(ValueError, '13100'):
+            install(self.root, refs, files)
+        self.assertIn(disabled + '13600', player.read_text())
+        air.write_text(actions)
+        install(self.root, refs, files)
+        for path in (player, cpu):
+            text = path.read_text()
+            self.assertNotIn(disabled + '13600', text)
+            self.assertIn(disabled + '4075', text)
+            self.assertIn('power >= 1000', text)
+        self.assertEqual(bop['BOP41_FORMS']['luffy'][13600], 'TankMan')
+        script = main.read_text()
+        self.assertEqual(script.count('poweradd = -1000'), 1)
+        self.assertEqual(script.count('GameTime + 600'), 1)
+        self.assertIn('GameTime >= Map(bop_tank_until)', script)
+        for button, state in zip('abcyx', (13602, 13603, 13604, 13605, 13607)):
+            route = script.split(f'command = "{button}"', 1)[1].split('\n\n', 1)[0]
+            self.assertIn(f'value = {state}', route)
+        self.assertIn('p1stateno = 13606', script)
+        self.assertIn('value = 0\nctrl = 1', script)
+        with self.assertRaisesRegex(ValueError, 'state conflict'):
+            install(self.root, refs, files)
+        self.assertEqual(main.read_text(), script)
 
     def test_luffy_fixed_giants_keep_world_offsets(self):
         self.script.write_text(''.join(

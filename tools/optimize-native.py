@@ -3715,7 +3715,7 @@ def bop298_gate_parts(values,manual):
 
 # V4.1: source-audited route metadata. State numbers are specific to the
 # installed character definitions (not interchangeable MUGEN packs).
-BOP41_FORMS={'naruto':{701:'Sage Mode',800:'KCM',900:'KCM to Bijuu',901:'Bijuu Mode',1900:'Ashura Mode',1800:'One Tail',1700:'Four Tails',1600:'Six Tails',33001:'Kurama avatar',40001:'Kurama Susanoo avatar'},'luffy':{900:'Boundman',901:'Snakeman',5999:'Nightmare',69999:'Gear 5'}}
+BOP41_FORMS={'naruto':{701:'Sage Mode',800:'KCM',900:'KCM to Bijuu',901:'Bijuu Mode',1900:'Ashura Mode',1800:'One Tail',1700:'Four Tails',1600:'Six Tails',33001:'Kurama avatar',40001:'Kurama Susanoo avatar'},'luffy':{900:'Boundman',901:'Snakeman',5999:'Nightmare',69999:'Gear 5',13600:'TankMan'}}
 BOP41_OVERRIDES={
  'naruto':{**{n:'form' for n in BOP41_FORMS['naruto']},**{n:'super' for n in range(3000,3901,100)}},
  'luffy':{**{n:'form' for n in BOP41_FORMS['luffy']},10350:'unclassified',70070:'mobility',70080:'mobility',70437:'special',3300:'super',73000:'super',43005:'super',66300:'super',66315:'super',66345:'super',1000:'special',1100:'special',1400:'special',1500:'special',1200:'special',1300:'counter',41499:'special',41501:'special',41502:'special',41649:'special',41651:'special',41849:'special',41851:'special',41000:'special',41101:'special',42000:'special',44000:'special',4999:'special'},
@@ -4700,7 +4700,7 @@ func bop41Track(c *Char,m *bop29Memory,tick int32) {
  case "obito":f=c.varGet(2).ToI();if f==1 && c.varGet(3).ToI()>0 {f=2}
  case "itachi":if c.varGet(16).ToI()>0 {f=1}
  case "luffy":
-  if c.varGet(16).ToI()>0 {f=4} else if c.varGet(14).ToI()>0 {f=3} else if c.varGet(13).ToI()>0 {f=2} else if c.varGet(2).ToI()>0 {f=1}
+  if c.ss.sb.playerNo==c.playerNo && c.ss.no>=13600 && c.ss.no<=13608 {f=5} else if c.varGet(16).ToI()>0 {f=4} else if c.varGet(14).ToI()>0 {f=3} else if c.varGet(13).ToI()>0 {f=2} else if c.varGet(2).ToI()>0 {f=1}
  default:return
  }
  if f!=m.bop41Form {m.bop41Form=f;m.bop41Since=tick;m.bop41Actions=0;if f>0 {m.bop41SeenForms[f]=true};bop29Event("persistentForm","",c.teamside+1,f)}
@@ -4710,7 +4710,7 @@ func bop41Track(c *Char,m *bop29Memory,tick int32) {
  if key!="naruto" && key!="luffy" {return}
  if f<=0 || c.life*100<c.lifeMax*35 || age<1440 || m.bop41Actions<2 {return}
  if key=="naruto" && (f==2 || f==3 || f==5 || f==6) && age<2100 {return} // permit direct progression before a reset
- limit:=4;if key=="naruto" {limit=7}
+ limit:=5;if key=="naruto" {limit=7}
  if len(m.bop41SeenForms)<limit {c.mapArray["bop41_rotate"]=1}
 }
 func bop41Uses(c *Char,m *bop29Memory,n int32) int32 {
@@ -4739,7 +4739,9 @@ func bop41Priority(c *Char,m *bop29Memory,n int32,kind int) int32 {
    if (m.bop41Form==2 && n==900)||(m.bop41Form==5 && n==1700)||(m.bop41Form==6 && n==1600)||(m.bop41Form==3 && (n==33001 || n==40001)) {bias+=240}
   }
   if key=="luffy" {
-   first:=[4]int32{900,901,5999,69999}[m.bop30Strategy%4]
+   // Four global strategies, five forms. Rotate the starting choice each round.
+   forms:=[...]int32{900,901,5999,69999,13600}
+   first:=forms[(m.bop30Strategy+int(sys.round))%len(forms)]
    if m.bop41Form==0 && n==first && m.bop31Counts[n]==0 {bias+=240}
   }
  }
@@ -5055,6 +5057,35 @@ def bopitachi_selftest():
     print('Itachi Katon state recovery regression passed',flush=True)
 
 
+def install_tankman(directory, refs, files):
+    """Connect the dormant Egghead AIR actions before the CPU scans the fighter."""
+    commands = bop27_path(directory, refs['cmd'])
+    cpu = bop27_path(directory, 'IA.cns')
+    main = bop27_path(directory, refs['cns'])
+    air = bop27_path(directory, refs['anim']).read_text(encoding='latin1')
+    poses = fighter_art()['air_actions'](air)
+    required = {'9900': 2302, '11400': 1845, '11401': 1845, '11402': 1842,
+                '11403': 1842, '13100': 1846, '21500': 1843}
+    for action, sprite in required.items():
+        if (0, sprite) not in poses.get(action, ()):
+            raise ValueError('Unexpected TankMan animation ' + action)
+    for path in files:
+        if re.search(r'(?im)^\s*\[statedef\s+1360[0-8]\s*\]', path.read_text(encoding='latin1')):
+            raise ValueError('TankMan state conflict in ' + path.name)
+
+    disabled = b'triggerall = 0 ; BOP: missing target state 13600'
+    routes = {path: path.read_bytes() for path in (commands, cpu)}
+    if any(raw.count(disabled) != 1 for raw in routes.values()):
+        raise ValueError('Review changed TankMan entry conditions')
+    script = Path(__file__).with_name('engine') / 'luffy-tankman.cns'
+    with main.open('ab') as output:
+        output.write(b'\n' + script.read_bytes())
+    for path, raw in routes.items():
+        # Retain the source meter, control and form gates for each route.
+        enabled = raw.replace(disabled, b'triggerall = !IsHelper && Alive && RoundState = 2 && var(2) = 0')
+        path.write_bytes(enabled)
+
+
 def luffy_motion(match):
     """Keep the full roll and accept a short roll sampled without its diagonal."""
     original, name, diagonal, direction, button = match.group(0, 1, 2, 3, 4)
@@ -5068,7 +5099,9 @@ def luffy_motion(match):
 
 def luffy_player_route(target, body):
     # Plain X and Y supers precede directional moves on the same button.
-    if target in ('900', '66300'):
+    if target == '900':
+        return _bop25_gate(body, 'command != "Nightmare" && command != "holddown"')
+    if target == '66300':
         return _bop25_gate(body, 'command != "Nightmare"')
     if target == '66345':
         return _bop25_gate(body, 'command != "Sword MAX" && command != "Jet Python Left Arm"')
@@ -5505,6 +5538,8 @@ def apply_bop28(upstream):
             report[key]=bop30_profile(key,{**{kind:[] for kind in BOP30_KINDS},'reserve':0,'chargeExit':0,'commandFallback':[],'skipped':[['all',None,'incomplete local script set: '+issue] for issue in issues],'catalog':[]})
             print('WARNING: V3.0 additional AI routes skipped for '+key+'; native scripts retained',flush=True)
             continue
+        if key == 'luffy' and refs['cmd'].casefold() == 'luffy egg head.cmd':
+            install_tankman(directory, refs, files)
         known={k:list(v) for k,v in BOP28_PROFILES.get(key,{}).items()}
         for n,kind in BOP41_OVERRIDES.get(key,{}).items():
             for seq in known.values():

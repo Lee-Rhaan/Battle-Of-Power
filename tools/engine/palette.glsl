@@ -81,6 +81,20 @@ vec3 bopShade(vec3 rgb, float height, vec2 normal, float ridge) {
     return clamp(pigment * (1.0 + sky + ridge * 0.13) + fill * (1.0 - pigment), 0.0, 1.0);
 }
 
+// A curved moving reflection on the dark armor. Leave the face, saturated
+// costume colors, brightest glints and black linework untouched.
+vec3 bopArmorReflection(vec2 uv, vec3 paint, float phase) {
+    float brightest = max(max(paint.r, paint.g), paint.b);
+    float armor = smoothstep(0.025, 0.10, brightest) * (1.0 - smoothstep(0.26, 0.49, brightest));
+    armor *= 1.0 - smoothstep(0.06, 0.19, abs(paint.r - paint.g));
+    armor *= smoothstep(0.27, 0.46, uv.y);
+    float dy = uv.y - 0.53;
+    float d = abs(uv.x + dy * (dy + 0.63) - mix(-0.3, 1.6, phase));
+    float band = 0.15 * (1.0 - smoothstep(0.0, 0.17, d));
+    float glint = 0.22 * (1.0 - smoothstep(0.0, 0.026, d));
+    return vec3(0.72, 0.78, 1.0) * armor * (band + glint);
+}
+
 // WebGL uploads browser-decoded images with straight alpha. Suppress
 // faint matte noise, light the exposed edge and return premultiplied RGBA.
 vec4 bopIllustration(vec2 uv) {
@@ -91,6 +105,9 @@ vec4 bopIllustration(vec2 uv) {
     float opacity = smoothstep(0.11, 0.96, color.a);
     vec2 normal = vec2(bopGrade.w, -1.0) * max(exposed, 0.0);
     vec3 rgb = bopShade(color.rgb, uv.y, normal, 0.0);
+    if (bopGrade.x <= -2.0) {
+        rgb += bopArmorReflection(uv, color.rgb, -bopGrade.x - 2.0);
+    }
     return vec4(rgb * opacity, opacity);
 }
 
