@@ -73,12 +73,18 @@ vec3 bopShade(vec3 rgb, float height, vec2 normal, float ridge) {
     // A channel-wise lift retains black outlines and saturated highlights.
     pigment += pigment * (1.0 - pigment) * (0.28 + 0.12 * bopGrade.y);
     float light = dot(normal, vec2(bopGrade.w * 0.78, -0.63));
-    float rim = smoothstep(0.04, 0.9, light);
+    // Separate planes of cel paint with a warm key and a cooler shadow.
+    // Gate the internal light by pigment so eyelashes and ink stay dark.
+    float paint = smoothstep(0.035, 0.32, luma);
+    float rim = smoothstep(0.08, 0.92, light);
+    float highlight = smoothstep(0.08, 0.55, ridge) * paint;
+    float shadow = smoothstep(0.06, 0.65, -ridge) * paint;
     float sky = 0.085 - 0.15 * height;
-    // Shade the lit side of internal creases. Keep the stroke itself dark.
-    float highlight = smoothstep(0.10, 0.68, ridge) * smoothstep(0.045, 0.4, luma);
-    vec3 fill = bopRadiance.rgb * (rim * 0.58 + bopRadiance.a + highlight * 0.23);
-    return clamp(pigment * (1.0 + sky + ridge * 0.13) + fill * (1.0 - pigment), 0.0, 1.0);
+    vec3 shade = vec3(0.19, 0.145, 0.075) * shadow;
+    vec3 key = mix(bopRadiance.rgb, vec3(1.0, 0.92, 0.79), 0.42);
+    vec3 fill = bopRadiance.rgb * (rim * 0.50 + bopRadiance.a);
+    fill += key * (highlight * 0.31);
+    return clamp(pigment * (1.0 + sky - shade) + fill * (1.0 - pigment), 0.0, 1.0);
 }
 
 // A curved moving reflection on the dark armor. Leave the face, saturated
@@ -100,11 +106,24 @@ vec3 bopArmorReflection(vec2 uv, vec3 paint, float phase) {
 vec4 bopIllustration(vec2 uv) {
     vec2 pos = bopCel.xy + uv * bopCel.zw;
     vec4 color = texture(tex, pos);
-    vec2 edge = vec2(bopGrade.w, -1.0) * 2.5 / vec2(textureSize(tex, 0));
-    float exposed = color.a - texture(tex, clamp(pos + edge, bopCel.xy, bopCel.xy + bopCel.zw)).a;
+    // Sample along the light axis at roughly one screen pixel. Bound the
+    // footprint at extreme zooms and keep both taps inside this drawing.
+    vec2 size = vec2(textureSize(tex, 0));
+    vec2 stepUV = clamp(fwidth(pos) * size, vec2(1.0), vec2(3.0)) / size;
+    vec2 direction = vec2(bopGrade.w, -1.0);
+    vec2 edge = direction * stepUV;
+    vec4 front = texture(tex, clamp(pos + edge, bopCel.xy, bopCel.xy + bopCel.zw));
+    vec4 back = texture(tex, clamp(pos - edge, bopCel.xy, bopCel.xy + bopCel.zw));
+    // Use opaque neighbors for paint detail. Transparent RGB must never
+    // tint the face, blades or the tips of hair as the camera moves.
+    vec3 delta = (color.rgb - front.rgb) * front.a;
+    vec3 opposite = (color.rgb - back.rgb) * back.a;
+    float detail = dot(delta + opposite, bopLuma);
+    vec3 paint = color.rgb + clamp(detail * 0.16, -0.075, 0.075);
+    float ridge = dot(delta - opposite, bopLuma);
+    vec2 normal = direction * max(color.a - front.a, 0.0);
     float opacity = smoothstep(0.11, 0.96, color.a);
-    vec2 normal = vec2(bopGrade.w, -1.0) * max(exposed, 0.0);
-    vec3 rgb = bopShade(color.rgb, uv.y, normal, 0.0);
+    vec3 rgb = bopShade(clamp(paint, 0.0, 1.0), uv.y, normal, ridge);
     if (bopGrade.x <= -2.0) {
         rgb += bopArmorReflection(uv, color.rgb, -bopGrade.x - 2.0);
     }
@@ -140,7 +159,11 @@ vec4 bopRemaster(vec2 uv) {
     vec4 dy = bopBilinear(north - c, north2 - d, a - south, b - south2, f);
     vec2 normal = vec2(dx.a, dy.a);
     float ridge = dot((dx.rgb * bopGrade.w - dy.rgb), bopLuma);
-    vec3 rgb = bopShade(color.rgb / color.a, uv.y, normal, ridge);
+    // Reuse the existing contour taps to recover fine costume seams.
+    vec3 paint = color.rgb / color.a;
+    float detail = dot(paint * surround.a - surround.rgb, bopLuma);
+    paint = clamp(paint + clamp(detail * 0.18, -0.08, 0.08), 0.0, 1.0);
+    vec3 rgb = bopShade(paint, uv.y, normal, ridge);
     return vec4(isRgba ? rgb * color.a : rgb, color.a);
 }
 #endif
