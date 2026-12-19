@@ -10,15 +10,45 @@ The nominal standing height is 88 units at a width of 320, up from 71. Visible b
 
 ## Luffy (Egghead) in combat
 
-Enhanced sprites use a combat atlas built from the supplied fighter and AI-assisted redraws. The pack maps 1,801 sprite IDs to illustrated poses or composites. The longest attacks join an illustrated body to the original extended limb path, preserving its reach and direction. Another 75 IDs retain their previous effects, silhouettes and cut-in artwork. The earlier [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) remaster supplies those entries and parts of the composites.
+Enhanced sprites use a combat atlas built from the supplied fighter and AI-assisted redraws. The pack maps 1,756 sprite IDs to illustrated poses or composites. The longest attacks join an illustrated body to the original extended limb path, preserving its reach and direction. Another 120 IDs use source-based remasters for effects, silhouettes, cut-ins and specific attack poses. These include the open hand and closed fist in Giant Hand, the Giant Head sequence, extended limbs and the Gear 5 flurry. Sky Fury uses the same fist for its punches and a separate sandal for the finishing kick. The earlier [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) remaster supplies those entries and parts of the composites.
 
 All 702 AIR actions that use this pack retain their source timing, original sprite IDs, anchors and collision boxes. Coverage includes movement, guards, attacks, taking damage, abilities, transformations and helpers. The other 225 nonempty actions use native rendering and include separate effects, cut-ins and unresolved source IDs. The game keeps the original inactive hold at the end of action 305 to match its extended hurt box.
 
 The compiler checks the original SFF digest against `tools/engine/motion/luffy/atlas.json` before publishing the pack. Each frame row records the group and number, original canvas size, visible rectangle, page number and destination rectangle. Both rectangles use left, top, width and height. The renderer looks up the actual sprite after remapping, including linked poses, so timing and facing stay tied to the source. A palette override keeps indexed rendering.
 
-The optional 31 WebP pages total about 22.3 MiB. Character selection starts loading the pack. Confirming a match in the fighter picker waits up to eight seconds for the selected pages to decode. If a page is missing when combat starts, the entire round uses the standard contour renderer. An already loaded pack can play through introductions. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
+The optional 31 WebP pages total about 22.8 MiB. Character selection starts loading the pack. Confirming a match in the fighter picker waits up to eight seconds for the selected pages to decode. If a page is missing when combat starts, the entire round uses the standard contour renderer. An already loaded pack can play through introductions. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
 
-A worker decodes one page at a time and stores nontransparent pixel runs by row in CPU memory. The renderer uploads only a pose's exact rectangle on a cache miss. A 24 MiB WebGL texture cache shared by both sides reuses poses across repeats and aliases, evicts the least recently used poses first and releases them at match end. This limit covers motion textures only. CPU memory for the decoded rows depends on the selected fighters. Luffy’s rows use about 118 MiB in Chromium, shared when both players choose him. Changing the selection cancels unused pages. Browsers without worker canvas support crop the pose on a regular canvas.
+A worker decodes one page at a time and stores nontransparent pixel runs by row in CPU memory. The renderer uploads only a pose's exact rectangle on a cache miss. A 24 MiB WebGL texture cache shared by both sides reuses poses across repeats and aliases, evicts the least recently used poses first and releases them at match end. This limit covers motion textures only. CPU memory for the decoded rows depends on the selected fighters. Luffy’s rows use about 121 MiB in Chromium, shared when both players choose him. Changing the selection cancels unused pages. Browsers without worker canvas support crop the pose on a regular canvas.
+
+### Checking Luffy’s controls
+
+Directions are relative to the opponent. Roll from down toward forward or back, then press the button. The original diagonal inputs still work. A quick roll completed within 10 ticks also works if the touch pad misses the diagonal sample.
+
+| Gear 5 button | Down to forward | Down to back |
+| --- | --- | --- |
+| A | Rubber Ray | Gigant Stomp |
+| B | Giant Assault | Rolling the World |
+| C | Giant Hand | Sky Fury |
+| Y | Giant Throw | Giant Head |
+| Z | Giant Lift Up | Se Desconocieron |
+
+The A moves require grounded control. Both C moves need 2,000 power. The other eight require 1,000. For Gigant Stomp, check the rising kick, impact, recovery and a second summon. For Giant Hand, watch the fingers close on the grab and stay closed as the arm rises. For Sky Fury, wait for the final sandal after the punches.
+
+At 3,000 power on the ground, down to forward plus X enters Nightmare from base form and starts Ultra Slash in Nightmare. Plain X keeps BoundMan and Elephant Gatling respectively. In Nightmare at full meter, check plain Y for Gigant Gatling, down to forward plus Y for Sword MAX and down to back plus Y for Taunt.
+
+#### Gear 4 TankMan
+
+From base form, stand on the ground and **hold Down and tap X** with at least 1,000 power. Keep holding Down through the button press even at full meter. TankMan spends 1,000 power once. After inflation, walk forward or back to set up a strike.
+
+| Button | Action |
+| --- | --- |
+| A | Lunge into a quick belly check. |
+| B | Curl into a rolling charge. Contact ends the roll. |
+| C | Wind up a longer, harder cannon strike. |
+| Y | Brace just before a normal or special melee hit to rebound. Throws and projectiles bypass the counter. |
+| X | Leave the stance when ready to act. |
+
+The stance lasts 600 game ticks (about 10 seconds at 60 Hz). An attack in progress can finish. A clean hit or throw interrupts the form. The Egghead pack supplied the input, animations and collision boxes but lacked the combat states. The timing, damage and controls above are reconstructed. Watch for alternating steam and a moving highlight on the illustrated armor that speeds up on attacks.
 
 ## What is illustrated
 
