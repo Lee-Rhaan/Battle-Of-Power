@@ -6,7 +6,19 @@ All 203 fighters have a four-drawing animated stance in character selection. Eac
 
 In a fight, **Enhanced sprites** treats the fighter's native animation consistently through movement, attacks, hits and transformations. It resolves palette colors before reconstructing contours. The stage, fighter accent, nearby abilities and contact events affect light and shading. Costume changes, helper bodies, animation timing and attack reach remain under engine control. Custom shaders and screen backdrops keep their original rendering. **Enhanced sprites** is the default at every detail level. Changing arena detail to Performance leaves the fighter art alone. The game respects a saved **Classic sprites** preference.
 
-The nominal standing height is 88 units at a width of 320, up from 71. Visible body bounds exclude transparent padding. Individual factors put Chopper at 72.16, Broly at 98.56 and Kaido at 101.2. The existing scaling pass adjusts the sprite and literal world anchors together.
+## Standing height and lighting
+
+Version 7.2.0 uses **88 units** for each fighter’s median standing height in a 320-unit-wide playfield. Both axes use the same multiplier. Each fighter keeps their own build, breathing cycle, crouch, attack poses and changes of form. The camera can still pull back to frame an attack or two distant fighters.
+
+![Six fighters standing at the same zoom before and after the change](fighter-height.webp)
+
+The comparison uses the combat shaders on the first idle pose in neutral lighting. The guide marks the target. The numbers describe the whole standing cycle, so a single pose can sit slightly above or below it. The [203-fighter measurements](fighter-height.csv) cover 1,251 standing frame entries from the game’s sprite archives and animation files. The previous heights are estimates from the 7.1.0 scale rules, before texture padding and camera projection. The game converts these units to screen pixels at the current camera zoom.
+
+The build reads the first idle action, resolves linked sprites, ignores transparent borders and includes each frame’s vertical scale. It excludes Blackbeard’s crouching taunt from the sample. Twelve fighters have measured landmarks for props or effects above the head. For example, Nnoitra’s 128-pixel silhouette includes the crescent blades. His standing body spans 78 pixels. The build checks these measurements against the sprite group and median silhouette on each import. If they change, inspect the new idle frames before updating the landmarks.
+
+The compiler rescales the fighter and literal attachment points together, then checks the written scale within 0.01 game units. The combat audit retains M. Bison as its roster reference. His canvas padding has no effect on the target. A standing weapon alone no longer triggers the camera’s extended wide shot. The final camera fit still considers visible sprites.
+
+Enhanced lighting adds warm highlights and cool shadows along internal contours. Illustrated poses sample both sides of the light direction, with a sampling distance that follows zoom. Native poses reuse the existing contour samples. The compiler trims small invisible export margins from the packed texture coordinates before the match. It leaves the source rectangle, sprite ID and animation timing intact. No extra artwork downloads or rendering passes are required.
 
 ## One Piece combat remasters
 

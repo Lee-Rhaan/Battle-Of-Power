@@ -15,7 +15,9 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 
 Character selection previews all 203 fighters with illustrated stances. **Enhanced sprites** is the default, including in Performance mode. The game prepares One Piece combat artwork before the intro and keeps the same set across rounds. To use the original art, choose **Settings → Cinematic director → Classic sprites**.
 
-Version 7.1.0 adds [illustrated combat poses for 43 One Piece fighters](docs/fighter-art.md#one-piece-combat-remasters). The game fetches the selected fighters’ artwork on demand, about 1.4–9.1 MiB per new set. Egghead Luffy’s illustrated set remains about 23 MiB. See [Luffy’s special inputs](docs/fighter-art.md#checking-luffys-controls).
+Version 7.2.0 gives all 203 fighters the [same standing height](docs/fighter-art.md#standing-height-and-lighting) at the same camera zoom. Weapons can extend above the head. Attacks and transformations keep their different shapes and sizes. Updated lighting brings out fabric folds, hair and ink lines.
+
+Version 7.1.0 added [illustrated combat poses for 43 One Piece fighters](docs/fighter-art.md#one-piece-combat-remasters). The game fetches the selected fighters’ artwork on demand, about 1.4–9.1 MiB per new set. Egghead Luffy’s illustrated set remains about 23 MiB. See [Luffy’s special inputs](docs/fighter-art.md#checking-luffys-controls).
 
 ## Living arenas
 

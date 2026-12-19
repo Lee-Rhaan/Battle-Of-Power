@@ -242,21 +242,40 @@ def sheet_catalog():
 MOTION = ROOT / 'engine/motion'
 
 
-def motion_page(path, expected, target):
+def fit_motion_rect(mask, rect):
+    """Remove only the narrow export gutter. Never touch the source anchors."""
+    x, y, w, h = rect
+    bounds = mask.crop((x, y, x+w, y+h)).getbbox()
+    if not bounds:
+        return rect
+    left, top, right, bottom = bounds
+    # Preserve deliberate negative space and tiny props. Cap each side
+    # independently so a narrow drawing keeps its vertical alignment.
+    if max(left, top, w-right, h-bottom) > 5:
+        return rect
+    left, top = min(left, w//30), min(top, h//30)
+    right, bottom = min(w-right, w//30), min(h-bottom, h//30)
+    return [x+left, y+top, w-left-right, h-top-bottom]
+
+
+def motion_page(path, expected, target, rows):
     from PIL import Image
     import hashlib
     with Image.open(path, formats=['WEBP']) as page:
         if list(page.size) != expected or max(expected) > 2048 or page.mode != 'RGBA' or page.is_animated:
             raise ValueError('Invalid motion page ' + str(path))
-        page.verify()
+        # bopIllustration discards alpha <= .11. Fit only those invisible
+        # borders while this page is decoded, before any match can start.
+        mask = page.getchannel('A').point(lambda a: 255 if a > 28 else 0)
+        for row in rows:
+            row[9:] = fit_motion_rect(mask, row[9:])
     digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
     name = f'{path.parent.name}-motion-{path.stem}-{digest}.webp'
     shutil.copyfile(path, target/name)
     return name
 
 
-def motion_frames(atlas):
-    """Sorted fixed-width records for bopAtlas.pose. Aliases can share a rectangle."""
+def motion_rows(atlas):
     seen = set()
     for row in sorted(atlas['frames']):
         if len(row) != 13 or not all(type(v) is int and 0 <= v <= 65535 for v in row):
@@ -271,7 +290,21 @@ def motion_frames(atlas):
             raise ValueError('Invalid motion rectangle')
         if left + width > w or top + height > h or x + dx > bw or y + dy > bh:
             raise ValueError('Motion rectangle exceeds its page or source canvas')
+        yield row
+
+
+def motion_frames(atlas):
+    """Sorted fixed-width records for bopAtlas.pose. Aliases can share a rectangle."""
+    for row in motion_rows(atlas):
         yield struct.pack('>13H', *row)
+
+
+def publish_motion_pages(folder, atlas, target):
+    rows = [[] for _ in atlas['pages']]
+    for row in motion_rows(atlas):
+        rows[row[8]].append(row)
+    return [motion_page(folder/f'{i}.webp', size, target, rows[i])
+            for i, size in enumerate(atlas['pages'])]
 
 
 def compile_motion(upstream, report):
@@ -287,8 +320,7 @@ def compile_motion(upstream, report):
         if atlas['sff'] != report[key].get('sourceDigest'):
             print(f'Skipping {key} motion art for a different sprite archive')
             continue
-        pages = [motion_page(manifest.parent/f'{i}.webp', size, target)
-                 for i, size in enumerate(atlas['pages'])]
+        pages = publish_motion_pages(manifest.parent, atlas, target)
         if not pages or not atlas['frames']:
             raise ValueError('Empty motion set for ' + key)
         catalog[key] = pages

@@ -82,9 +82,37 @@ class CombatTests(unittest.TestCase):
         self.assertTrue(art['coverage'](poses, sizes, poses)['ready'])
         sizes[(8000, 12)] = (200, 200)
         self.assertFalse(art['coverage'](poses, sizes, poses)['ready'])
+
+    def test_entire_roster_shares_one_standing_height(self):
         self.assertEqual(bop['BOP_REFERENCE_HEIGHT'], 88)
-        self.assertLess(bop['BOP_HEIGHT_FACTORS']['chopper_mikel'], 1)
-        self.assertGreater(bop['BOP_HEIGHT_FACTORS']['kaido'], 1)
+        roster = {'chopper_mikel', 'kaido', 'm_bison', 'vegeta', 'luffy'}
+        scales = {key: dict(target=88, after=88) for key in roster}
+        verify = bop['bop_verify_heights']
+        verify(roster, scales)
+        with self.assertRaisesRegex(ValueError, 'Missing standing'):
+            verify(roster | {'newcomer'}, scales)
+        for key, target, actual in [('chopper_mikel', 72.16, 72.16), ('kaido', 88, 89.5)]:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                verify(roster, {**scales, key: dict(target=target, after=actual)})
+
+    def test_idle_weapons_do_not_trigger_wide_camera_hold(self):
+        director = bop['bop_standing_camera'](bop['BOP29_GO'])
+        skip = 'if c==root && c.ss.no==0 && c.animNo==0 {continue}'
+        self.assertLess(director.index(skip), director.index('largest=Max(largest'))
+        self.assertIn('all.add(', bop['BOP42_CAMERA'])
+
+    def test_weapon_landmarks_and_air_breathing(self):
+        frames = list(bop['bop_idle_frames'](
+            '2,0,0,0,3,,,1,0.95\n2,1,0,0,3,,,1,-1.05\n2,2,0,0,3,,,,'))
+        self.assertEqual([f[2] for f in frames], [.95, 1.05, 1])
+        height = bop['bop_standing_height']
+        self.assertEqual(height('nnoitra', frames, [129, 127, 128]), 78)
+        self.assertEqual(height('other', frames, [129, 127, 128]), 128)
+        self.assertAlmostEqual(height('other', frames[:1], [100]), 95)
+        with self.assertRaisesRegex(ValueError, 'review standing'):
+            height('nnoitra', frames, [100, 100, 100])
+        with self.assertRaises(ValueError):
+            list(bop['bop_idle_frames']('2,0,0,0,3,,,1,nan'))
 
     def test_non_idle_art_requires_distinct_drawings(self):
         art = bop['fighter_art']()
@@ -241,6 +269,18 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(self.script.read_bytes(), original.replace(b'70,-6', b'105, -9'))
         self.script.write_bytes(original)
         self.assertEqual(scale([self.script], 1.5, 'other')['spawnOffsets'], 4)
+
+    def test_motion_gutter_keeps_faint_strokes_and_intentional_spacing(self):
+        from PIL import Image
+        fit = bop['fighter_art']()['fit_motion_rect']
+        mask = Image.new('L', (200, 200))
+        rect = [10, 10, 120, 150]
+        self.assertEqual(fit(mask, rect), rect)
+        mask.paste(255, (16, 12, 128, 158))
+        self.assertEqual(fit(mask, rect), rect)
+        mask.putpixel((13, 11), 255)
+        self.assertEqual(fit(mask, rect), [13, 11, 115, 147])
+        self.assertEqual(fit(mask, [11, 10, 12, 16]), [11, 10, 12, 16])
 
     def test_motion_rectangles_preserve_source_padding_and_reject_bleed(self):
         frames = bop['fighter_art']()['motion_frames']
@@ -679,7 +719,7 @@ Clsn2: 0
 0,2,0,0,3
 0,3,0,0,3
 """
-        self.assertEqual([h for _, h in bop["bop_idle_frames"](action)], [51, 44, None, 51])
+        self.assertEqual([h for _, h, _ in bop["bop_idle_frames"](action)], [51, 44, None, 51])
 
     def test_linked_pixels_win_over_torso_and_padding(self):
         # A 50-pixel silhouette plus 10 transparent rows and a linked frame.
@@ -703,6 +743,14 @@ Clsn2: 0
         self.assertEqual(result["canvasHeight320"], 60)
         self.assertEqual(result["after"], 67)
         self.assertEqual(result["newScale"], [2.01, 2.68])
+        # A 1.5% difference used to survive exact normalization. AIR scales
+        # apply on top of the CNS, even for a linked sprite with padding.
+        air = self.root / "test.air"
+        air.write_text("[Begin Action 0]\n0,1,0,0,5,,,1,1.015\n")
+        result = bop["bop50_scale"](self.root, refs, 67, exact=True)
+        self.assertNotEqual(result["factor"], 1)
+        self.assertAlmostEqual(bop["bop50_measure"](self.root, refs)[5], 67, places=3)
+        self.assertEqual(air.read_text(), "[Begin Action 0]\n0,1,0,0,5,,,1,1.015\n")
 
     def test_street_charge_protects_native_and_generated_entries(self):
         body = "type = ChangeState\ntriggerall = power >= 1000\ntrigger1 = AILevel > 0 && Ctrl\nvalue = 3000\n"

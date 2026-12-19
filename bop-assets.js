@@ -1,5 +1,5 @@
 // Shared by the loader, Cup saves, diagnostic exports and analysis UI.
-const COMBAT_REV='7.1.0';
+const COMBAT_REV='7.2.0';
 /* Arena dialogs and accessible option picker. */
 (()=>{'use strict';let active=null;const theme=document.createElement('link');
 theme.rel='stylesheet';theme.href='bop-ui/glacier/arena.css';document.head.append(theme);

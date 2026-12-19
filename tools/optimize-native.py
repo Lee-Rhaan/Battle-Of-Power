@@ -5,9 +5,9 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.1.0"
+GAME_VERSION = "7.2.0"
 SYSTEM_GO = 'system.go'
-GAME_TITLE = "One Piece in Motion"
+GAME_TITLE = "Fighter Spotlight"
 SFF_PALETTE_ENTRY = struct.Struct('<4HII')
 
 
@@ -5831,6 +5831,13 @@ def competition_arenas(s):
         if stage>0 then start.f_setStage(stage,true) else start.f_setStage() end''','extra competition arena')
 
 
+def bop_standing_camera(source):
+    # The coarse occupancy test can hold a wide shot indefinitely when a
+    # standing fighter carries a polearm. The precise sprite fit still runs.
+    return once(source, '   sp:=c.anim.spr', '''   if c==root && c.ss.no==0 && c.animNo==0 {continue}
+   sp:=c.anim.spr''', 'standing camera occupancy')
+
+
 def patch_bop29(upstream,profiles):
     src=upstream/'engine/src'
     # Native entry-point anchors verified against the browser port, fail closed if they drift.
@@ -5853,7 +5860,7 @@ def patch_bop29(upstream,profiles):
             for n in profile.get(kind,[]):entries[n]=kind
         table.append(json.dumps(key)+': {'+','.join(str(n)+':'+json.dumps(k) for n,k in entries.items())+'},')
     (src/'bop42_camera.go').write_text(BOP42_CAMERA)
-    (src/'bop29_director.go').write_text(BOP29_GO.replace('package main\n','package main\nimport ("path"; "strings")\n')+'\nvar bop29Profiles=map[string]map[int32]string{\n'+'\n'.join(table)+'\n}\nfunc bop29Profile(def string,n int32) string {key:=strings.TrimSuffix(path.Base(strings.ReplaceAll(strings.ToLower(def),"\\\\","/")),".def");return bop29Profiles[key][n]}\n')
+    (src/'bop29_director.go').write_text(bop_standing_camera(BOP29_GO).replace('package main\n','package main\nimport ("path"; "strings")\n')+'\nvar bop29Profiles=map[string]map[int32]string{\n'+'\n'.join(table)+'\n}\nfunc bop29Profile(def string,n int32) string {key:=strings.TrimSuffix(path.Base(strings.ReplaceAll(strings.ToLower(def),"\\\\","/")),".def");return bop29Profiles[key][n]}\n')
     (src/'bop29_event_js.go').write_text('''//go:build js && wasm
 package main
 import "syscall/js"
@@ -6890,6 +6897,38 @@ def bop_idle_box(line):
     return tuple(sorted((int(values[1]),int(values[3]))))
 
 
+# One standing height in the engine's 320-wide coordinate space. The first
+# measurement includes the entire silhouette. For these particular idle poses
+# the second is the measured hair/hat-to-sole span in source pixels. Check the
+# sprite group and median on import so replacement art needs a fresh review.
+BOP_REFERENCE_HEIGHT = 88.0
+BOP_IDLE_LANDMARKS = {
+    # fighter: (group, silhouette, body)
+    'aizen': (2, 75, 61),                 # wings
+    'arlong': (0, 94, 76),               # saw handle
+    'captain_morgan': (0, 67, 58),       # axe
+    'kisame_frak20': (0, 72, 61),        # sword
+    'mihawk': (0, 72, 64),               # sword
+    'nnoitra': (2, 128, 78),             # crescent blades
+    'obito': (2000, 83, 72),             # floating orbs
+    'sengoku': (0, 89, 77),              # bird
+    'tenjiro': (0, 48.5, 40.5),          # pole
+    'whitebeard': (1, 110.5, 89),        # polearm
+    'whitebeard_prime': (1, 110.5, 91),  # polearm
+    'zabuza_vovan': (0, 59, 56),         # sword
+}
+
+
+def bop_idle_y_scale(line):
+    fields = line.split(',')
+    if len(fields) < 9 or not fields[8].strip():
+        return 1.0
+    scale = abs(float(fields[8]))
+    if not math.isfinite(scale):
+        raise ValueError('Non-finite idle frame scale')
+    return scale
+
+
 def bop_idle_frames(body):
     default=[];local=None;active=None;remaining=0
     for line in body.splitlines():
@@ -6905,14 +6944,15 @@ def bop_idle_frames(body):
             remaining-=1
         frame=re.match(r'^(-?\d+)\s*,\s*(-?\d+)\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*-?\d+',line)
         if frame:
-            yield (int(frame[1]),int(frame[2])),bop_idle_body_height(default if local is None else local)
+            key = int(frame[1]), int(frame[2])
+            yield key, bop_idle_body_height(default if local is None else local), bop_idle_y_scale(line)
             local=None;remaining=0
 
 
 def bop_idle_measurements(keys,sizes,visible_heights,visible):
     frames=[];canvases=[];sources={'pixels':0,'body':0,'canvas':0};disagreements=0
-    for key,body in keys:
-        canvas=sizes[key][1];canvases.append(canvas)
+    for key,body,scale in keys:
+        canvas=sizes[key][1];canvases.append(canvas * scale)
         height=visible_heights.get(key)
         if height is not None and height<=canvas:
             sources['pixels']+=1
@@ -6923,6 +6963,21 @@ def bop_idle_measurements(keys,sizes,visible_heights,visible):
             height=canvas;sources['canvas']+=1
         frames.append(height)
     return frames,canvases,sources,disagreements
+
+
+def bop_standing_height(name, keys, heights):
+    from statistics import median
+    silhouette = median(heights)
+    landmark = BOP_IDLE_LANDMARKS.get(name)
+    trim = 0
+    if landmark:
+        group, expected, body = landmark
+        if silhouette != expected or any(key[0] != group for key, _, _ in keys):
+            raise ValueError(f'{name}: review standing landmarks for changed idle art')
+        trim = expected - body
+    # A breathing cycle may reuse a single sprite with different AIR scales.
+    # Take the median of the actual poses, then scale the fighter only once.
+    return median((h - trim) * scale for h, (_, _, scale) in zip(heights, keys))
 
 
 def bop50_scalar_scale(key, field, value):
@@ -6967,9 +7022,13 @@ def bop50_measure(d,refs,visible=True,details=None):
     air=bop27_path(d,refs['anim']).read_text(encoding='latin1')
     idle=bop50_section(air,'Begin Action 0')
     if not idle:raise ValueError(f'{d.name}: no idle AIR action 0 in {refs["anim"]}')
-    keys=[(key,body) for key,body in bop_idle_frames(idle[2]) if sizes.get(key) and 4<=sizes[key][1]<=8192]
+    keys = [(key, body, scale) for key, body, scale in bop_idle_frames(idle[2])
+            if scale and key in sizes and 4 <= sizes[key][1] <= 8192]
+    # Blackbeard interleaves a lengthy crouching taunt (191) with his stand.
+    if d.name == 'blackbeard_kuro':
+        keys = [frame for frame in keys if frame[0][0] != 191]
     boxes = {}
-    visible_heights=bop_idle_visible_heights(data,{key for key,_ in keys},boxes) if visible else {}
+    visible_heights=bop_idle_visible_heights(data,{key for key,_,_ in keys},boxes) if visible else {}
     frames,canvases,sources,disagreements=bop_idle_measurements(keys,sizes,visible_heights,visible)
     if not frames:raise ValueError(f'{d.name}: idle sprites unresolved in {refs["anim"]}')
     p=bop27_path(d,refs['cns']);raw=p.read_text(encoding='latin1');sec=bop50_section(raw,'size')
@@ -6981,9 +7040,10 @@ def bop50_measure(d,refs,visible=True,details=None):
     coord=_bop25_field(info[2],'localcoord') if info else ''
     width=float(coord.split(',')[0]) if coord else 320.
     if not 80<=width<=4096:raise ValueError('Unsupported localcoord')
-    h=statistics.median(frames)*sy*320/width
+    standing = bop_standing_height(d.name, keys, frames) if visible else statistics.median(canvases)
+    h = standing * sy * 320 / width
     if details is not None:
-        wanted = {key for key, _ in keys if math.prod(sizes[key]) <= 4 * 1024**2}
+        wanted = {key for key, _, _ in keys if math.prod(sizes[key]) <= 4 * 1024**2}
         sample = sample_costume(d, refs, data, wanted) if wanted else None
         actions = fighter_art()['measure_actions'](
             d.name, air, sizes, boxes, lambda pairs: bop_idle_visible_heights(data, pairs, boxes))
@@ -6991,7 +7051,7 @@ def bop50_measure(d,refs,visible=True,details=None):
                               format=data[15], sample=sample, **actions)
         if (Path(__file__).parent/'engine/motion'/d.name/'atlas.json').is_file():
             details['art']['sourceDigest'] = hashlib.sha256(data).hexdigest()
-        details.update(heightSources=sources,bodyDisagreements=disagreements,
+        details.update(heightSources=sources,bodyDisagreements=disagreements,standingPixels=standing,
                        canvasHeight320=round(statistics.median(canvases)*sy*320/width,2))
     return p,raw,sec,sx,sy,h,len(frames)
 
@@ -7001,7 +7061,7 @@ def bop50_scale(d,refs,target,exact=False):
     p,raw,sec,sx,sy,h,frames=bop50_measure(d,refs,details=details)
     # Never squash a fighter's aspect ratio. Keep sensible existing proportions;
     # extreme outliers are flagged for review rather than arbitrarily multiplied.
-    ratio=1.0 if (target*.98<=h<=target*1.02 if exact else target*.85<=h<=target*1.15) else target/h
+    ratio = target / h if exact or not target * .85 <= h <= target * 1.15 else 1.0
     if not .20<=ratio<=3.:raise ValueError(f'{d.name}: idle height {h:.1f} requires unsupported {ratio:.2f}x scale')
     repaired_scale = d.name == 'sasuke_the_last_vegetto' and any(_bop25_field(sec[2], field) == '.7,7' for field in ('xscale', 'yscale'))
     if ratio!=1 or repaired_scale:
@@ -7013,8 +7073,10 @@ def bop50_scale(d,refs,target,exact=False):
             if new is not None:body=_bop25_set(body,field,new)
         p.write_bytes((raw[:sec[0]]+body+raw[sec[1]:]).encode('latin1'))
     # Re-read the actual serialized CNS scale, including rounding and defaults.
-    after=bop50_measure(d,refs)[5] if ratio!=1 or repaired_scale else h
-    if exact and abs(after-target)>target*.0201:
+    written = bop50_section(p.read_text(encoding='latin1'), 'size')[2]
+    written_y = bop50_scalar_scale(d.name, 'yscale', _bop25_field(written, 'yscale') or '1')
+    after = h * written_y / sy
+    if exact and not math.isclose(after, target, abs_tol=.01):
         raise ValueError(f'{d.name}: written height {after:.3f} misses reference {target:.3f}')
     return {**details,'idleHeight320':round(h,2),'target':round(target,2),'after':round(after,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
 
@@ -7739,18 +7801,6 @@ def bopuryu_dispatch(files):
     print('Uryu: split seven native techniques and charge into explicit human/CPU routes',flush=True)
 
 
-# Nominal standing height in a 320-wide arena, before camera projection.
-BOP_REFERENCE_HEIGHT=88.0
-# Compact silhouettes and heavyweight silhouettes retain their relative size.
-# Keep reach changes modest and route them through the existing geometry pass.
-BOP_HEIGHT_FACTORS = {
-    'chopper_mikel': .82, 'edward_elric': .92, 'vegeta': .95, 'vegeta_majin_doly': .95,
-    'vegeta_omni_god': .95, 'sagat': 1.10, 'cell': 1.07, 'broly': 1.12,
-    'raikage_ay': 1.07, 'raikage_a_konn12': 1.07, 'franky_mikel': 1.09,
-    'franky_shadowmercer': 1.09, 'akainu': 1.08, 'doflamingo': 1.09,
-    'blackbeard_kuro': 1.10, 'kuma': 1.13, 'kaido': 1.15,
-    'whitebeard': 1.14, 'whitebeard_prime': 1.14,
-}
 BOP_STREET_KEYS={'ryu','ken','akuma','sagat','gouken','m_bison'}
 BOP_STREET_CHARGE=889990
 
@@ -9285,6 +9335,14 @@ BOP_WAVE_PROTECTION={
 }
 
 
+def bop_verify_heights(roster, scales):
+    if set(scales) != set(roster):
+        raise ValueError('Missing standing measurements for installed fighters')
+    for key, result in scales.items():
+        if result['target'] != BOP_REFERENCE_HEIGHT or not math.isclose(result['after'], BOP_REFERENCE_HEIGHT, abs_tol=.01):
+            raise ValueError(f'{key}: inconsistent standing height {result["after"]}')
+
+
 def bop50_prepare(upstream):
     BOP50_KEYS.clear();report={};status=upstream/'roster-status.json'
     data=json.loads(status.read_text())
@@ -9295,13 +9353,11 @@ def bop50_prepare(upstream):
     directories=list(bop30_playable_dirs(upstream));new=[d for d in directories if d.name not in BOP50_REVIEWED]
     selected={d.name for d in directories}
     if selected!=roster:raise ValueError(f'Scale coverage differs from installed roster: {sorted(selected^roster)}')
-    reference=next((d for d in directories if d.name=='m_bison'),None)
-    if reference is None:raise ValueError('Missing M. Bison scale reference. Install the locked release packs before optimization.')
-    # Translate the nominal height into visible pixels using the reference padding.
-    refs=bop27_def(reference);visible=bop50_measure(reference,refs)[5];canvas=bop50_measure(reference,refs,visible=False)[5]
-    target=visible*BOP_REFERENCE_HEIGHT/canvas
-    if not 30<=target<=115:raise ValueError('Bison target height out of bounds')
-    print('Bison body reference:',json.dumps({'visibleHeight':visible,'canvasHeight':canvas,'target':target}),flush=True)
+    # Keep the historical benchmark in the audit report. Its sprite canvas
+    # no longer sets the target for any fighter, including Bison himself.
+    if 'm_bison' not in selected:
+        raise ValueError('Missing M. Bison scale reference')
+    target = BOP_REFERENCE_HEIGHT
     for d in new:
         refs=bop27_def(d)
         if not refs:raise ValueError(d.name+': canonical DEF required')
@@ -9316,7 +9372,7 @@ def bop50_prepare(upstream):
         source6=None
         if d.name in BOP_CROSSOVER_DAMAGE:source6=bop6_prepare_source(d,refs,files)
         if d.name=='uryu':bopuryu_dispatch(files)
-        scale=bop50_scale(d,refs,target*BOP_HEIGHT_FACTORS.get(d.name,1),exact=True)
+        scale=bop50_scale(d,refs,target,exact=True)
         if d.name=='ben_ultimate_alien':
             size=bop50_section(bop27_path(d,refs['cns']).read_text(encoding='latin1'),'size')[2]
             if _bop25_field(size,'proj.doscale') not in ('','0'):raise ValueError(d.name+': unexpected proj.doscale')
@@ -9349,13 +9405,14 @@ def bop50_prepare(upstream):
         try:
             refs=bop27_def(d);issues=[];files=bop28_scripts(d,refs,issues)
             if issues:raise ValueError('; '.join(issues))
-            scale=bop50_scale(d,refs,target*BOP_HEIGHT_FACTORS.get(d.name,1),exact=True)
+            scale=bop50_scale(d,refs,target,exact=True)
             reviewed_scale[d.name]={'scale':scale,'geometry':bopscale_geometry(files,scale['factor'],d.name)}
         except (OSError,ValueError,KeyError,TypeError,struct.error) as e:
             raise ValueError(f'{d.name}: reviewed scale unresolved: {e}') from e
     scales = {key: item['scale'] for key, item in {**reviewed_scale, **report}.items()}
+    bop_verify_heights(roster, scales)
     fighter_art()['compile_roster'](upstream, roster, scales)
-    (upstream/'bop-reference-scale.json').write_text(json.dumps({'reference':reference.name,'target':target,'reviewed':reviewed_scale,'universal':{k:v['scale'] for k,v in report.items()}},indent=2)+'\n')
+    (upstream/'bop-reference-scale.json').write_text(json.dumps({'reference':'m_bison','basis':'standingBody','target':target,'reviewed':reviewed_scale,'universal':{k:v['scale'] for k,v in report.items()}},indent=2)+'\n')
     print('Reviewed body scale:',json.dumps(reviewed_scale),flush=True)
     print('Universal integration preflight:',json.dumps(report),flush=True);return report
 
