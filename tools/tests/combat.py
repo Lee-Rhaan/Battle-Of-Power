@@ -261,6 +261,22 @@ class CombatTests(unittest.TestCase):
 
     def check_motion_pages(self, folder, sizes, rows):
         from PIL import Image
+        # Pin the reviewed movement, attack and helper silhouettes so an
+        # older page cannot silently bring back individual pixel-art frames.
+        transitions = {
+            'brook_inseph': ({100: [0, 1, 2], 200: [52]}, '058abcbe37b90e683d3f'),
+            'brook_shadowmercer': ({8805: [11, 12]}, '9091c103dc43c90aeeb3'),
+            'chopper_mikel': ({200: [247]}, '1e6c84530e9885039212'),
+            'crocodile': ({200: [23, 24, 36]}, '310bb99c75ea922b54b7'),
+            'franky_shadowmercer': ({574: range(1, 9), 575: range(1, 9)}, 'ed3c7c43415be637050d'),
+            'rayleigh': ({7: [19]}, '5cac8d773ce12afcaa92'),
+            'robin_onigashima': ({200: [194, 195, 239, 409, 521, 522, 523, 525]}, 'a861662a5dd6b8433927'),
+            'ryokugyu': ({200: [75]}, '16e3dd8f1b49285d6114'),
+            'zoro_d': ({12: [1], 27: [2, 3], 35: [14, 15, 21, 22], 38: [15]}, 'b0325efc74a89d041930'),
+            'zoro_wano': ({0: [205, 215, 317], 2000: [9]}, '70bec2a5bb64af226139'),
+        }
+        groups, digest = transitions.get(folder.name, ({}, None))
+        masks = {}
         expected = {f'{index}.webp' for index in range(len(sizes))}
         self.assertEqual({p.name for p in folder.glob('*.webp')}, expected)
         for page, size in enumerate(sizes):
@@ -268,9 +284,15 @@ class CombatTests(unittest.TestCase):
                 self.assertEqual(list(image.size), size)
                 alpha = image.getchannel('A')
                 for g, n, *_, index, x, y, w, h in rows:
-                    if index == page:
-                        self.assertIsNotNone(alpha.crop((x, y, x+w, y+h)).getbbox(),
-                                             f'{folder.name} empty pose {g},{n}')
+                    if index != page:
+                        continue
+                    crop = alpha.crop((x, y, x+w, y+h))
+                    self.assertIsNotNone(crop.getbbox(), f'{folder.name} empty pose {g},{n}')
+                    if n in groups.get(g, ()):
+                        masks[g, n] = crop.tobytes()
+        if digest:
+            poses = (masks[g, n] for g, numbers in groups.items() for n in numbers)
+            self.assertEqual(hashlib.sha256(b''.join(poses)).hexdigest()[:20], digest, folder.name)
 
     def test_one_piece_combat_art(self):
         art = bop['fighter_art']()

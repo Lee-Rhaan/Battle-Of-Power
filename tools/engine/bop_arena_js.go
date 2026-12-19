@@ -211,10 +211,6 @@ func bopArenaFrame(s *System, x, y, scale float32) (active bool) {
 	if result.Type() != js.TypeNumber {
 		return false
 	}
-	bopOriginal = result.Int()&8 != 0
-	bopHD = !bopOriginal && len(bopSheets)+len(bopMotion) != 0
-	bopArtActive = true
-	bopChooseArt(s)
 	arenaRecord = result.Int()&4 != 0
 	arenaDetail = (result.Int() & 3) - 1
 	return arenaDetail >= 0

@@ -2079,7 +2079,7 @@ function quickPicker(){
   launch.setAttribute('aria-busy','true');
   launch.textContent='Loading fighters…';
   try{
-   await window.BOPLive?.prepareMotion?.(keys);
+   window.BOPLive?.warmMotion(keys);
    if(launch.isConnected&&homeMatchReady()&&homeMatchCommand()===command)homeSend(command);
   }finally{
    launch.removeAttribute('aria-busy');

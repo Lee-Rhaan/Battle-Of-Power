@@ -298,7 +298,8 @@ def compile_motion(upstream, report):
         # per fighter and thousands of map entries before the game starts.
         table = b''.join(motion_frames(atlas))
         escaped = ''.join(f'\\x{byte:02x}' for byte in table)
-        lines.append(f'{json.dumps(key)}:{{[]string{{{files}}},"{escaped}"}},')
+        sizes = ','.join(f'{{{w},{h}}}' for w, h in atlas['pages'])
+        lines.append(f'{json.dumps(key)}:{{[]string{{{files}}},[][2]int32{{{sizes}}},"{escaped}"}},')
     lines.append('}')
     (target/'motion.json').write_text(json.dumps(catalog, separators=(',', ':')))
     (upstream/'engine/src/bop_motion_js.go').write_text('\n'.join(lines)+'\n')

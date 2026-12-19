@@ -47,23 +47,32 @@ function settings(content){
  group('Arena lighting','light',lights,light,i=>light=i);
  group('Adaptive music','score',switches,music,i=>music=i);
  group('Instant replay','replay',switches,replay,i=>replay=i);
- content.append(el('small','cup-muted','Enhanced sprites include remastered One Piece combat poses, illustrated Egghead Luffy animations and lighting for the full roster. Performance mode uses classic sprites. Reduced motion disables replays and camera effects.'));
+ content.append(el('small','cup-muted','Enhanced sprites are the default at every detail level, including Performance. Illustrated One Piece art loads before the match. Choose Classic sprites for the original artwork. Reduced motion disables replays and camera effects.'));
 }
 let drawingIndex;
 // Keep compressed rows off the GPU. WebGL copies a pose synchronously,
 // so the upload buffer can be shared across characters and afterimages.
 let scratch=new Uint32Array(0);
-function motionPixels({rows,data},x,y,w,h){
+// Small runs dominate hair, outlines and streaks. Avoid a temporary
+// typed-array view there, retaining the native bulk copy for long runs.
+function copyRun(data,run,n,to){
+ if(n<=24){
+  for(let k=0;k<n;k++)scratch[to+k]=data[run+k];
+ }else scratch.set(data.subarray(run,run+n),to);
+}
+function motionPixels({rows,data,jumps,stride},x,y,w,h){
  const count=w*h;
  if(scratch.length<count)scratch=new Uint32Array(count);
  else scratch.fill(0,0,count);
  for(let row=0;row<h;row++){
   const line=y+row;
-  for(let i=rows[line];i<rows[line+1];){
+  // A previous release's worker can finish while the game is updating.
+  const skip=jumps?jumps[line*stride+(x>>>7)]:0;
+  for(let i=rows[line]+skip;i<rows[line+1];){
    const header=data[i++],left=header>>>16,length=header&65535;
    if(left>=x+w)break;
    const start=Math.max(left,x),end=Math.min(left+length,x+w);
-   if(start<end)scratch.set(data.subarray(i+start-left,i+end-left),row*w+start-x);
+   if(start<end)copyRun(data,i+start-left,end-start,row*w+start-x);
    i+=length;
   }
  }
@@ -71,7 +80,7 @@ function motionPixels({rows,data},x,y,w,h){
 }
 // A single worker bounds peak decode memory, including on a mirror match.
 let decoder,idleTimer,queue=Promise.resolve();
-function packMotion(blob){
+function packMotion(blob,signal){
  return new Promise(resolve=>{
   clearTimeout(idleTimer);
   decoder??=new Worker('bop-ui/glacier/motion-worker.js');
@@ -80,16 +89,24 @@ function packMotion(blob){
    worker.terminate();
    decoder=null;
   };
-  worker.onmessage=event=>{
-   idleTimer=setTimeout(stop,1000);
-   resolve(event.data);
+  // Cancel the active decode too. Otherwise a stuck worker can block the
+  // entire queue, even after the fighter or match has changed.
+  const finish=data=>{
+   signal.removeEventListener('abort',cancel);
+   worker.onmessage=worker.onerror=worker.onmessageerror=null;
+   if(data)idleTimer=setTimeout(stop,1000);
+   else stop();
+   resolve(data);
   };
-  worker.onerror=()=>{stop();resolve(null);};
-  worker.postMessage(blob);
+  const cancel=()=>finish(null);
+  signal.addEventListener('abort',cancel,{once:true});
+  worker.onmessage=event=>finish(event.data);
+  worker.onerror=worker.onmessageerror=cancel;
+  try{worker.postMessage(blob);}catch{cancel();}
  });
 }
 function decodeMotion(blob,signal){
- const result=queue.then(()=>signal.aborted?null:packMotion(blob)).catch(()=>null);
+ const result=queue.then(()=>signal.aborted?null:packMotion(blob,signal)).catch(()=>null);
  // The queue must not retain the last decoded sheet after a match.
  queue=result.then(()=>undefined);
  return result;
@@ -122,7 +139,7 @@ async function loadMotion(page,file){
   }
   page.complete=true;
  }catch{
-  // Leave an incomplete set unavailable for the round on an offline miss.
+  // A failed preload gets one more chance when the match is confirmed.
  }
 }
 const pendingMotion=new Map();
@@ -132,11 +149,11 @@ function motionPage(file){
  page.ready=loadMotion(page,file);
  return page;
 }
-window.BOPMotionImage=(file,load=false)=>{
+window.BOPMotionImage=file=>{
  const page=pendingMotion.get(file);
  pendingMotion.delete(file);
- // Cup matches can start directly in the engine without visiting the picker.
- return page||(load?motionPage(file):undefined);
+ if(!page?.complete)page?.controller.abort();
+ return page;
 };
 function releaseUnused(files){
  for(const [file,page] of pendingMotion){
@@ -146,9 +163,16 @@ function releaseUnused(files){
  }
 }
 let selection=0;
-async function warmMotion(keys,committed=false){
+function selectMotion(files){
+ releaseUnused(files);
+ for(const file of files){
+  if(!/^[a-z0-9_-]+\.webp$/.test(file))continue;
+  if(!pendingMotion.has(file))pendingMotion.set(file,motionPage(file));
+ }
+}
+async function warmMotion(keys){
  const current=++selection;
- if(!keys.length||!quality||!art){
+ if(!art||!keys.length){
   releaseUnused(new Set());
   return;
  }
@@ -156,25 +180,31 @@ async function warmMotion(keys,committed=false){
   motionCatalog??=fetch('bop-ui/cels/motion.json',{cache:'no-cache'}).then(response=>response.json());
   const catalog=await motionCatalog;
   if(current!==selection)return;
-  const files=new Set(keys.flatMap(key=>catalog[key]||[]));
-  releaseUnused(files);
-  for(const file of files){
-   if(pendingMotion.has(file)||!/^[a-z0-9_-]+\.webp$/.test(file))continue;
-   pendingMotion.set(file,motionPage(file));
-  }
-  if(committed)await Promise.all([...pendingMotion.values()].map(page=>page.ready));
+  selectMotion(new Set(keys.flatMap(key=>catalog[key]||[])));
  }catch{
-  // The optional art cache may be absent offline.
   motionCatalog=null;
  }
 }
-// The engine locks a complete set at round start. Bound the wait for both
-// the catalog and the selected pages so an offline miss cannot stall play.
-async function prepareMotion(keys){
+async function confirmPage(page,file){
+ await page.ready;
+ // A warmup request may only fail after the player has confirmed. Retry
+ // once inside the same deadline and never revive a canceled selection.
+ if(page.complete||pendingMotion.get(file)!==page)return;
+ const retry=motionPage(file);
+ pendingMotion.set(file,retry);
+ await retry.ready;
+}
+// The engine supplies exact filenames for every mode, even if the picker
+// catalog is stale. One deadline for the lineup before introductions.
+async function prepareMotion(files){
+ ++selection;
+ selectMotion(new Set(art?files:[]));
+ if(!pendingMotion.size)return;
  let timer;
  try{
   const timeout=new Promise(resolve=>{timer=setTimeout(resolve,8000);});
-  await Promise.race([warmMotion(keys,true),timeout]);
+  const pages=Array.from(pendingMotion,([file,page])=>confirmPage(page,file));
+  await Promise.race([Promise.all(pages),timeout]);
  }finally{
   clearTimeout(timer);
  }
@@ -577,7 +607,7 @@ window.BOPArenaFrame=(buffer,names,arena,...view)=>{
   for(const p of players)update(p,words,now,detail);
   const sample=cinema.update(match.stagecraft,players,words,arena,view,now,detail,light);
   paint(now,detail);
-  return 1+detail+(sample?4:0)+(art===0||quality===0?8:0);
+  return 1+detail+(sample?4:0)+(art===0?8:0);
  }catch(error){
   end();console.warn('Using native fight display',error);return false;
  }
@@ -586,5 +616,5 @@ window.BOPArenaFrame=(buffer,names,arena,...view)=>{
 function celebrate(...args){
  window.BOPPodium?.(...args,quality>0&&!motion.matches);
 }
-window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,illustrate,celebrate,warmMotion,prepareMotion};
+window.BOPLive={begin,end,event,settings,thumbnail,filterArenas,illustrate,celebrate,warmMotion,prepareMotion,get enhanced(){return art===1;}};
 })();

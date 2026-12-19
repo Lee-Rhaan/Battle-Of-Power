@@ -245,11 +245,15 @@ def check_menu(page):
         const panel = document.createElement('div');
         BOPLive.settings(panel);
         const select = name => [...panel.querySelectorAll('button')].find(b => b.textContent === name).click();
+        select('Performance');
+        const performance = drawScore();
         select('Classic sprites');
         const original = drawScore();
         select('Enhanced sprites');
-        return [original, drawScore(), localStorage.getItem('bop-fighter-art')];
-    }''') == [10, 2, 'Enhanced sprites']
+        const enhanced = drawScore();
+        select('Balanced');
+        return [performance, original, enhanced, drawScore(), localStorage.getItem('bop-fighter-art')];
+    }''') == [1, 9, 1, 2, 'Enhanced sprites']
     assert page.evaluate('BOPArenaFrame()') is False
     assert not page.locator('.live-hud').is_visible()
     page.emulate_media(reduced_motion='reduce')
@@ -492,6 +496,71 @@ def check_portrait_art(page):
     }""")
 
 
+def check_motion_recovery(page):
+    # A stalled decode from a previous selection must release the worker
+    # queue. Simulate the stall with a worker that never replies.
+    assert page.evaluate("""async () => {
+        const WorkerClass = window.Worker;
+        let terminated = false;
+        try {
+            let started;
+            const decoding = new Promise(resolve => { started = resolve; });
+            window.Worker = class {
+                postMessage() { started(); }
+                terminate() { terminated = true; }
+            };
+            await BOPLive.warmMotion(['pain']);
+            await Promise.race([decoding, new Promise(resolve => setTimeout(resolve, 3000))]);
+            await BOPLive.warmMotion([]);
+            return terminated && !BOPMotionImage('pain-0.webp');
+        } finally {
+            window.Worker = WorkerClass;
+        }
+    }""")
+    # A single transient failure gets one retry, shared by mirror fighters.
+    assert page.evaluate("""async () => {
+        const file = 'pain-0.webp', original = window.fetch;
+        let requests = 0;
+        try {
+            window.fetch = (url, opts) => {
+                if (String(url).endsWith(file) && ++requests === 1) {
+                    return Promise.resolve(new Response(null, {status: 503}));
+                }
+                return original(url, opts);
+            };
+            await BOPLive.warmMotion(['pain']);
+            await BOPLive.prepareMotion([file, file]);
+            return requests === 2 && BOPMotionImage(file)?.complete;
+        } finally {
+            window.fetch = original;
+        }
+    }""")
+
+
+def check_motion_loading(page):
+    # A direct match can bypass the picker entirely. A discarded selection
+    # must never evict the confirmed set, even with a delayed catalog.
+    assert page.evaluate("""async () => {
+        const panel = document.createElement('div');
+        BOPLive.settings(panel);
+        const select = name => [...panel.querySelectorAll('button')].find(b => b.textContent === name).click();
+        const file = 'pain-0.webp';
+        select('Performance');
+        select('Classic sprites');
+        await BOPLive.prepareMotion([file]);
+        if (BOPLive.enhanced || BOPMotionImage(file)) return false;
+        select('Enhanced sprites');
+        const stale = BOPLive.warmMotion(['shanks']);
+        await BOPLive.prepareMotion([file, file]);
+        await stale;
+        if (!BOPLive.enhanced || !BOPMotionImage(file)?.complete || BOPMotionImage(file)) return false;
+        select('Balanced');
+        await BOPLive.warmMotion(['pain']);
+        await BOPLive.prepareMotion([file]);
+        return true;
+    }""")
+
+
 def main():
     keys = ['pain', 'shanks']
     keys += sorted(p.stem for p in ART.glob('*.webp') if p.stem not in keys)
@@ -526,8 +595,9 @@ def main():
                 [id, f.label, f.universe, f.key].join('\\t')).join('\\n'));
             BOPShowHome();
         }""")
+        check_motion_recovery(page)
         check_menu(page)
-        page.evaluate("BOPLive.prepareMotion(['pain','pain'])")
+        check_motion_loading(page)
         assert page.evaluate('''async () => {
             const page=BOPMotionImage('pain-0.webp');
             if(!page.complete||BOPMotionImage('pain-0.webp'))return false;
@@ -539,7 +609,7 @@ def main():
             const ctx=canvas.getContext('2d',{willReadFrequently:true});
             ctx.drawImage(image,0,0);
             // Clip across runs, reuse the buffer for a smaller crop, then hit the page edge.
-            for(const rect of [[0,0,512,384],[86,72,123,171],[760,7,264,377]]){
+            for(const rect of [[0,0,512,384],[86,72,123,171],[127,5,12,256],[128,0,128,128],[257,10,460,300],[760,7,264,377]]){
                 const expected=ctx.getImageData(...rect).data;
                 const actual=page.pixels(...rect);
                 if(!(actual instanceof Uint8Array)||actual.length!==expected.length)return false;
