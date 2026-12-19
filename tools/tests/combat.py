@@ -259,8 +259,20 @@ class CombatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(frames(atlas))
 
-    def test_one_piece_combat_art(self):
+    def check_motion_pages(self, folder, sizes, rows):
         from PIL import Image
+        expected = {f'{index}.webp' for index in range(len(sizes))}
+        self.assertEqual({p.name for p in folder.glob('*.webp')}, expected)
+        for page, size in enumerate(sizes):
+            with Image.open(folder / f'{page}.webp') as image:
+                self.assertEqual(list(image.size), size)
+                alpha = image.getchannel('A')
+                for g, n, *_, index, x, y, w, h in rows:
+                    if index == page:
+                        self.assertIsNotNone(alpha.crop((x, y, x+w, y+h)).getbbox(),
+                                             f'{folder.name} empty pose {g},{n}')
+
+    def test_one_piece_combat_art(self):
         art = bop['fighter_art']()
         names = """
             ace akainu aokiji_kaiser arlong blackbeard_kuro bonney_v2 brook_inseph
@@ -272,25 +284,30 @@ class CombatTests(unittest.TestCase):
             zoro zoro_d zoro_wano
         """.split()
         geometry = []
+        aliases = []
         for key in names:
             folder = art['MOTION'] / key
             atlas = json.loads((folder / 'atlas.json').read_text())
             rows = sorted(atlas['frames'])
             geometry.append([key, atlas['sff'], [r[:8] for r in rows]])
             self.assertEqual(len(list(art['motion_frames'](atlas))), len(rows))
-            for page, size in enumerate(atlas['pages']):
-                with Image.open(folder / f'{page}.webp') as image:
-                    self.assertEqual(list(image.size), size)
-                    alpha = image.getchannel('A')
-                    for g, n, *_, index, x, y, w, h in rows:
-                        if index == page:
-                            self.assertIsNotNone(alpha.crop((x, y, x+w, y+h)).getbbox(),
-                                                 f'{key} empty pose {g},{n}')
+            self.check_motion_pages(folder, atlas['pages'], rows)
+            poses = {}
+            for row in rows:
+                source = poses.setdefault(tuple(row[8:]), row[:2])
+                if source != row[:2]:
+                    aliases.append([key, row[:2], source])
         # Pin archive bindings, IDs, canvases and visible bounds, independent of
         # repacking or color edits. Includes Kaido's dragon and group 8805 attacks.
         encoded = json.dumps(geometry, separators=(',', ':')).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(),
                          '7b138de59c44add08e7f6a1a76175e9945231d00cba03bd4ca8b9fcf4234e24a')
+        # Compare the original shared poses by sprite ID, independent of page
+        # coordinates. This catches collapsed animation frames after repacking.
+        self.assertEqual(len(aliases), 1047)
+        links = json.dumps(aliases, separators=(',', ':')).encode()
+        self.assertEqual(hashlib.sha256(links).hexdigest(),
+                         '93ce2a66bea3fe423d5dbdb86bc3a6f43048de51b9b2211ac369b3032b84f4f5')
 
     def test_fighter_palette_ignores_transparent_padding(self):
         from PIL import Image

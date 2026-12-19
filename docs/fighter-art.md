@@ -10,15 +10,17 @@ The nominal standing height is 88 units at a width of 320, up from 71. Visible b
 
 ## One Piece combat remasters
 
-Version 7.1.0 adds motion artwork for the 43 active One Piece fighters beyond Egghead Luffy, including the alternate roster versions. Across 6,149 animation actions, at least one frame uses the new artwork. The 11,349 sprite IDs share 10,302 distinct poses. The comparison shows the original and packed sprites at matching sizes before arena lighting.
+Version 7.1.0 adds illustrated combat artwork for the 43 active One Piece fighters beyond Egghead Luffy, including alternate versions. The [roster comparison](one-piece-roster.webp) shows the first remaster and the illustrated version of each fighter’s opening stance. The examples below compare original sprites with the packed combat artwork at matching sizes before arena lighting.
 
 ![Punch, staff, suit, sword, Monster Point and dragon poses at the same scale](one-piece-combat.webp)
 
-These are offline remasters of the supplied sprites. [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) reconstructs fine lines on smaller poses. [Anime4K](https://github.com/bloc97/Anime4K) handles edge coverage and larger sprites. Shading follows local highlights and ink boundaries. Very small source sprites retain less detail than Luffy’s illustrated redraws.
+The packs contain **10,169 AI-assisted redraws** and **133 source-based remasters**. The 10,302 unique poses serve 11,349 sprite IDs, including 11,214 IDs with illustrated artwork. Of the 6,149 actions that reference these packs, 6,137 use at least one illustrated frame. An action can also include native effects or helpers. See the [per-fighter counts and download sizes](one-piece-motion.csv).
 
-The compiler matches the source archive digest and stores each pose as 13 unsigned 16-bit fields sorted by sprite group and number. The engine searches that index after sprite remapping. The original fighter still selects every frame, attack, collision box and transformation. Default external ACT colors can use the remaster. Alternate palette remaps, separate particle effects and other unmapped sprites keep the native renderer.
+Redraws use the original poses as guides. The offline process compares silhouettes, proportions and color against the source, then packs each accepted drawing at its original position in the animation. Individual frames keep their earlier remaster where precise shapes matter, including Kaido’s dragon flash, some of Robin’s linked arms and Shiryu’s fading outlines. [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) and [Anime4K](https://github.com/bloc97/Anime4K) refine edges and shading offline.
 
-The 222 new WebP pages total about 148 MiB across the entire batch. Only the selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. The game runs no neural model during a fight. A missing page leaves the set disabled for that round.
+The compiler matches the source archive digest and stores each pose as 13 unsigned 16-bit fields sorted by sprite group and number. The engine searches that index after sprite remapping. The original fighter still selects every frame, attack, collision box and transformation. Default external ACT colors can use the pack. Alternate palette remaps, separate particle effects and unmapped sprites keep the native renderer.
+
+The 147 new WebP pages total about 167.8 MiB. Only selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. A missing page leaves the set disabled for that round. The combat tests check the source geometry, all 1,047 shared sprite links and nonempty rectangles on every page.
 
 For regression checks, include Nami and Sanji’s movement and attacks in sprite group 8805, Sanji’s suit in 61, Chopper’s Monster Point in 300, Bonney’s change in 3004 and Kaido’s dragon in 22202. Check both directions, a palette swap and a rematch. Confirm that thin weapons keep their original reach and that translucent smoke still fades away.
 
