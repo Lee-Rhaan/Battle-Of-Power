@@ -17,6 +17,8 @@ Character selection previews all 203 fighters with illustrated stances. In **Set
 
 ## Living arenas
 
+In all 99 illustrated arenas, the lead fighters start 680 stage units apart. The camera can show up to 1,600 units across when fighters back away, giving them room to charge or launch ranged attacks. It returns to the usual close-up as they move back in.
+
 The expansion adds ten locations each for Dragon Ball, Naruto, One Piece, Bleach, Demon Slayer and Jujutsu Kaisen, plus twelve guest locations. Each new arena includes an original AI-generated portrait painting and a separate landscape panorama. The first 27 arena IDs are unchanged.
 
 On Balanced and Cinematic, watch the sky during a clash. Flocks scatter, lanterns sway and passing craft change course. Heavy hits crack the ground and kick up dust. Damage stays in the arena between rounds and clears at the next match. These are visual effects and do not change collision or damage. Performance and reduced motion turn them off.

@@ -467,16 +467,17 @@ def check_portrait_art(page):
         state.padding=1030;
         for(const [name] of cinema.themes){
             cinema.update(state,[],[1,2,60,0,0,2,2],name,[640,635,4,0],1000,1,0);
-            const project=(pan,ground,zoom)=>BOPPortraitFrame(name,pan,ground,zoom,0,1);
+            const project=(pan,ground,zoom,shake=0)=>BOPPortraitFrame(name,pan,ground,zoom,shake,1);
             for(let retry=0;!state.projection && retry<100;retry++)
                 await new Promise(resolve=>setTimeout(resolve,20));
             if(!state.projection||!state.life.below)throw Error('Missing scenery in '+name);
-            const [,left,top,w,h]=project(0,635,.92);
+            const [,left,top,w,h]=project(0,635,.80);
             const foot=(635-top)/h;
             if(w>1560||project(0,635,1.06)[3]!==w)
                 throw Error('Excess opening crop in '+name+' '+w);
-            for(const [pan,ground] of [[-500,595],[0,635],[500,890]]){
-                const [,x,y,width,height]=project(pan,ground,1);
+            // Cover both camera stops at wide and close zoom, including shake.
+            for(const [pan,ground,zoom] of [[-520,595,.80],[520,595,.80],[0,635,1],[-900,890,1.06],[900,890,1.06]]){
+                const [,x,y,width,height]=project(pan,ground,zoom,-Math.sign(pan)*16);
                 if(x>0||x+width<1280||y> -1027||y+height<1747||
                    Math.abs(y+foot*height-ground)>.01)
                     throw Error('Uncovered frame or drifting floor in '+name);
