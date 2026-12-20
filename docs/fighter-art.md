@@ -22,6 +22,14 @@ Enhanced lighting adds warm highlights and cool shadows along internal contours.
 
 ## One Piece combat remasters
 
+### Combat frame audit in 7.4.1
+
+[Review the 129 changed frames](motion-review.webp) from the shipped textures. The [frame list](motion-changes.csv) gives each sprite’s group, number and animation actions. Thirteen packs gained **127 new drawings**. Two more sprite IDs share artwork with another frame. This adds 94 previously unmapped IDs and replaces the artwork for 35 Egghead Luffy IDs. Examples include Chopper’s Monster Point, Jinbei’s punch, Aokiji’s ice reform and the sword sequences for Shanks and Zoro. The frame changes leave animation timing, attack reach and collision boxes intact.
+
+The [audit of all 45 combat packs](motion-audit.csv) covers 10,959 nonempty actions and 52,396 distinct sprite IDs counted per fighter. Of the 6,948 actions that use a pack, 49 also use native sprites. Native artwork includes particles, props and deliberate silhouettes. A mixed action alone does not establish that a fighter drawing is missing.
+
+The [source gap list](motion-gaps.csv) identifies 2,047 sprite IDs referenced in animation files but absent from the corresponding source archives. Of these, 1,090 belong to Kaido. Some references may be placeholders or unused. Without a source pose, the audit cannot establish what should appear or whether a move is affected. The game retains the original handling for those references.
+
 ### Changes in 7.3.0
 
 All 43 One Piece sets beyond Egghead Luffy now have individually redrawn frames. Luffy’s existing pack was the reference. Mihawk received 16 new drawings and 219 refined illustrations. The other 42 sets received **298 new drawings and 9,684 refined illustrations**. The 85 source-based remasters across the 43 sets still carry effects such as afterimages. A new drawing replaces an existing pose and keeps its original sprite ID, timing, canvas and anchor.
@@ -68,13 +76,13 @@ Version 7.1.0 introduced illustrated combat artwork for the 43 active One Piece 
 
 ![Punch, staff, suit, sword, Monster Point and dragon poses at the same scale](one-piece-combat.webp)
 
-The packs contain **10,217 AI-assisted illustrations and composites** and **85 source-based remasters**. The 10,302 unique poses serve 11,349 sprite IDs, including 11,263 IDs with illustrated artwork. Of the 6,149 actions that reference these packs, 6,140 use at least one illustrated frame. An action can also include native effects or helpers. See the [per-fighter counts and download sizes](one-piece-motion.csv).
+The packs contain **10,310 AI-assisted illustrations and composites** and **85 source-based remasters**. The 10,395 unique poses serve 11,443 sprite IDs, including 11,357 IDs with illustrated artwork. Of the 6,155 actions that reference these packs, 6,146 use at least one illustrated frame. An action can also include native effects or helpers. See the [per-fighter counts and download sizes](one-piece-motion.csv).
 
 Redraws use the original poses as guides. The offline process compares silhouettes, proportions and color against the source, then packs each accepted drawing at its original position in the animation. The [earlier cleanup](one-piece-followup.webp) includes Brook’s running cycle, Chopper’s reaction, Franky’s supporting characters, Robin’s arm movements and Zoro’s sword streaks. The source-based remasters preserve effects such as Kaido’s dragon flash, Robin’s arm lattice and Shiryu’s fading outlines. [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) and [Anime4K](https://github.com/bloc97/Anime4K) refine edges and shading offline.
 
 The compiler matches the source archive digest and stores each pose as 13 unsigned 16-bit fields sorted by sprite group and number. The engine searches that index after sprite remapping. The original fighter still selects every frame, attack, collision box and transformation. Default external ACT colors can use the pack. Alternate palette remaps, separate particle effects and unmapped sprites keep the native renderer.
 
-The 353 WebP pages for these 43 fighters total about 267.9 MiB, up from 168.1 MiB in 7.2.0. Each set is 2.4–11.6 MiB. Only selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. The combat tests check the source geometry, all 1,047 shared sprite links and nonempty rectangles on every page.
+The 365 WebP pages for these 43 fighters total about 272.1 MiB, up from 168.1 MiB in 7.2.0. Each set is 2.4–11.8 MiB. Only selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. The combat tests check the source geometry, the original 1,047 shared sprite links and the additional Franky link and nonempty rectangles on every page.
 
 The picker starts fetching art as players choose fighters. Before the first visible frame, the engine passes the exact page filenames for the loaded teams to the browser. This works in Cup matches and other modes that skip selection. The browser retries a failed load once. Each completed page renews the eight-second wait, up to 30 seconds for the lineup. If a worker stalls for four seconds, the browser tries its image decoder and frees the queue. A fighter with a missing or incorrectly sized page releases the partial download and uses the standard contour renderer for the entire match. A complete opponent keeps their illustrations. Hiding the HUD, a late download or a new round cannot switch packs. A new match can try loading again.
 
@@ -82,13 +90,13 @@ For regression checks, include Nami and Sanji’s movement and attacks in sprite
 
 ## Luffy (Egghead) in combat
 
-Enhanced sprites use a combat atlas built from the supplied fighter and AI-assisted redraws. The pack maps 1,756 sprite IDs to illustrated poses or composites. The longest attacks join an illustrated body to the original extended limb path, preserving its reach and direction. Another 120 IDs use source-based remasters for effects, silhouettes, cut-ins and specific attack poses. These include the open hand and closed fist in Giant Hand, the Giant Head sequence, extended limbs and the Gear 5 flurry. Sky Fury uses the same fist for its punches and a separate sandal for the finishing kick. The earlier [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) remaster supplies those entries and parts of the composites.
+Egghead Luffy’s pack maps 1,876 sprite IDs to illustrations, composites and source-based remasters. The 7.4.1 drawings include Giant Head, Giant Hand, Gear 4 reach and stretch attacks. The open hand, closed fist and finishing sandal use separate drawings. The longest attacks retain their original limb paths. Twelve Gear 5 poses keep their previous remasters, covering the spin (0/1686–1688), cloud (0/1721–1725) and flurry (0/1749–1752).
 
 All 702 AIR actions that use this pack retain their source timing, original sprite IDs, anchors and collision boxes. Coverage includes movement, guards, attacks, taking damage, abilities, transformations and helpers. The other 225 nonempty actions use native rendering and include separate effects, cut-ins and unresolved source IDs. The game keeps the original inactive hold at the end of action 305 to match its extended hurt box.
 
 The compiler checks the original SFF digest against `tools/engine/motion/luffy/atlas.json` before publishing the pack. Each frame row records the group and number, original canvas size, visible rectangle, page number and destination rectangle. Both rectangles use left, top, width and height. The renderer looks up the actual sprite after remapping, including linked poses, so timing and facing stay tied to the source. A palette override keeps indexed rendering.
 
-The optional 31 WebP pages total about 22.8 MiB. The same pre-match loading rules apply to Egghead Luffy. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
+The optional 32 WebP pages total about 23.4 MiB. The same pre-match loading rules apply to Egghead Luffy. The selector uses four newly illustrated Egghead poses with the same outfit as the attack strip.
 
 A worker decodes one page at a time and stores nontransparent pixel runs by row in CPU memory. It indexes the runs every 128 pixels so a new pose can skip unrelated artwork to its left. Canceling a selection also interrupts any active decode for the discarded pages. The renderer uploads only a pose's exact rectangle on a cache miss. A 24 MiB WebGL texture cache shared by both sides reuses poses across repeats and aliases, evicts the least recently used poses first and releases them at match end. This limit covers motion textures only. CPU memory for the decoded rows depends on the selected fighters. Luffy’s rows use about 121 MiB in Chromium, shared when both players choose him. Changing the selection cancels unused pages. Browsers without worker canvas support crop the pose on a regular canvas.
 
@@ -126,7 +134,7 @@ The stance lasts 600 game ticks (about 10 seconds at 60 Hz). An attack in progre
 
 The [fighter inventory](illustration-coverage.csv) covers 70,238 distinct nonempty actions and 308,226 sprite references, counted once per fighter and sprite ID. The source includes effects, helpers, reused poses and animations that never draw a fighter. These counts describe the material to review. They cannot predict an exact number of drawings needed.
 
-The separate action-sheet library contains 812 stance drawings and 32 attack drawings across six fighters. Its coverage report counts whole sets submitted through that library. The compiler publishes the 44 One Piece motion sets separately by sprite ID. The build keeps partial action-sheet sets out of combat.
+The separate action-sheet library contains 812 stance drawings and 32 attack drawings across six fighters. Its coverage report counts whole sets submitted through that library. The compiler publishes the 44 One Piece motion sets and Neji’s set separately by sprite ID. The build keeps partial action-sheet sets out of combat.
 
 ### Luffy · action 200
 

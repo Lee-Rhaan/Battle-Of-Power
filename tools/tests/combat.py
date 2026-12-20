@@ -321,15 +321,15 @@ class CombatTests(unittest.TestCase):
         # Ordered alpha masks catch a valid but wrong drawing (such as a foot
         # closing the grab) without tying a pose to a page or lossy RGB values.
         reviewed = [
-            ('Giant Hand, fist, Sky Fury sandal', 0, 1762, 1764, '682252ad067d46f6cc31'),
-            ('Giant Head', 0, 1753, 1757, '14a978acec46b3921a60'),
+            ('Giant Hand, fist, Sky Fury sandal', 0, 1762, 1764, 'f2c1b17c908f65cc12a4'),
+            ('Giant Head', 0, 1753, 1757, 'ab284c84407ccd8b8cf6'),
             ('Gigant Stomp', 0, 1558, 1565, 'b970dbb5313e372abdf6'),
-            ('Bajrang Gun reach', 0, 1652, 1655, 'de5fcc1b586e388670ab'),
+            ('Bajrang Gun reach', 0, 1652, 1655, '6389702bf44cdbda51c5'),
             ('Gear 5 flurry', 0, 1749, 1752, 'f4452f0656dfb4b3447d'),
             ('Gear 5 cloud', 0, 1721, 1725, '53874e5aacbc4a76a45b'),
             ('Gear 5 spin', 0, 1686, 1688, '43374ec7f8eab95cd1ca'),
-            ('Stretch attacks', 200, 451, 468, 'af458ab95df85e67603d'),
-            ('Gear 4 reach', 300, 162, 165, '6dcd461c5c278ef44903'),
+            ('Stretch attacks', 200, 451, 468, 'd5a51a47b474b34e9fa0'),
+            ('Gear 4 reach', 300, 162, 165, '1e0e6feda2d5b7f16216'),
             ('TankMan armor, cannon, compression and roll', 0, 1842, 1846, 'c932302be4859dfdfad5'),
             ('TankMan inflation', 0, 2297, 2302, '27d79cb296c968facc0c'),
         ]
@@ -503,6 +503,30 @@ class CombatTests(unittest.TestCase):
             poses = (masks[g, n] for g, numbers in groups.items() for n in numbers)
             self.assertEqual(hashlib.sha256(b''.join(poses)).hexdigest()[:20], digest, folder.name)
 
+    def test_motion_audit_matches_shipped_drawings(self):
+        base = Path(__file__).resolve().parents[2] / 'docs'
+        motion = bop['fighter_art']()['MOTION']
+        with (base/'motion-audit.csv').open(encoding='utf-8', newline='') as source:
+            inventory = {row['Fighter']: row for row in csv.DictReader(source)}
+        with (base/'motion-changes.csv').open(encoding='utf-8', newline='') as source:
+            changes = list(csv.DictReader(source))
+        self.assertEqual(len(inventory), 45)
+        self.assertEqual(len(changes), 129)
+        for key, report in inventory.items():
+            with self.subTest(fighter=key):
+                groups = ('Atlas IDs in actions', 'Other native IDs', 'Absent source IDs')
+                self.assertEqual(sum(int(report[field]) for field in groups), int(report['Referenced IDs']))
+                atlas = json.loads((motion/key/'atlas.json').read_text())
+                poses = {tuple(r[:2]): tuple(r[8:]) for r in atlas['frames']}
+                edits = [r for r in changes if r['Fighter'] == key]
+                pairs = [(int(r['Group']), int(r['Number'])) for r in edits]
+                self.assertEqual(len(set(pairs)), len(pairs))
+                self.assertTrue(set(pairs) <= poses.keys())
+                drawings = [poses[pair] for pair, r in zip(pairs, edits) if r['Art'] == 'new']
+                self.assertEqual(len(set(drawings)), int(report['New drawings']))
+                self.assertEqual(len(edits) - len(drawings), int(report['Reused drawings']))
+                self.assertTrue(all(r['AIR actions'] for r in edits))
+
     def test_one_piece_drawing_inventory(self):
         motion = bop['fighter_art']()['MOTION']
         inventory = Path(__file__).resolve().parents[2] / 'docs/one-piece-motion.csv'
@@ -520,7 +544,14 @@ class CombatTests(unittest.TestCase):
                 self.assertGreaterEqual(len(drawings), 6)
                 self.assertEqual(len(set(drawings)), len(drawings))
                 self.assertEqual(len(drawings), int(entry['New drawings in 7.3.0']))
-                self.assertEqual(len(drawings) + int(entry['Refined illustrations in 7.3.0']),
+                added = entry['Added sprite IDs in 7.4.1'].split()
+                cells = {poses[tuple(map(int, item.split('/')))] for item in added}
+                prior = {rect for (g, n), rect in poses.items() if f'{g}/{n}' not in added}
+                count = int(entry['New drawings in 7.4.1'])
+                self.assertEqual(len(cells - prior), count)
+                if entry['Fighter'] == 'franky_shadowmercer':
+                    self.assertEqual(poses[7010, 0], poses[200, 69])
+                self.assertEqual(len(drawings) + int(entry['Refined illustrations in 7.3.0']) + count,
                                  int(entry['Illustrated poses']))
                 self.assertEqual(len(set(poses.values())), int(entry['Unique poses']))
                 self.assertEqual(len(poses), int(entry['Sprite IDs']))
@@ -540,17 +571,28 @@ class CombatTests(unittest.TestCase):
             smoker_kaiser smoker_mikel usopp_mikel whitebeard whitebeard_prime
             zoro zoro_d zoro_wano
         """.split()
+        inventory = Path(__file__).resolve().parents[2] / 'docs/one-piece-motion.csv'
+        with inventory.open(encoding='utf-8', newline='') as source:
+            added = {r['Fighter']: set(r['Added sprite IDs in 7.4.1'].split())
+                     for r in csv.DictReader(source)}
         geometry = []
+        additions = []
         aliases = []
         for key in names:
             folder = art['MOTION'] / key
             atlas = json.loads((folder / 'atlas.json').read_text())
             rows = sorted(atlas['frames'])
-            geometry.append([key, atlas['sff'], [r[:8] for r in rows]])
             self.assertEqual(len(list(art['motion_frames'](atlas))), len(rows))
             self.check_motion_pages(folder, atlas['pages'], rows)
-            poses = {}
+            original = []
             for row in rows:
+                if f'{row[0]}/{row[1]}' in added[key]:
+                    additions.append([key, row[:8]])
+                else:
+                    original.append(row)
+            geometry.append([key, atlas['sff'], [r[:8] for r in original]])
+            poses = {}
+            for row in original:
                 source = poses.setdefault(tuple(row[8:]), row[:2])
                 if source != row[:2]:
                     aliases.append([key, row[:2], source])
@@ -559,6 +601,10 @@ class CombatTests(unittest.TestCase):
         encoded = json.dumps(geometry, separators=(',', ':')).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(),
                          '7b138de59c44add08e7f6a1a76175e9945231d00cba03bd4ca8b9fcf4234e24a')
+        # Keep the earlier baseline intact and lock the added bindings separately.
+        new_cells = json.dumps(sorted(additions), separators=(',', ':')).encode()
+        self.assertEqual(hashlib.sha256(new_cells).hexdigest(),
+                         '6f93940cde1fcd44462a6110f164714c6224ed6199fb63f28405fb5687690cc0')
         # Compare the original shared poses by sprite ID, independent of page
         # coordinates. This catches collapsed animation frames after repacking.
         self.assertEqual(len(aliases), 1047)
