@@ -150,6 +150,22 @@ class CombatTests(unittest.TestCase):
             human = run.replace('AILevel > 0', 'command = "FF"')
             self.assertEqual(gate(key, human, '100'), human)
 
+    def test_command_boundaries_include_the_final_unterminated_command(self):
+        first = '  [CoMmAnD] ; heading\r\nname = "one"\r\ncommand = ~D,DF,F,a\r\n'
+        other = '\t[Remap]\r\na = b\r\n; [Command]\r\n'
+        last = '[Command]\nname = "two"\ncommand = ~D,DB,b'
+        text = first + other + last
+        self.assertEqual(list(bop['bop_command_sections'](text)), [
+            (len(first), first.partition('\n')[2]),
+            (len(text), last.partition('\n')[2]),
+        ])
+        self.script.write_bytes(text.encode('latin1'))
+        self.assertEqual(bop['bop_short_rolls'](self.script), 2)
+        result = self.script.read_bytes()
+        self.assertTrue(result.startswith(text.encode('latin1')))
+        self.assertIn(b'command = ~D,F,a', result)
+        self.assertIn(b'command = ~D,B,b', result)
+
     def test_touch_rolls_preserve_commands_and_do_not_shadow_other_moves(self):
         def command(name, motion):
             return f'[Command]\nname = "{name}"\ncommand = {motion}\ntime = 18\n'

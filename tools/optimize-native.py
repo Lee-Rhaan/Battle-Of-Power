@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 BOP_CONTENT_DATA = "content/data"
 GAME_VERSION = "7.3.0"
 SYSTEM_GO = 'system.go'
+AI_LEVEL_TOKEN = re.compile(r'\bailevel\b', re.IGNORECASE)
 GAME_TITLE = "Room to Fight"
 SFF_PALETTE_ENTRY = struct.Struct('<4HII')
 
@@ -5167,15 +5168,22 @@ def luffy_commands(path):
     path.write_text(''.join(parts) + text[last:], encoding='latin1')
 
 
+def bop_command_sections(text):
+    """Yield the insertion offset and body of each native command section."""
+    starts = [m.start() for m in re.finditer(r'(?m)^[ \t]*\[', text)]
+    for start, stop in zip(starts, starts[1:] + [len(text)]):
+        header, _, body = text[start:stop].partition('\n')
+        if header.lstrip().casefold().startswith('[command]'):
+            yield stop, body
+
+
 def bop_short_rolls(path):
     """Keep authored commands first. Accept touch rolls sampled between diagonals."""
     text=path.read_bytes().decode('latin1')
     bindings=set()
     choices={}
     end=0
-    for section in re.finditer(r'(?ims)^[ \t]*\[command\][^\n]*\n(.*?)(?=^[ \t]*\[|\Z)',text):
-        end=section.end()
-        body=section[1]
+    for end,body in bop_command_sections(text):
         name=_bop25_field(body,'name')
         motion=re.sub(r'\s+','',_bop25_field(body,'command'))
         # The engine accepts a direction and its following button on the
@@ -5198,7 +5206,7 @@ def bop_short_rolls(path):
 
 def bop_whitebeard_entry(key,body,value):
     # Close the meterless gap between native melee and run ranges.
-    if value=='100' and re.search(r'(?i)\bailevel\b',body):
+    if value=='100' and AI_LEVEL_TOKEN.search(body):
         reach=48 if key=='whitebeard_prime' else 60
         return re.sub(r'(?i)\bp2bodydist\s+x\s*>\s*100\b',f'P2BodyDist X >= {reach}',body)
     if value not in ('200','210','230','240','600','610'):return body
@@ -5366,7 +5374,7 @@ def bop43_apply(upstream):
                 if k!='state':return b
                 t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
                 if key in BOP43_G6:
-                    if p.name.lower()=='ia.cns' and n==-2 and t=='changestate' and re.search(r'(?i)\bailevel\b',b):
+                    if p.name.lower()=='ia.cns' and n==-2 and t=='changestate' and AI_LEVEL_TOKEN.search(b):
                         if v in ('250','350','3280','2280','400','401','490','600','610','620','3200') or 'ifelse(random < 500,200,300)' in v:
                             ratio=scale/.9
                             def distance(m):
@@ -5778,7 +5786,7 @@ def apply_bop28(upstream):
                         b=re.sub(r'(?im)^([ \t]*trigger2[ \t]*=)[^;\r\n]+',r'\1 P2MoveType = A && (InGuardDist || P2BodyDist X < 70)',b)
                         b=re.sub(r'(?im)^([ \t]*trigger5[ \t]*=)[^;\r\n]+',r'\1 P2BodyDist X < 55 || (enemynear, NumProj) > 0 || Time >= 240',b)
                         r['chargeExit']+=1
-                if key=='whitebeard' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='500' and re.search(r'(?i)\bailevel\b',b):
+                if key=='whitebeard' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='500' and AI_LEVEL_TOKEN.search(b):
                     b=re.sub(r'(?im)(^\s*triggerall\s*=\s*)power\s*<\s*7000(?=\s*(?:;|$))',r'\g<1>Power < PowerMax',b)
                 # Minato's original C dispatcher branches to the aerial Rasengan even without its human command's 500-power threshold.
                 # Guard that branch only; the native ground C remains available, and native compatibility stays unchanged.
@@ -6114,7 +6122,7 @@ def apply_bop297_balance(upstream,profiles=None):
                         if not re.search(r'(?i)\b(?:time|animelem(?:time|no)?|var|map|stateno|prevstateno|movehit|movecontact)\b',tr):
                             b=_bop25_set(b,'type','PowerAdd');b=_bop25_set(b,'value','1');b=_bop25_gate(b,'RoundState = 2 && StateNo != 500 && StateNo != 2500 && StateNo != 900');r['meterReset']+=1
                         else:r['unreviewedMeterExpressions']+=1
-                    if neg and t in ('changestate','selfstate') and v.isdigit() and int(v) in charge and re.search(r'(?i)\bailevel\b',b):
+                    if neg and t in ('changestate','selfstate') and v.isdigit() and int(v) in charge and AI_LEVEL_TOKEN.search(b):
                         b=_bop25_gate(b,'IsHelper || !AILevel || Power < PowerMax * 0.70 || (Map(bop33_safe) = 0 && Map(bop33_save) > 0 && Power < PowerMax)');r['chargeEntry']+=1
                     if t=='hitdef' and _bop25_normal(n):
                         m=re.fullmatch(r'(\d+)\s*(?:,\s*(\d+))?',_bop25_field(b,'getpower'))
@@ -6124,7 +6132,7 @@ def apply_bop297_balance(upstream,profiles=None):
                                 b=_bop25_set(b,'getpower',str(hit)+((','+str(guard)) if guard is not None else ''));r['hitMeter']+=1
                 if key not in BOP297_REST or not neg or t not in ('changestate','selfstate'):return b
                 # Discretionary root AI entries only. Positive-state transitions are never gated.
-                if not re.search(r'(?i)\bailevel\b',b) and not ('BOP28 ' in h or key=='guy' and p.name.lower()=='ia.cns'):return b
+                if not AI_LEVEL_TOKEN.search(b) and not ('BOP28 ' in h or key=='guy' and p.name.lower()=='ia.cns'):return b
                 gate='IsHelper || !AILevel || Map(bop33_safe) > 0 || Map(bop297_rest) <= 0'
                 if 'BOP28 ' in h and v.isdigit() and profiles and int(v) in profiles.get(key,{}).get('auditedRoutes',[]):
                     return _bop25_gate(b,gate+' || (P2MoveType != H && P2StateType != L && Map(bop30_seen_'+v+') = 0)')
@@ -7250,7 +7258,7 @@ def bop50_normalize(d,files,ratio=1.):
                     b=_bop25_set(b,'type','SelfState');r['counterSelfState']+=1
                 elif t=='changestate':
                     b=_bop25_gate(b,'!AILevel || IsHelper || Map(bop33_own) > 0');r['ownerGuards']+=1
-                if v.isdigit() and int(v) in normal_states and abs(ratio-1)>.15 and re.search(r'(?i)\bailevel\b',txt):
+                if v.isdigit() and int(v) in normal_states and abs(ratio-1)>.15 and AI_LEVEL_TOKEN.search(txt):
                     def adjust_distance(m):
                         x=int(m[2]);return m[1]+str(max(8,round(x*ratio))) if 8<=x<=100 else m[0]
                     b,count=re.subn(r'(?i)(\bp2bodydist\s*x\s*(?:<=|<)\s*)(\d+)(?![\d.])',adjust_distance,b);r['spacingGuards']+=count
@@ -7793,11 +7801,11 @@ def bopdb_balance(d,files):
                             b=_bop25_set(b,field,str(max(26,round(int(x)*.75))));report['hitstun']+=1
             if key=='vegeta' and n==500 and t=='poweradd' and v.isdigit() and int(v)>12:
                 b=_bop25_set(b,'value','12');report['charge']+=1
-            if neg and t in ('changestate','selfstate') and v=='500' and re.search(r'(?i)\bailevel\b',b):
+            if neg and t in ('changestate','selfstate') and v=='500' and AI_LEVEL_TOKEN.search(b):
                 # Safe charge opportunities after knockdowns, while keeping all other native conditions.
                 b,count=re.subn(r'(?im)^([ \t]*triggerall[ \t]*=[ \t]*)p2bodydist\s*x\s*>\s*100(?=\s*(?:;|$))',r'\1(P2BodyDist X > 100 || (P2StateType = L && P2BodyDist X >= 55 && Map(bop33_save) > 0))',b)
                 report['chargeOpening']+=count
-            if key=='majin_buu' and t in ('changestate','selfstate') and v in ('400','620') and n not in (400,620) and re.search(r'(?i)\bailevel\b',b):
+            if key=='majin_buu' and t in ('changestate','selfstate') and v in ('400','620') and n not in (400,620) and AI_LEVEL_TOKEN.search(b):
                 # Cover native neutral and combo entry paths, not internal move continuations.
                 # Keep human controls, helpers, and compatibility mode untouched.
                 b=_bop25_gate(b,'!AILevel || IsHelper || Map(bop33_safe) > 0 || (Map(bop30_cd_400) <= 0 && Map(bop30_cd_620) <= 0 && (Map(bop33_save) <= 0 || Map(bop40_goal) = '+v+'))')
@@ -10418,7 +10426,7 @@ def bopben_balance(d,files,refs):
             if master and dest in BOP_BEN_MASTER_ULT:
                 cost={1001:1000,2001:1000,9800:1500,13001:1000}[dest]
                 b=_bop25_gate(b,'Power >= '+str(cost));mark('ultimateEntry')
-            if not master and dest in BOP_BEN_ULT and re.search(r'(?i)\bailevel\b',txt) and 'command' not in txt.lower():
+            if not master and dest in BOP_BEN_ULT and AI_LEVEL_TOKEN.search(txt) and 'command' not in txt.lower():
                 # Use the same damage-built ultimate meter as the human command.
                 b,count=re.subn(r'(?im)^([ \t]*trigger(?:all|\d+)\s*=\s*)life\s*<\s*300(?=\s*(?:;|$))',r'\1fVar(34) > 90',b)
                 if count:

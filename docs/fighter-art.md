@@ -28,6 +28,17 @@ All 43 One Piece sets beyond Egghead Luffy now have individually redrawn frames.
 
 The new artwork covers breathing cycles, movement and selected attacks, including Kaido’s club swings and dragon frames, Blackbeard’s eating taunt and Whitebeard’s polearm swings. For existing illustrations, the offline pass used the uncompressed artwork, neural edge reconstruction, local contrast and color adjustments. It preserved the masks of 48 previously corrected transition poses. Across the 11,105 mapped sprite IDs of these 42 fighters, median texture height went from 202 to 325 pixels. Texture height measures stored detail. It is independent of the smaller standing size on screen.
 
+#### Where the 9,903 refined poses came from
+
+The 9,903 poses started from earlier AI-generated drawings and composites. The 7.3.0 pass refined those drawings offline. The 314 fresh drawings in this release are counted separately.
+
+The audit traced all 9,903 refined poses to 148 generated sheets. Each sheet matched the corresponding saved generation file by SHA-256. Extracting the drawings again reproduced all 9,902 distinct source cells byte for byte. Two Wano Zoro trail frames (0/205 and 0/215) share one drawing with different transparency masks. The separate 85 source-based remasters include flashes, trails, silhouettes and other effects.
+
+These examples show the original game sprite, the earlier generated drawing and the refined combat texture at the same display size. All ten come from the 9,903 refined poses.
+
+- [Mihawk, Sanji, Shanks, Wano Zoro and Kaido](one-piece/origins-1.webp)
+- [Ace, Robin, Chopper, Whitebeard and Nami](one-piece/origins-2.webp)
+
 #### Compare combat poses
 
 Each image shows the previous and current textures in pairs at equal scale. The green bar marks the new version. The numbers identify the sprite group and number. Each row includes two new drawings and one example of the broader detail pass. These previews omit battle lighting. See the [frame inventory](one-piece-motion.csv) for every redrawn ID and the exact size of each download.
