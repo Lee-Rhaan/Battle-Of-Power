@@ -236,6 +236,105 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(geometry).hexdigest(), 'fc31f11c16ac50bf1cbf39c58c2a754b74d1d4cb7050dc0108320a3963c9da17')
         self.assertLess(sum(page.stat().st_size for page in folder.glob('*.webp')), 2 * 1024**2)
 
+    def test_naruto_repairs_are_scoped_to_missing_targets(self):
+        source = """[Statedef 39001]
+type = S
+[Statedef 39501]
+type = S
+[State 0, End]
+type = ChangeState
+trigger1 = power = 3000
+value = 33000
+[Statedef 39086]
+anim = 39086
+"""
+        repair = bop['bop_naruto_scripts']
+        self.script.write_text(source)
+        repair('kakashi', [self.script], '[Begin Action 39081]')
+        result = self.script.read_text()
+        self.assertIn('value = 39001', result)
+        self.assertIn('anim = 39081', result)
+        self.assertIn('trigger1 = power = 3000', result)
+        native = source + '[Statedef 33000]\ntype = S\n'
+        self.script.write_text(native)
+        repair('kakashi', [self.script], '[Begin Action 39086]')
+        self.assertEqual(self.script.read_text(), native)
+
+    def test_naruto_visual_helper_is_bounded(self):
+        self.script.write_text('[Statedef 2207]\n[State 0, Rocks]\ntype = Helper\ntrigger1 = !Time\nstateno = 6082\n')
+        repair = bop['bop_naruto_scripts']
+        repair('goruto', [self.script], '')
+        self.assertNotIn('[Statedef 6082]', self.script.read_text())
+        for _ in range(2):
+            repair('goruto', [self.script], '[Begin Action 6082]')
+        result = self.script.read_text()
+        self.assertEqual(1, result.count('[Statedef 6082]'))
+        self.assertIn('anim = 6082', result)
+        self.assertIn('type = DestroySelf', result)
+        self.assertNotIn('HitDef', result)
+
+    def test_naruto_sage_summon_and_throw(self):
+        repair = bop['bop_naruto_controller']
+        summon = 'type = ChangeState\ntriggerall = var(2) = 1\ntrigger1 = power >= 1000\nvalue = 29900\n'
+        self.assertEqual(repair('naruto', -2, summon, {25900, 29300}), summon.replace('29900', '25900'))
+        self.assertEqual(repair('naruto_hokage', -2, summon, {25900}), summon)
+        throw = 'type = HitDef\ntrigger1 = animelem = 1\np2stateno = 105054\ndamage = 25\n'
+        self.assertEqual(repair('rock_lee', 3106, throw, {105053}), throw.replace('105054', '105053'))
+        self.assertEqual(repair('rock_lee', 3106, throw, {105053, 105054}), throw)
+
+    def test_naruto_optional_targets_and_costumes(self):
+        adjust = bop['bop_naruto_controller']
+        for kind in ('Helper', 'HitOverride'):
+            body = f'type = {kind}\ntrigger1 = Time = 0\nstateno = 9000\n'
+            guarded = adjust('goruto', 1100, body, set())
+            self.assertIn('triggerall = SelfStateNoExist(9000)', guarded)
+            self.assertEqual(adjust('goruto', 1100, body, {9000}), body)
+        define = bop['bop_naruto_definition']
+        dash = 'anim = 102+var(11)\n'
+        self.assertIn('Cond(SelfAnimExist(102+var(11)), 102+var(11), 110)',
+                      define('kabuto_cloak_g6', 65, dash, {110, 2102}))
+        self.assertEqual(define('kabuto_cloak_g6', 65, dash, {2102}), dash)
+
+    def test_naruto_separates_overlapping_helpers(self):
+        path = self.root / 'Specials.cns'
+        path.write_text("""[Statedef 1280]
+type = A
+anim = 9999
+[Statedef 1259]
+[State 0, Raikiri]
+type = Helper
+id = 1280
+trigger1 = Time = 0
+stateno = 1280
+[Statedef 1280]
+type = S
+anim = 7056
+[Statedef 1901]
+[State 0, P2]
+type = Helper
+id = 1280
+trigger1 = Time = 0
+stateno = 1280
+""")
+        bop['bop_naruto_scripts']('kakashi', [path], '[Begin Action 7056]')
+        script = path.read_text()
+        self.assertIn('[Statedef 751280]\ntype = S\nanim = 7056', script)
+        self.assertIn('stateno = 751280', script.split('[Statedef 1901]')[0])
+        self.assertIn('stateno = 1280', script.split('[Statedef 1901]')[1])
+        self.assertEqual(2, script.count('id = 1280'))
+
+    def test_naruto_timers_and_expired_helpers(self):
+        define = bop['bop_naruto_definition']
+        self.assertIn('anim = -2', define('sasuke_fms', 9999, 'type = U\n', set()))
+        drawable = 'type = A\nanim = 450\n'
+        self.assertEqual(drawable, define('sasuke_fms', 9999, drawable, {450}))
+        self.assertIn('type = DestroySelf', define('boruto_sage', 3525, drawable, {450}))
+        end = 'type = ChangeState\ntrigger1 = movecontact\nvalue = 102\n'
+        result = bop['bop_naruto_controller']('minato', 2416, end, {0, 50})
+        self.assertIn('type = DestroySelf', result)
+        self.assertIn('triggerall = !IsHelper', result)
+        self.assertEqual(result.count('trigger1 = movecontact'), 2)
+
     def test_naruto_motion_coverage(self):
         art = bop['fighter_art']()
         docs = Path(__file__).resolve().parents[2] / 'docs'
@@ -252,6 +351,7 @@ class CombatTests(unittest.TestCase):
                 group = int(gap['Sprite group'])
                 pairs.update((group, int(n)) for n in gap['Absent numbers'].split())
         self.assertLessEqual(gaps.keys(), {row['Fighter'] for row in inventory})
+        self.assertEqual({row['Fighter'] for row in inventory}, bop['BOP_NARUTO_KEYS'])
         geometry = []
         for row in inventory:
             key = row['Fighter']
@@ -261,6 +361,9 @@ class CombatTests(unittest.TestCase):
                 frames = list(art['motion_rows'](atlas))
                 for field in ('AIR actions', 'Referenced sprite IDs', 'Motion atlas IDs', 'Actions using atlas'):
                     self.assertEqual(row[field], matches[key][field])
+                if key == 'kakashi':
+                    guardian = {r[1] for r in frames if r[0] == 3000}
+                    self.assertEqual(guardian, set(range(18)) | {19, 22, 23, 24})
                 absent = gaps.get(key, set())
                 self.assertEqual(len(absent), int(row['Absent source IDs']))
                 self.assertTrue(absent.isdisjoint(tuple(frame[:2]) for frame in frames))
@@ -279,7 +382,7 @@ class CombatTests(unittest.TestCase):
         # while allowing an artist to repack or refine any texture page.
         data = json.dumps(geometry, separators=(',', ':')).encode()
         self.assertEqual(hashlib.sha256(data).hexdigest(),
-                         '3ef5829dc230b04b633711d15e92b93465ee5828aef0ed36d05b787be106c245')
+                         'e06b9164d85cec590573059dce20289b058b59cae20d39bfc3182b5fb9cc6fb9')
 
     def test_whitebeard_neutral_choices(self):
         gate = bop['bop_whitebeard_entry']

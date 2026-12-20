@@ -2,7 +2,18 @@
 
 [The roster table](match-audit.csv) covers all 203 playable packs, including separate versions of the same fighter. It records where a controller change applies and how much combat art each pack uses. A blank measurement means that the sample had no readable pose.
 
-Version 7.5.0 updates the two atlas columns for the [Naruto roster](naruto-motion.csv). The measurements and controller counts retain the 7.4.0 baseline.
+Version 7.5.1 updates the two atlas columns for the [Naruto roster](naruto-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
+
+## Naruto combat checks in 7.5.1
+
+The [per-fighter results](naruto-combat.csv) compare the installed scripts with the repair pass applied to a separate copy. The WASM engine compiled both sets. Each row counts distinct literal ChangeState destinations from negative states, including movement, defenses, commands and AI. The startup check initialized each destination with the fighter's own AIR table. Some states choose their animation later or inherit a pose. These checks do not simulate a complete match or exercise every input combination.
+
+- All 1,719 direct entry states resolved. The comparison retained the existing compiled state numbers, 3,338 hit, projectile and reversal controllers with their damage expressions, and 7,477 helper calls with their IDs.
+- The scanner found 155 calls to missing state numbers. The repair pass gives 82 a working destination or an explicit end. Another 73 helper and hit-override calls now check the loaded state table before running. When the target is absent the engine skips that helper or keeps the normal hit reaction. These guards cannot recreate a missing script.
+- The startup column counts 28 literal animation fixes. Four additional costume-dependent lookups in Gaara and Kabuto use matching base actions when the requested variant is missing. Five conflicting helper definitions in Kakashi and Sasuke (The Last) now have separate state numbers.
+- The recovery checks count active ticks. A detached victim returns to their own states after 120 ticks with the attacker idle or defeated. Extreme vertical displacement has a 120-tick limit, extended to 360 while bound. A borrowed state chain has a 720-tick limit. Very long custom sequences should be checked against these limits.
+- Browser checks load each pack, validate frame placement and mirroring, and exercise alternate palette handling. The [Susanoo comparison](fighter-art.md#naruto-combat-artwork-in-751) shows the source and illustrated frames before lighting.
+
 
 ## Reading the numbers
 
