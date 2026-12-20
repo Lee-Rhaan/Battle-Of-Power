@@ -336,22 +336,41 @@ stateno = 1280
         self.assertEqual(result.count('trigger1 = movecontact'), 2)
 
     def test_naruto_motion_coverage(self):
+        self.assertEqual(len(bop['BOP_NARUTO_KEYS']), 56)
+        self.check_motion_coverage('naruto', bop['BOP_NARUTO_KEYS'],
+                                   'e06b9164d85cec590573059dce20289b058b59cae20d39bfc3182b5fb9cc6fb9')
+
+    def test_bleach_motion_coverage(self):
+        keys = bop['BOP_BLEACH_KEYS']
+        self.assertEqual(len(keys), 43)
+        self.assertLessEqual(bop['BOP_BLEACH_FORMS'].keys() | bop['BOP_BLEACH_CHARGE'].keys(), keys)
+        self.check_motion_coverage('bleach', keys,
+                                   'cbf0b1c273b7875a5d7151cb48387dd4722904e945210ee2bcb963d77593bb4f')
+
+    def test_art_preserves_input_profiles(self):
+        use = bop['bop_uses_short_rolls']
+        for key in bop['BOP_BLEACH_KEYS'] | {'luffy'}:
+            self.assertFalse(use(key), key)
+        for key in ('naruto', 'zoro'):
+            self.assertTrue(use(key), key)
+
+    def check_motion_coverage(self, universe, keys, expected_geometry):
         art = bop['fighter_art']()
         docs = Path(__file__).resolve().parents[2] / 'docs'
-        with (docs / 'naruto-motion.csv').open(encoding='utf-8', newline='') as source:
+        with (docs / f'{universe}-motion.csv').open(encoding='utf-8', newline='') as source:
             inventory = list(csv.DictReader(source))
-        self.assertEqual(len(inventory), 56)
+        self.assertEqual(len(inventory), len(keys))
         self.assertEqual(len({row['Fighter'] for row in inventory}), len(inventory))
         with (docs / 'match-audit.csv').open(encoding='utf-8', newline='') as source:
             matches = {row['Fighter']: row for row in csv.DictReader(source)}
         gaps = {}
-        with (docs / 'naruto-motion-gaps.csv').open(encoding='utf-8', newline='') as source:
+        with (docs / f'{universe}-motion-gaps.csv').open(encoding='utf-8', newline='') as source:
             for gap in csv.DictReader(source):
                 pairs = gaps.setdefault(gap['Fighter'], set())
                 group = int(gap['Sprite group'])
                 pairs.update((group, int(n)) for n in gap['Absent numbers'].split())
         self.assertLessEqual(gaps.keys(), {row['Fighter'] for row in inventory})
-        self.assertEqual({row['Fighter'] for row in inventory}, bop['BOP_NARUTO_KEYS'])
+        self.assertEqual({row['Fighter'] for row in inventory}, keys)
         geometry = []
         for row in inventory:
             key = row['Fighter']
@@ -381,8 +400,7 @@ stateno = 1280
         # Protect the source archives, sprite IDs, canvas sizes and attachment offsets
         # while allowing an artist to repack or refine any texture page.
         data = json.dumps(geometry, separators=(',', ':')).encode()
-        self.assertEqual(hashlib.sha256(data).hexdigest(),
-                         'e06b9164d85cec590573059dce20289b058b59cae20d39bfc3182b5fb9cc6fb9')
+        self.assertEqual(hashlib.sha256(data).hexdigest(), expected_geometry)
 
     def test_whitebeard_neutral_choices(self):
         gate = bop['bop_whitebeard_entry']
@@ -625,6 +643,37 @@ stateno = 1280
         # Pin the reviewed movement, attack and helper silhouettes so an
         # older page cannot silently bring back individual pixel-art frames.
         transitions = {
+            # Bleach transformation starts and Toshiro's winged dash.
+            'ichigo': ({
+                1: [82, 81, 83, 50, 66, 103, 39, 65, 69, 96, 97, 98],
+                2: [19, 20, 3, 4, 55, 45],
+                6: [3, 4, 55, 45],
+                4: [21],
+            }, '7b5962acc72252a89a34'),
+            'byakuya': ({700: [9, 0, 1, 2, 3, 4]}, '694d3078ccdd523f8893'),
+            'ikkaku': ({
+                6: [0, 2, 5],
+                200: [34],
+                1: [0],
+            }, '449a58eb05ec14da53f5'),
+            'kenpachi': ({
+                2000: [8, 24, 0],
+                5: [0],
+                3000: [5, 4, 66, 68],
+                3300: [0, 71, 72, 69],
+            }, 'ad5d9d27019fd8dbf907'),
+            'toshiro': ({
+                200: [56, 57],
+                7: [1, 0],
+                201: [0, 2, 3, 4],
+                20001: [4, 5, 6, 7],
+                13000: [48, 460, 0],
+                21: [0],
+            }, '06239cb747b94c272751'),
+            'shunsui': ({
+                200: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+            }, '50881271262742e7564b'),
+            'renji': ({230: [0, 1, 2]}, '5521ef3114184b1c8dcf'),
             'brook_inseph': ({100: [0, 1, 2], 200: [52]}, '058abcbe37b90e683d3f'),
             'brook_shadowmercer': ({8805: [11, 12]}, '9091c103dc43c90aeeb3'),
             'chopper_mikel': ({200: [247]}, '1e6c84530e9885039212'),

@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.5.1"
+GAME_VERSION = "7.6.0"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -5202,6 +5202,13 @@ def bop_command_sections(text):
             yield stop, body
 
 
+def bop_uses_short_rolls(key):
+    # Bleach keeps its existing command timing and bindings when artwork is installed.
+    if key == 'luffy' or key in BOP_BLEACH_KEYS:
+        return False
+    return (fighter_art()['MOTION'] / key / 'atlas.json').is_file()
+
+
 def bop_short_rolls(path):
     """Keep authored commands first. Accept touch rolls sampled between diagonals."""
     text=path.read_bytes().decode('latin1')
@@ -6245,7 +6252,7 @@ def apply_bop28(upstream):
         bop41_character_repairs(key,files,insertion,r)
         # Egghead has its own command corrections. Extract CPU routes before
         # adding input variants, so aliases never become extra AI choices.
-        if key!='luffy' and (fighter_art()['MOTION']/key/'atlas.json').is_file():
+        if bop_uses_short_rolls(key):
             r['shortRolls']=bop_short_rolls(bop27_path(directory,refs['cmd']))
         if key in BOP_STREET_KEYS or key=='kratos' or r.get('fallbackCharge'):bopstreet_protect_charge(files)
         report[key]=r
@@ -8052,6 +8059,15 @@ BOP_DB_KEYS=set(BOP_DB_FORMS)|{'majin_buu','kid_buu','jiren','jiren_full_power',
 BOP_DB_DAMAGE={'broly':0.80,'vegeta':0.88}
 BOP_DB_VEGETA_FORM_COST={700:500,800:1000,1900:1500,1800:2000,1700:2000}
 
+
+BOP_BLEACH_KEYS = frozenset("""
+aizen aizen_akashi aizen_mounir aizen_stardust as_nodt byakuya gin_ichimaru_sweet ginjo
+grimmjow_petamynx halibel_mounir hiyori ichigo ichigo_fullbring_bankai ichigo_fullbring_kamisei
+ichigo_mugetsu ikkaku isshin kenpachi komamura mayuri merged_zangetsu nnoitra oetsu_nimaiya renji
+sado_inseph sado_vegetto shinji shunsui tenjiro tosen toshiro ukitake ulquiorra_petamynx
+urahara_captain urahara_shikai_bankai uryu yamamoto yammy yhwach_joey yoruichi_mee4
+yoruichi_tybw_mounir yumichika zangetsu_kuro_v2
+""".split())
 
 # Source-reviewed Bleach form hints from the prepared v1 release.
 # (activation state, helper ID or None, root variable or None, form value or None)
