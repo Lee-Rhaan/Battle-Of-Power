@@ -8,11 +8,11 @@ In a fight, **Enhanced sprites** treats the fighter's native animation consisten
 
 ## Standing height and lighting
 
-Version 7.2.0 uses **88 units** for each fighter’s median standing height in a 320-unit-wide playfield. Both axes use the same multiplier. Each fighter keeps their own build, breathing cycle, crouch, attack poses and changes of form. The camera can still pull back to frame an attack or two distant fighters.
+Version 7.3.0 uses **76 units** for each fighter’s median standing height in a 320-unit-wide playfield. Both axes use the same multiplier. Each fighter keeps their own build, breathing cycle, crouch, attack poses and changes of form. The camera can still pull back to frame an attack or two distant fighters.
 
 ![Six fighters standing at the same zoom before and after the change](fighter-height.webp)
 
-The comparison uses the combat shaders on the first idle pose in neutral lighting. The guide marks the target. The numbers describe the whole standing cycle, so a single pose can sit slightly above or below it. The [203-fighter measurements](fighter-height.csv) cover 1,251 standing frame entries from the game’s sprite archives and animation files. The previous heights are estimates from the 7.1.0 scale rules, before texture padding and camera projection. The game converts these units to screen pixels at the current camera zoom.
+The image shows the earlier 7.1.0 to 7.2.0 adjustment to 88 units. It uses the combat shaders on the first idle pose in neutral lighting. The guide marks the target. The numbers describe the whole standing cycle, so a single pose can sit slightly above or below it. The [203-fighter measurements](fighter-height.csv) cover 1,251 standing frame entries from the game’s sprite archives and animation files. The 7.1.0 heights are estimates from the older scale rules, before texture padding and camera projection. The game converts these units to screen pixels at the current camera zoom.
 
 The build reads the first idle action, resolves linked sprites, ignores transparent borders and includes each frame’s vertical scale. It excludes Blackbeard’s crouching taunt from the sample. Twelve fighters have measured landmarks for props or effects above the head. For example, Nnoitra’s 128-pixel silhouette includes the crescent blades. His standing body spans 78 pixels. The build checks these measurements against the sprite group and median silhouette on each import. If they change, inspect the new idle frames before updating the landmarks.
 
@@ -22,19 +22,61 @@ Enhanced lighting adds warm highlights and cool shadows along internal contours.
 
 ## One Piece combat remasters
 
-Version 7.1.0 adds illustrated combat artwork for the 43 active One Piece fighters beyond Egghead Luffy, including alternate versions. The [roster comparison](one-piece-roster.webp) shows the first remaster and the illustrated version of each fighter’s opening stance. The examples below compare original sprites with the packed combat artwork at matching sizes before arena lighting.
+### Changes in 7.3.0
+
+All 43 One Piece sets beyond Egghead Luffy now have individually redrawn frames. Luffy’s existing pack was the reference. Mihawk received 16 new drawings and 219 refined illustrations. The other 42 sets received **298 new drawings and 9,684 refined illustrations**. The 85 source-based remasters across the 43 sets still carry effects such as afterimages. A new drawing replaces an existing pose and keeps its original sprite ID, timing, canvas and anchor.
+
+The new artwork covers breathing cycles, movement and selected attacks, including Kaido’s club swings and dragon frames, Blackbeard’s eating taunt and Whitebeard’s polearm swings. For existing illustrations, the offline pass used the uncompressed artwork, neural edge reconstruction, local contrast and color adjustments. It preserved the masks of 48 previously corrected transition poses. Across the 11,105 mapped sprite IDs of these 42 fighters, median texture height went from 202 to 325 pixels. Texture height measures stored detail. It is independent of the smaller standing size on screen.
+
+#### Where the 9,903 refined poses came from
+
+The 9,903 poses started from earlier AI-generated drawings and composites. The 7.3.0 pass refined those drawings offline. The 314 fresh drawings in this release are counted separately.
+
+The audit traced all 9,903 refined poses to 148 generated sheets. Each sheet matched the corresponding saved generation file by SHA-256. Extracting the drawings again reproduced all 9,902 distinct source cells byte for byte. Two Wano Zoro trail frames (0/205 and 0/215) share one drawing with different transparency masks. The separate 85 source-based remasters include flashes, trails, silhouettes and other effects.
+
+These examples show the original game sprite, the earlier generated drawing and the refined combat texture at the same display size. All ten come from the 9,903 refined poses.
+
+- [Mihawk, Sanji, Shanks, Wano Zoro and Kaido](one-piece/origins-1.webp)
+- [Ace, Robin, Chopper, Whitebeard and Nami](one-piece/origins-2.webp)
+
+#### Compare combat poses
+
+Each image shows the previous and current textures in pairs at equal scale. The green bar marks the new version. The numbers identify the sprite group and number. Each row includes two new drawings and one example of the broader detail pass. These previews omit battle lighting. See the [frame inventory](one-piece-motion.csv) for every redrawn ID and the exact size of each download.
+
+| Texture comparison | Fighters |
+| --- | --- |
+| [Group 1](one-piece/combat-1.webp) | Ace, Akainu, Aokiji, Arlong, Blackbeard, Bonney |
+| [Group 2](one-piece/combat-2.webp) | Both Brooks, Buggy, Captain Morgan, Chopper, Crocodile |
+| [Group 3](one-piece/combat-3.webp) | Doflamingo, both Frankys, Fujitora, both Jinbeis |
+| [Group 4](one-piece/combat-4.webp) | Kaido, Katakuri, Kid, Kizaru, Kuma, Law |
+| [Group 5](one-piece/combat-5.webp) | Lucci, Nami, Rayleigh, Robin, Roger, Ryokugyu |
+| [Group 6](one-piece/combat-6.webp) | Sanji, Sengoku, Shanks, Shiryu, both Smokers |
+| [Group 7](one-piece/combat-7.webp) | Usopp, both Whitebeards, all three Zoros |
+| [Mihawk](mihawk-comparison.webp) | Stance, run and sword movements |
+
+#### Combat and rendering
+
+All illustrated fighters now use four opacity-weighted samples when a screen pixel covers more than 1.3 texture pixels on either axis. This reduces flicker along narrow edges during camera movement. The renderer records the fighter’s identity before capturing afterimages so trails can use the same artwork.
+
+The 43 fighters beyond Egghead Luffy gain 265 short inputs for quarter-circle moves. For example, down, forward and A within ten ticks can trigger the full roll even if the touchscreen misses down-forward. The engine accepts the final direction and button together. Existing command names, power requirements and form checks still apply. Conflicting short inputs are skipped. Luffy keeps his own input corrections.
+
+Whitebeard and Whitebeard Prime remember the last basic attack while the CPU is in control. The two most frequent openers have a 75-tick repeat delay and the others have a 30-tick delay. A different basic attack replaces that memory. Combo cancels and human inputs remain available. The CPU can close the gap from 60 units for Whitebeard and 48 for Prime. Mihawk’s alternate CPU entry for specials now checks the same cooldowns as his ranked moves.
+
+### Coverage
+
+Version 7.1.0 introduced illustrated combat artwork for the 43 active One Piece fighters beyond Egghead Luffy, including alternate versions. The [roster comparison](one-piece-roster.webp) shows the first remaster and the illustrated version of each fighter’s opening stance. The examples below compare original sprites with the packed combat artwork at matching sizes before arena lighting.
 
 ![Punch, staff, suit, sword, Monster Point and dragon poses at the same scale](one-piece-combat.webp)
 
 The packs contain **10,217 AI-assisted illustrations and composites** and **85 source-based remasters**. The 10,302 unique poses serve 11,349 sprite IDs, including 11,263 IDs with illustrated artwork. Of the 6,149 actions that reference these packs, 6,140 use at least one illustrated frame. An action can also include native effects or helpers. See the [per-fighter counts and download sizes](one-piece-motion.csv).
 
-Redraws use the original poses as guides. The offline process compares silhouettes, proportions and color against the source, then packs each accepted drawing at its original position in the animation. The [latest pass](one-piece-followup.webp) includes Brook’s running cycle, Chopper’s reaction, Franky’s supporting characters, Robin’s arm movements and Zoro’s sword streaks. The source-based remasters preserve effects such as Kaido’s dragon flash, Robin’s arm lattice and Shiryu’s fading outlines. [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) and [Anime4K](https://github.com/bloc97/Anime4K) refine edges and shading offline.
+Redraws use the original poses as guides. The offline process compares silhouettes, proportions and color against the source, then packs each accepted drawing at its original position in the animation. The [earlier cleanup](one-piece-followup.webp) includes Brook’s running cycle, Chopper’s reaction, Franky’s supporting characters, Robin’s arm movements and Zoro’s sword streaks. The source-based remasters preserve effects such as Kaido’s dragon flash, Robin’s arm lattice and Shiryu’s fading outlines. [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) and [Anime4K](https://github.com/bloc97/Anime4K) refine edges and shading offline.
 
 The compiler matches the source archive digest and stores each pose as 13 unsigned 16-bit fields sorted by sprite group and number. The engine searches that index after sprite remapping. The original fighter still selects every frame, attack, collision box and transformation. Default external ACT colors can use the pack. Alternate palette remaps, separate particle effects and unmapped sprites keep the native renderer.
 
-The 148 new WebP pages total about 168.1 MiB. Only selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. The combat tests check the source geometry, all 1,047 shared sprite links and nonempty rectangles on every page.
+The 353 WebP pages for these 43 fighters total about 267.9 MiB, up from 168.1 MiB in 7.2.0. Each set is 2.4–11.6 MiB. Only selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. The combat tests check the source geometry, all 1,047 shared sprite links and nonempty rectangles on every page.
 
-The picker starts fetching art as players choose fighters. Before the first visible frame, the engine passes the exact page filenames for the loaded teams to the browser. This works in Cup matches and other modes that skip selection. The browser retries failed speculative loads and waits up to eight seconds for the lineup. A fighter with a missing or incorrectly sized page releases the partial download and uses the standard contour renderer for the entire match. A complete opponent keeps their illustrations. Hiding the HUD, a late download or a new round cannot switch packs. A new match can try loading again.
+The picker starts fetching art as players choose fighters. Before the first visible frame, the engine passes the exact page filenames for the loaded teams to the browser. This works in Cup matches and other modes that skip selection. The browser retries a failed load once. Each completed page renews the eight-second wait, up to 30 seconds for the lineup. If a worker stalls for four seconds, the browser tries its image decoder and frees the queue. A fighter with a missing or incorrectly sized page releases the partial download and uses the standard contour renderer for the entire match. A complete opponent keeps their illustrations. Hiding the HUD, a late download or a new round cannot switch packs. A new match can try loading again.
 
 For regression checks, include Nami and Sanji’s movement and attacks in sprite group 8805, Sanji’s suit in 61, Chopper’s Monster Point in 300, Bonney’s change in 3004 and Kaido’s dragon in 22202. Check both directions, a palette swap and a rematch. Confirm that thin weapons keep their original reach and that translucent smoke still fades away.
 

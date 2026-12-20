@@ -192,7 +192,7 @@ class IncrementalBuild(unittest.TestCase):
         camera = layout['Camera']
         players = layout['PlayerInfo']
         starts = [players.getint(f'p{i}startx') for i in range(1, 5)]
-        self.assertEqual(starts, [-340, 340, -480, 480])
+        self.assertEqual(starts, [-432, 432, -536, 536])
         self.assertEqual((camera.getint('boundleft'), camera.getint('boundright')), (-650, 650))
         wide, close = camera.getfloat('zoomout'), camera.getfloat('zoomin')
         self.assertEqual((wide, close), (.80, 1.06))

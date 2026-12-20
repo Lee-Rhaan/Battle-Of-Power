@@ -7,6 +7,7 @@ import struct
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
+CHARACTER_GO = 'char.go'
 # Index order is shared with the offline gallery. Each full-size texture
 # goes into the corresponding native stage archive, fetched independently.
 ART = ROOT/'venues'
@@ -163,12 +164,12 @@ zoomin = 1.06
 zoomout = .80
 
 [PlayerInfo]
-p1startx = -340
-p2startx = 340
+p1startx = -432
+p2startx = 432
 p1facing = 1
 p2facing = -1
-p3startx = -480
-p4startx = 480
+p3startx = -536
+p4startx = 536
 leftbound = -4000
 rightbound = 4000
 
@@ -240,8 +241,10 @@ def portrait_hooks(patch):
 
     animation = 'anim.go'
     patch(animation, 'type SpriteData struct {', 'type SpriteData struct {\n\tbopEffect bool\n\tbopOwner int')
+    # AfterImage takes a copy before the rim/lighting pass.
+    patch(CHARACTER_GO, 'charSD.anim = anim', 'charSD.anim = anim\n\t\tcharSD.bopOwner = c.playerNo + 1')
     marker = 'sd.screen = e.space == Space_screen'
-    patch('char.go', marker, marker+'\n\tsd.bopEffect = true\n\tif !sd.screen && e.anim_ffx=="" {sd.bopOwner = e.spritePN+1}')
+    patch(CHARACTER_GO, marker, marker+'\n\tsd.bopEffect = true\n\tif !sd.screen && e.anim_ffx=="" {sd.bopOwner = e.spritePN+1}')
     patch(animation, 'isReflection bool, shader CustomShaderRenderData) {',
           'isReflection bool, shader CustomShaderRenderData, draw ...*SpriteData) {')
     patch(animation, 's.fLength, 0, false, s.customShader)',
@@ -301,8 +304,8 @@ def bridge(src):
     patch('fightscreen.go', 'if fs.visible() {', 'if !bopArenaActive && fs.visible() {')
     for guard in ('true', 'false'):
         line = 'ghv.guarded = '+guard+'\n'
-        patch('char.go', line, line+'\t\t\t\tbopArenaContact(getter, '+guard+')\n')
-    patch('char.go', 'sys.spriteList.add(charSD)',
+        patch(CHARACTER_GO, line, line+'\t\t\t\tbopArenaContact(getter, '+guard+')\n')
+    patch(CHARACTER_GO, 'sys.spriteList.add(charSD)',
           'bopArenaRim(c, charSD)\n\t\t\tsys.spriteList.add(charSD)')
     shutil.copyfile(ROOT/'engine/bop_tactics.go', src/'bop_tactics.go')
     shutil.copyfile(ROOT/'engine/bop_fighter_js.go', src/'bop_fighter_js.go')

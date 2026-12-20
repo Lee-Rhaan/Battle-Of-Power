@@ -1,5 +1,6 @@
 """Offline, asset-free checks of the production combat compiler."""
 from pathlib import Path
+import csv
 import hashlib
 import json
 import runpy
@@ -84,14 +85,14 @@ class CombatTests(unittest.TestCase):
         self.assertFalse(art['coverage'](poses, sizes, poses)['ready'])
 
     def test_entire_roster_shares_one_standing_height(self):
-        self.assertEqual(bop['BOP_REFERENCE_HEIGHT'], 88)
+        self.assertEqual(bop['BOP_REFERENCE_HEIGHT'], 76)
         roster = {'chopper_mikel', 'kaido', 'm_bison', 'vegeta', 'luffy'}
-        scales = {key: dict(target=88, after=88) for key in roster}
+        scales = {key: dict(target=76, after=76) for key in roster}
         verify = bop['bop_verify_heights']
         verify(roster, scales)
         with self.assertRaisesRegex(ValueError, 'Missing standing'):
             verify(roster | {'newcomer'}, scales)
-        for key, target, actual in [('chopper_mikel', 72.16, 72.16), ('kaido', 88, 89.5)]:
+        for key, target, actual in [('chopper_mikel', 72.16, 72.16), ('kaido', 76, 77.5)]:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 verify(roster, {**scales, key: dict(target=target, after=actual)})
 
@@ -120,6 +121,73 @@ class CombatTests(unittest.TestCase):
         air = '[Begin Action 0]\n0,1,0,0,4\n[Begin Action 200]\n200,12,0,0,3'
         with self.assertRaisesRegex(ValueError, 'action 200'):
             art['measure_actions']('luffy', air, sizes, {}, lambda _: None)
+
+    def test_mihawk_cooldown_follows_the_selected_special(self):
+        guard = bop['bop_academy_cooldowns']
+        choice = 'trigger7 = var(54) := cond(var(2), 1500, 1600)\r\n'
+        known = 'trigger2 = var(54) := 1400\r\n'
+        other = 'trigger9 = var(54) := 9000\r\n'
+        result = guard('mihawk', {1400, 1500, 1600}, choice + known + other)
+        self.assertIn('trigger7 = !AILevel || !Ctrl || MoveType != I', result)
+        self.assertIn('Cond(var(2), Map(bop30_cd_1500), Map(bop30_cd_1600)) <= 0\n' + choice, result)
+        self.assertIn('Map(bop30_cd_1400) <= 0\n' + known, result)
+        self.assertNotIn('bop30_cd_9000', result)
+        self.assertTrue(result.endswith(other))
+        self.assertEqual(guard('rayleigh', {1400}, choice), choice)
+
+    def test_whitebeard_neutral_choices(self):
+        gate = bop['bop_whitebeard_entry']
+        body = 'type = ChangeState\ntriggerall = AILevel > 0\ntrigger1 = Ctrl\nvalue = 240\n'
+        for key, reach in [('whitebeard', 60), ('whitebeard_prime', 48)]:
+            guarded = gate(key, body, '240')
+            self.assertIn('!AILevel || IsHelper || !Ctrl || MoveType != I', guarded)
+            self.assertIn('Map(bop_last_basic) != 240', guarded)
+            self.assertIn('Map(bop40_clock) >= Map(bop_basic_until)', guarded)
+            self.assertEqual('P2BodyDist X < 45' in guarded, key == 'whitebeard_prime')
+            run = body.replace('Ctrl', 'Ctrl && p2bodydist x > 100').replace('240', '100')
+            self.assertIn(f'P2BodyDist X >= {reach}', gate(key, run, '100'))
+            self.assertEqual(gate(key, run, '500'), run)
+            human = run.replace('AILevel > 0', 'command = "FF"')
+            self.assertEqual(gate(key, human, '100'), human)
+
+    def test_command_boundaries_include_the_final_unterminated_command(self):
+        first = '  [CoMmAnD] ; heading\r\nname = "one"\r\ncommand = ~D,DF,F,a\r\n'
+        other = '\t[Remap]\r\na = b\r\n; [Command]\r\n'
+        last = '[Command]\nname = "two"\ncommand = ~D,DB,b'
+        text = first + other + last
+        self.assertEqual(list(bop['bop_command_sections'](text)), [
+            (len(first), first.partition('\n')[2]),
+            (len(text), last.partition('\n')[2]),
+        ])
+        self.script.write_bytes(text.encode('latin1'))
+        self.assertEqual(bop['bop_short_rolls'](self.script), 2)
+        result = self.script.read_bytes()
+        self.assertTrue(result.startswith(text.encode('latin1')))
+        self.assertIn(b'command = ~D,F,a', result)
+        self.assertIn(b'command = ~D,B,b', result)
+
+    def test_touch_rolls_preserve_commands_and_do_not_shadow_other_moves(self):
+        def command(name, motion):
+            return f'[Command]\nname = "{name}"\ncommand = {motion}\ntime = 18\n'
+        originals = (command('slash', '~D,DF,F,a') + command('counter', 'D,F,a') +
+                     command('wave', '~D,DB,b+c') + command('wave', '~D,DB,B,b+c') +
+                     command('upper', 'D,DF,F,c') + command('double', '~D,DF,F,D,DF,F,b') +
+                     command('left', '~D,DB,x') + command('other', '~D,DB,B,x'))
+        state = '[Statedef -1]\n[State -1, Slash]\ntype = ChangeState\nvalue = 200\n'
+        self.script.write_text(originals + state)
+        add = bop['bop_short_rolls']
+        self.assertEqual(add(self.script), 2)
+        result = self.script.read_text()
+        self.assertTrue(result.startswith(originals))
+        self.assertTrue(result.endswith(state))
+        self.assertNotIn('command = ~D,F+a', result)
+        self.assertIn('command = ~D,B,b+c', result)
+        self.assertIn('command = ~D,F,c', result)
+        self.assertNotIn('command = ~D,F,a', result)
+        self.assertNotIn('command = ~D,B+x', result)
+        self.assertNotIn('command = ~D,F,b', result)
+        self.assertEqual(add(self.script), 0)
+        self.assertEqual(self.script.read_text(), result)
 
     def test_luffy_motion_assets(self):
         art = bop['fighter_art']()
@@ -333,6 +401,32 @@ class CombatTests(unittest.TestCase):
         if digest:
             poses = (masks[g, n] for g, numbers in groups.items() for n in numbers)
             self.assertEqual(hashlib.sha256(b''.join(poses)).hexdigest()[:20], digest, folder.name)
+
+    def test_one_piece_drawing_inventory(self):
+        motion = bop['fighter_art']()['MOTION']
+        inventory = Path(__file__).resolve().parents[2] / 'docs/one-piece-motion.csv'
+        with inventory.open(newline='', encoding='utf-8') as source:
+            entries = list(csv.DictReader(source))
+        self.assertEqual(len(entries), 43)
+        self.assertEqual(len({entry['Fighter'] for entry in entries}), len(entries))
+        for entry in entries:
+            with self.subTest(fighter=entry['Fighter']):
+                folder = motion / entry['Fighter']
+                atlas = json.loads((folder / 'atlas.json').read_text())
+                poses = {tuple(r[:2]): tuple(r[8:]) for r in atlas['frames']}
+                keys = entry['Redrawn sprite IDs (group/number)'].split()
+                drawings = [poses[tuple(map(int, key.split('/')))] for key in keys]
+                self.assertGreaterEqual(len(drawings), 6)
+                self.assertEqual(len(set(drawings)), len(drawings))
+                self.assertEqual(len(drawings), int(entry['New drawings in 7.3.0']))
+                self.assertEqual(len(drawings) + int(entry['Refined illustrations in 7.3.0']),
+                                 int(entry['Illustrated poses']))
+                self.assertEqual(len(set(poses.values())), int(entry['Unique poses']))
+                self.assertEqual(len(poses), int(entry['Sprite IDs']))
+                self.assertEqual(len(atlas['pages']), int(entry['WebP pages']))
+                size = sum(page.stat().st_size for page in folder.glob('*.webp'))
+                self.assertEqual(size, int(entry['WebP bytes']))
+                self.assertLessEqual(size, 12 * 1024**2)
 
     def test_one_piece_combat_art(self):
         art = bop['fighter_art']()

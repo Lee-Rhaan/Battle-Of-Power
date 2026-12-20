@@ -92,6 +92,7 @@ function packMotion(blob,signal){
   // Cancel the active decode too. Otherwise a stuck worker can block the
   // entire queue, even after the fighter or match has changed.
   const finish=data=>{
+   clearTimeout(watchdog);
    signal.removeEventListener('abort',cancel);
    worker.onmessage=worker.onerror=worker.onmessageerror=null;
    if(data)idleTimer=setTimeout(stop,1000);
@@ -99,6 +100,8 @@ function packMotion(blob,signal){
    resolve(data);
   };
   const cancel=()=>finish(null);
+  // One stalled decode should fall back to Image and free the worker queue.
+  const watchdog=setTimeout(cancel,4000);
   signal.addEventListener('abort',cancel,{once:true});
   worker.onmessage=event=>finish(event.data);
   worker.onerror=worker.onmessageerror=cancel;
@@ -162,7 +165,7 @@ function releaseUnused(files){
   pendingMotion.delete(file);
  }
 }
-let selection=0;
+let selection=0,preparing=0;
 function selectMotion(files){
  releaseUnused(files);
  for(const file of files){
@@ -171,6 +174,7 @@ function selectMotion(files){
  }
 }
 async function warmMotion(keys){
+ if(preparing)return;
  const current=++selection;
  if(!art||!keys.length){
   releaseUnused(new Set());
@@ -195,18 +199,33 @@ async function confirmPage(page,file){
  await retry.ready;
 }
 // The engine supplies exact filenames for every mode, even if the picker
-// catalog is stale. One deadline for the lineup before introductions.
+// catalog is stale. Large lineups can take longer than eight seconds on
+// mobile. Grant more time only while pages arrive, with a hard upper bound.
 async function prepareMotion(files){
- ++selection;
- selectMotion(new Set(art?files:[]));
- if(!pendingMotion.size)return;
- let timer;
+ const current=++selection;
+ preparing=current;
+ let idle,limit;
  try{
-  const timeout=new Promise(resolve=>{timer=setTimeout(resolve,8000);});
-  const pages=Array.from(pendingMotion,([file,page])=>confirmPage(page,file));
+  selectMotion(new Set(art?files:[]));
+  if(!pendingMotion.size)return;
+  let reset;
+  const timeout=new Promise(resolve=>{
+   reset=()=>{
+    clearTimeout(idle);
+    idle=setTimeout(resolve,8000);
+   };
+   reset();
+   limit=setTimeout(resolve,30000);
+  });
+  const pages=Array.from(pendingMotion,async ([file,page])=>{
+   await confirmPage(page,file);
+   if(preparing===current&&pendingMotion.get(file)?.complete)reset();
+  });
   await Promise.race([Promise.all(pages),timeout]);
  }finally{
-  clearTimeout(timer);
+  if(preparing===current)preparing=0;
+  clearTimeout(idle);
+  clearTimeout(limit);
  }
 }
 async function illustrate(slot,key){

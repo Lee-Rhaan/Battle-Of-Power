@@ -517,6 +517,25 @@ def check_motion_recovery(page):
             window.Worker = WorkerClass;
         }
     }""")
+    # A hung confirmed decoder must fall back to the image path. Picker
+    # updates during preparation cannot discard the confirmed lineup.
+    assert page.evaluate("""async () => {
+        const original = window.Worker;
+        const file = 'pain-0.webp';
+        let stopped = false;
+        try {
+            window.Worker = class {
+                postMessage() {}
+                terminate() { stopped = true; }
+            };
+            const loading = BOPLive.prepareMotion([file]);
+            await BOPLive.warmMotion([]);
+            await loading;
+            return stopped && BOPMotionImage(file)?.complete;
+        } finally {
+            window.Worker = original;
+        }
+    }""")
     # A single transient failure gets one retry, shared by mirror fighters.
     assert page.evaluate("""async () => {
         const file = 'pain-0.webp', original = window.fetch;
@@ -533,6 +552,37 @@ def check_motion_recovery(page):
             return requests === 2 && BOPMotionImage(file)?.complete;
         } finally {
             window.fetch = original;
+        }
+    }""")
+
+
+def check_motion_progress(page):
+    # Each finished sheet renews the idle timer. The absolute deadline
+    # must stay fixed and both timers must be released at match start.
+    assert page.evaluate("""async () => {
+        const schedule = window.setTimeout;
+        const cancel = window.clearTimeout;
+        const active = new Set();
+        let idle = 0, limit = 0;
+        try {
+            window.setTimeout = (fn, delay, ...args) => {
+                const id = schedule(fn, delay, ...args);
+                if (delay === 8000) idle++;
+                if (delay === 30000) limit++;
+                if (delay === 8000 || delay === 30000) active.add(id);
+                return id;
+            };
+            window.clearTimeout = id => {
+                active.delete(id);
+                cancel(id);
+            };
+            const files = ['pain-0.webp', 'shanks-0.webp'];
+            await BOPLive.prepareMotion(files);
+            return files.every(f => BOPMotionImage(f)?.complete)
+                && idle === 3 && limit === 1 && !active.size;
+        } finally {
+            window.setTimeout = schedule;
+            window.clearTimeout = cancel;
         }
     }""")
 
@@ -596,6 +646,7 @@ def main():
             BOPShowHome();
         }""")
         check_motion_recovery(page)
+        check_motion_progress(page)
         check_menu(page)
         check_motion_loading(page)
         assert page.evaluate('''async () => {

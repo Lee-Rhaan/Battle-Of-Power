@@ -5,9 +5,10 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.2.0"
+GAME_VERSION = "7.3.0"
 SYSTEM_GO = 'system.go'
-GAME_TITLE = "Fighter Spotlight"
+AI_LEVEL_TOKEN = re.compile(r'\bailevel\b', re.IGNORECASE)
+GAME_TITLE = "Room to Fight"
 SFF_PALETTE_ENTRY = struct.Struct('<4HII')
 
 
@@ -4175,9 +4176,22 @@ func bop30NextStrategy() int {
 type bop30Ability struct {kind string; cdKey,seenKey string; rest int32}
 type bop30ProfileData struct {weights [6]float32; abilities map[int32]bop30Ability}
 func bop30Key(c *Char) string {return strings.ToLower(strings.TrimSuffix(path.Base(strings.ReplaceAll(c.gi().def,"\\","/")),".def"))}
+// Record actual attacks, including the native AI path that bypasses ranking.
+// Refresh until recovery so a slow swing cannot outlive its own repeat guard.
+func bopTrackBasic(c *Char,tick int32) {
+ switch c.ss.no {
+ case 200,210,230,240,600,610:
+  c.mapArray["bop_last_basic"]=float32(c.ss.no)
+  wait:=int32(30)
+  if c.ss.no==210 || c.ss.no==240 {wait=75}
+  c.mapArray["bop_basic_until"]=float32(tick+1+wait)
+ }
+}
 func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  if !m.bop30Ready {
-  m.bop30Ready=true;m.bop30Profile,m.bop30Known=bop30Profiles[bop30Key(c)]
+  key:=bop30Key(c)
+  m.bop30Ready=true;m.bop30Profile,m.bop30Known=bop30Profiles[key]
+  m.bopVaryBasics=key=="whitebeard" || key=="whitebeard_prime"
   if !m.bop30Known {return}
   if c.mapArray==nil {c.mapArray=make(map[string]float32)}
   m.bop30Strategy=bop30NextStrategy();m.bop30Until=make(map[int32]int32);m.bop30Power=c.getPower()
@@ -4185,6 +4199,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
   c.mapArray["bop41_form"]=0;c.mapArray["bop41_age"]=0;c.mapArray["bop41_rotate"]=0
   m.bop42LastUse=make(map[int32]int32);m.bop42Recent=make(map[int32]int32);m.bop40Tried=make(map[int32]int32);m.bop40Eligible=make(map[int32]bool);m.bop40Ready=make(map[int32]bool)
   c.mapArray["bop40_goal"]=0;c.mapArray["bop33_save"]=0;c.mapArray["bop40_clock"]=0
+  if m.bopVaryBasics {c.mapArray["bop_basic_until"]=0}
   for _,r:=range bop33Routes[bop30Key(c)] {c.mapArray[r.eligible]=0;c.mapArray[r.ready]=0;c.mapArray[r.key]=0}
   m.bop31Start=tick;m.bop31Phase=-1;m.bop31LastEntry=-1;m.bop31Form=-1;m.bop31Counts=make(map[int32]int32)
   for _,a:=range m.bop30Profile.abilities {c.mapArray[a.cdKey]=0;c.mapArray[a.seenKey]=0}
@@ -4195,6 +4210,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  own:=c.ss.sb.playerNo==c.playerNo
  c.mapArray["bop33_own"]=0;if own {c.mapArray["bop33_own"]=1}
  c.mapArray["bop40_clock"]=float32(tick+1)
+ if m.bopVaryBasics && own && c.getAILevel()>0 {bopTrackBasic(c,tick)}
  // Observe only. Never cancel a throw, force an idle state or edit life.
  elem:=int32(-1);if c.anim!=nil {elem=c.anim.curelem}
  paused:=sys.supertime>0 || c.pauseBool || c.pause() || c.hitPause()
@@ -4861,7 +4877,7 @@ def patch_bop30(upstream,profiles):
     s=once(s,'import ("path"; "strings")','import ("path"; "strings"; "time")','V3.0 strategy RNG')
     s=once(s,' maxCombo int32',''' maxCombo int32
  tactics bopTactics
- bop30Ready,bop30Known bool
+ bop30Ready,bop30Known,bopVaryBasics bool
  bop30Profile bop30ProfileData
  bop30Strategy int
  bop30Until map[int32]int32
@@ -4950,6 +4966,20 @@ def bop41_avatar_adapter(p,r,key="naruto"):
     parts.append(raw[pos:]);p.write_bytes(''.join(parts).encode('latin1'));return sum(map(len,candidates.values()))
 
 
+def bop_academy_cooldowns(key,seen,body):
+    """Test recovery before writing the native destination variable."""
+    def insert(match):
+        target=match[2].strip()
+        if target.isdecimal() and int(target) in seen:
+            cooldown=f'Map(bop30_cd_{target})'
+        elif key=='mihawk' and target.lower()=='cond(var(2), 1500, 1600)':
+            cooldown='Cond(var(2), Map(bop30_cd_1500), Map(bop30_cd_1600))'
+        else:return match[0]
+        gate=f'!AILevel || !Ctrl || MoveType != I || Map(bop33_safe) > 0 || Map(bop33_own) <= 0 || {cooldown} <= 0'
+        return match[1]+' = '+gate+'\n'+match[0]
+    return re.sub(r'(?im)^([ \t]*trigger\d+)[ \t]*=[ \t]*var\(54\)[ \t]*:=([^;\r\n]+)',insert,body)
+
+
 def bop42_academy(key,files,r):
     # Both Academy packs use an original dynamic ChangeState destination via
     # var(54). Extract ONLY the seven verified command/AI branches. Preserve
@@ -4984,16 +5014,10 @@ def bop42_academy(key,files,r):
                     r.setdefault('auditedRoutes',[]).append(num)
                     r['catalog']=[x for x in r['catalog'] if x['state']!=num]+[{'state':num,'kind':kind,'source':'audited','candidate':True,'name':'Academy '+m[2]+' (native state '+str(num)+')','family':num,'requirements':glob+[m[1],group[1],form],'costEvidence':0,'nativeAI':True,'command':True}]
     if seen!=set(expected):raise ValueError('Academy dispatcher changed for '+key+'; reviewed targets missing '+str(sorted(set(expected)-seen)))
-    if key=='rayleigh':
-        def guard(n,k,h,b):
-            if n!=-1 or k!='state' or _bop25_field(b,'type').lower()!='changestate' or _bop25_field(b,'value').strip()!='var(54)':return b
-            def insert(m):
-                num=int(m[3]);prefix=m[1]
-                if num not in seen:return m[0]
-                gate=f'!AILevel || !Ctrl || MoveType != I || Map(bop33_safe) > 0 || Map(bop33_own) <= 0 || Map(bop30_cd_{num}) <= 0'
-                return prefix+' = '+gate+'\n'+m[0]
-            return re.sub(r'(?im)^([ \t]*trigger(\d+))[ \t]*=[ \t]*var\(54\)\s*:=\s*(\d+)[ \t]*(?=\r?$)',insert,b)
-        for p in files:_bop25_modify(p,guard)
+    def guard(n,k,h,b):
+        if n!=-1 or k!='state' or _bop25_field(b,'type').lower()!='changestate' or _bop25_field(b,'value')!='var(54)':return b
+        return bop_academy_cooldowns(key,seen,b)
+    for p in files:_bop25_modify(p,guard)
     r.setdefault('auditRepairs',[]).append(f'{len(seen)} ranked Academy dispatcher entries; original combo/command route retained')
     return clones
 
@@ -5144,6 +5168,56 @@ def luffy_commands(path):
     path.write_text(''.join(parts) + text[last:], encoding='latin1')
 
 
+def bop_command_sections(text):
+    """Yield the insertion offset and body of each native command section."""
+    starts = [m.start() for m in re.finditer(r'(?m)^[ \t]*\[', text)]
+    for start, stop in zip(starts, starts[1:] + [len(text)]):
+        header, _, body = text[start:stop].partition('\n')
+        if header.lstrip().casefold().startswith('[command]'):
+            yield stop, body
+
+
+def bop_short_rolls(path):
+    """Keep authored commands first. Accept touch rolls sampled between diagonals."""
+    text=path.read_bytes().decode('latin1')
+    bindings=set()
+    choices={}
+    end=0
+    for end,body in bop_command_sections(text):
+        name=_bop25_field(body,'name')
+        motion=re.sub(r'\s+','',_bop25_field(body,'command'))
+        # The engine accepts a direction and its following button on the
+        # same tick. Treat both notations as one input when testing conflicts.
+        bindings.add(re.sub(r'^~?D,([FB])\+',r'D,\1,',motion).lstrip('~'))
+        roll=re.fullmatch(r'~?D,D([FB]),(?:\1,)?([abcxyz](?:\+[abcxyz])?)',motion)
+        if not roll or not re.fullmatch(r'"[^"]+"',name):continue
+        direction,buttons=roll.groups()
+        short=f'D,{direction},{buttons}'
+        choices.setdefault(short,set()).add(name)
+    additions=[]
+    for short,names in choices.items():
+        if short in bindings or len(names)!=1:continue
+        name=next(iter(names))
+        additions.append(f'\n[Command]\nname = {name}\ncommand = ~{short}\ntime = 10\n')
+    if additions:
+        path.write_bytes((text[:end]+''.join(additions)+'\n'+text[end:]).encode('latin1'))
+    return len(additions)
+
+
+def bop_whitebeard_entry(key,body,value):
+    # Close the meterless gap between native melee and run ranges.
+    if value=='100' and AI_LEVEL_TOKEN.search(body):
+        reach=48 if key=='whitebeard_prime' else 60
+        return re.sub(r'(?i)\bp2bodydist\s+x\s*>\s*100\b',f'P2BodyDist X >= {reach}',body)
+    if value not in ('200','210','230','240','600','610'):return body
+    # Only neutral CPU choices. Preserve human commands, cancels and helpers.
+    bypass='!AILevel || IsHelper || !Ctrl || MoveType != I || Map(bop33_safe) > 0 || Map(bop33_own) <= 0'
+    if key=='whitebeard_prime' and value in ('200','240'):
+        reach=30 if value=='200' else 45
+        body=_bop25_gate(body,f'{bypass} || P2BodyDist X < {reach}')
+    return _bop25_gate(body,f'{bypass} || Map(bop_last_basic) != {value} || Map(bop40_clock) >= Map(bop_basic_until)')
+
+
 def bop41_character_repairs(key,files,insertion,r):
     repairs=[]
     if key == 'luffy':
@@ -5158,6 +5232,8 @@ def bop41_character_repairs(key,files,insertion,r):
         def adjust(n,k,h,b):
             if k!='state':return b
             t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+            if key in ('whitebeard','whitebeard_prime') and n in (-1,-2) and t=='changestate':
+                return bop_whitebeard_entry(key,b,v)
             if key in ('itachi','kakashi','sasuke') and n in ((550,46000) if key=='itachi' else (46000,)) and t=='changestate' and 'ifelse(time >=' in v.lower() and 'time = 30+random%70' in b.lower():
                 # The original target expression and exact timeout stay intact.
                 # Gate early random termination only for advanced CPU, not human.
@@ -5298,7 +5374,7 @@ def bop43_apply(upstream):
                 if k!='state':return b
                 t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
                 if key in BOP43_G6:
-                    if p.name.lower()=='ia.cns' and n==-2 and t=='changestate' and re.search(r'(?i)\bailevel\b',b):
+                    if p.name.lower()=='ia.cns' and n==-2 and t=='changestate' and AI_LEVEL_TOKEN.search(b):
                         if v in ('250','350','3280','2280','400','401','490','600','610','620','3200') or 'ifelse(random < 500,200,300)' in v:
                             ratio=scale/.9
                             def distance(m):
@@ -5710,7 +5786,7 @@ def apply_bop28(upstream):
                         b=re.sub(r'(?im)^([ \t]*trigger2[ \t]*=)[^;\r\n]+',r'\1 P2MoveType = A && (InGuardDist || P2BodyDist X < 70)',b)
                         b=re.sub(r'(?im)^([ \t]*trigger5[ \t]*=)[^;\r\n]+',r'\1 P2BodyDist X < 55 || (enemynear, NumProj) > 0 || Time >= 240',b)
                         r['chargeExit']+=1
-                if key=='whitebeard' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='500' and re.search(r'(?i)\bailevel\b',b):
+                if key=='whitebeard' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='500' and AI_LEVEL_TOKEN.search(b):
                     b=re.sub(r'(?im)(^\s*triggerall\s*=\s*)power\s*<\s*7000(?=\s*(?:;|$))',r'\g<1>Power < PowerMax',b)
                 # Minato's original C dispatcher branches to the aerial Rasengan even without its human command's 500-power threshold.
                 # Guard that branch only; the native ground C remains available, and native compatibility stays unchanged.
@@ -5738,6 +5814,10 @@ def apply_bop28(upstream):
             new.insert(0,'\n[State -2, BOP28 charge exit]\ntype = ChangeState\ntriggerall = !IsHelper && AILevel > 0 && StateNo = 99605 && Time >= 20\ntrigger1 = Power >= PowerMax\ntrigger2 = P2BodyDist X < 55 || InGuardDist || (enemynear, NumProj) > 0\ntrigger3 = Time >= 240\nvalue = 99606\n\n');r['chargeExit']+=1
         insertion.write_bytes((raw[:m.end()]+''.join(new)+raw[m.end():]).encode('latin1'))
         bop41_character_repairs(key,files,insertion,r)
+        # Egghead has its own command corrections. Extract CPU routes before
+        # adding input variants, so aliases never become extra AI choices.
+        if key!='luffy' and (fighter_art()['MOTION']/key/'atlas.json').is_file():
+            r['shortRolls']=bop_short_rolls(bop27_path(directory,refs['cmd']))
         if key in BOP_STREET_KEYS or key=='kratos' or r.get('fallbackCharge'):bopstreet_protect_charge(files)
         report[key]=r
     print('V3.0 ability availability summary:',json.dumps({k:{'personality':v['personality'],'additionalRoutes':{kind:len(v[kind]) for kind in BOP30_KINDS},'catalogStates':len(v['catalog']),'skipped':v['skipped']} for k,v in report.items()}),flush=True)
@@ -6042,7 +6122,7 @@ def apply_bop297_balance(upstream,profiles=None):
                         if not re.search(r'(?i)\b(?:time|animelem(?:time|no)?|var|map|stateno|prevstateno|movehit|movecontact)\b',tr):
                             b=_bop25_set(b,'type','PowerAdd');b=_bop25_set(b,'value','1');b=_bop25_gate(b,'RoundState = 2 && StateNo != 500 && StateNo != 2500 && StateNo != 900');r['meterReset']+=1
                         else:r['unreviewedMeterExpressions']+=1
-                    if neg and t in ('changestate','selfstate') and v.isdigit() and int(v) in charge and re.search(r'(?i)\bailevel\b',b):
+                    if neg and t in ('changestate','selfstate') and v.isdigit() and int(v) in charge and AI_LEVEL_TOKEN.search(b):
                         b=_bop25_gate(b,'IsHelper || !AILevel || Power < PowerMax * 0.70 || (Map(bop33_safe) = 0 && Map(bop33_save) > 0 && Power < PowerMax)');r['chargeEntry']+=1
                     if t=='hitdef' and _bop25_normal(n):
                         m=re.fullmatch(r'(\d+)\s*(?:,\s*(\d+))?',_bop25_field(b,'getpower'))
@@ -6052,7 +6132,7 @@ def apply_bop297_balance(upstream,profiles=None):
                                 b=_bop25_set(b,'getpower',str(hit)+((','+str(guard)) if guard is not None else ''));r['hitMeter']+=1
                 if key not in BOP297_REST or not neg or t not in ('changestate','selfstate'):return b
                 # Discretionary root AI entries only. Positive-state transitions are never gated.
-                if not re.search(r'(?i)\bailevel\b',b) and not ('BOP28 ' in h or key=='guy' and p.name.lower()=='ia.cns'):return b
+                if not AI_LEVEL_TOKEN.search(b) and not ('BOP28 ' in h or key=='guy' and p.name.lower()=='ia.cns'):return b
                 gate='IsHelper || !AILevel || Map(bop33_safe) > 0 || Map(bop297_rest) <= 0'
                 if 'BOP28 ' in h and v.isdigit() and profiles and int(v) in profiles.get(key,{}).get('auditedRoutes',[]):
                     return _bop25_gate(b,gate+' || (P2MoveType != H && P2StateType != L && Map(bop30_seen_'+v+') = 0)')
@@ -6901,7 +6981,7 @@ def bop_idle_box(line):
 # measurement includes the entire silhouette. For these particular idle poses
 # the second is the measured hair/hat-to-sole span in source pixels. Check the
 # sprite group and median on import so replacement art needs a fresh review.
-BOP_REFERENCE_HEIGHT = 88.0
+BOP_REFERENCE_HEIGHT = 76.0
 BOP_IDLE_LANDMARKS = {
     # fighter: (group, silhouette, body)
     'aizen': (2, 75, 61),                 # wings
@@ -7178,7 +7258,7 @@ def bop50_normalize(d,files,ratio=1.):
                     b=_bop25_set(b,'type','SelfState');r['counterSelfState']+=1
                 elif t=='changestate':
                     b=_bop25_gate(b,'!AILevel || IsHelper || Map(bop33_own) > 0');r['ownerGuards']+=1
-                if v.isdigit() and int(v) in normal_states and abs(ratio-1)>.15 and re.search(r'(?i)\bailevel\b',txt):
+                if v.isdigit() and int(v) in normal_states and abs(ratio-1)>.15 and AI_LEVEL_TOKEN.search(txt):
                     def adjust_distance(m):
                         x=int(m[2]);return m[1]+str(max(8,round(x*ratio))) if 8<=x<=100 else m[0]
                     b,count=re.subn(r'(?i)(\bp2bodydist\s*x\s*(?:<=|<)\s*)(\d+)(?![\d.])',adjust_distance,b);r['spacingGuards']+=count
@@ -7721,11 +7801,11 @@ def bopdb_balance(d,files):
                             b=_bop25_set(b,field,str(max(26,round(int(x)*.75))));report['hitstun']+=1
             if key=='vegeta' and n==500 and t=='poweradd' and v.isdigit() and int(v)>12:
                 b=_bop25_set(b,'value','12');report['charge']+=1
-            if neg and t in ('changestate','selfstate') and v=='500' and re.search(r'(?i)\bailevel\b',b):
+            if neg and t in ('changestate','selfstate') and v=='500' and AI_LEVEL_TOKEN.search(b):
                 # Safe charge opportunities after knockdowns, while keeping all other native conditions.
                 b,count=re.subn(r'(?im)^([ \t]*triggerall[ \t]*=[ \t]*)p2bodydist\s*x\s*>\s*100(?=\s*(?:;|$))',r'\1(P2BodyDist X > 100 || (P2StateType = L && P2BodyDist X >= 55 && Map(bop33_save) > 0))',b)
                 report['chargeOpening']+=count
-            if key=='majin_buu' and t in ('changestate','selfstate') and v in ('400','620') and n not in (400,620) and re.search(r'(?i)\bailevel\b',b):
+            if key=='majin_buu' and t in ('changestate','selfstate') and v in ('400','620') and n not in (400,620) and AI_LEVEL_TOKEN.search(b):
                 # Cover native neutral and combo entry paths, not internal move continuations.
                 # Keep human controls, helpers, and compatibility mode untouched.
                 b=_bop25_gate(b,'!AILevel || IsHelper || Map(bop33_safe) > 0 || (Map(bop30_cd_400) <= 0 && Map(bop30_cd_620) <= 0 && (Map(bop33_save) <= 0 || Map(bop40_goal) = '+v+'))')
@@ -10346,7 +10426,7 @@ def bopben_balance(d,files,refs):
             if master and dest in BOP_BEN_MASTER_ULT:
                 cost={1001:1000,2001:1000,9800:1500,13001:1000}[dest]
                 b=_bop25_gate(b,'Power >= '+str(cost));mark('ultimateEntry')
-            if not master and dest in BOP_BEN_ULT and re.search(r'(?i)\bailevel\b',txt) and 'command' not in txt.lower():
+            if not master and dest in BOP_BEN_ULT and AI_LEVEL_TOKEN.search(txt) and 'command' not in txt.lower():
                 # Use the same damage-built ultimate meter as the human command.
                 b,count=re.subn(r'(?im)^([ \t]*trigger(?:all|\d+)\s*=\s*)life\s*<\s*300(?=\s*(?:;|$))',r'\1fVar(34) > 90',b)
                 if count:
