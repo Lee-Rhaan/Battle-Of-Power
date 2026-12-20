@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.5.1"
+GAME_VERSION = "7.6.0"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -5202,6 +5202,13 @@ def bop_command_sections(text):
             yield stop, body
 
 
+def bop_uses_short_rolls(key):
+    # Bleach keeps its existing command timing and bindings when artwork is installed.
+    if key == 'luffy' or key in BOP_BLEACH_KEYS:
+        return False
+    return (fighter_art()['MOTION'] / key / 'atlas.json').is_file()
+
+
 def bop_short_rolls(path):
     """Keep authored commands first. Accept touch rolls sampled between diagonals."""
     text=path.read_bytes().decode('latin1')
@@ -5762,7 +5769,19 @@ sasuke sasuke_akatsuki_kimisei sasuke_fms sasuke_rinnegan_vegetto sasuke_the_las
 shikamaru_g6 shisui_salah tobi_frak20 tsunade_babydesu yamato_wood zabuza_vovan
 """.split())
 
-BOP_NARUTO_ROUTES = {
+# Literal destinations only. Match CPU and combo branches to the installed
+# command for that form. A present destination always takes precedence.
+BOP_REPAIR_ROUTES = {
+    'ichigo': {(-2, 470): 450, (-2, 640): 650, (60, 2450): 2400, (70, 2450): 2400,
+               (62, 615): 610, (72, 615): 610, (503, 1800): 501, (2503, 21800): 506},
+    'mayuri': {(-2, 220): 300},
+    'merged_zangetsu': {(600, 17610): 610},
+    'zangetsu_kuro_v2': {(50600, 17610): 50610},
+    'oetsu_nimaiya': {(130, 1361): 131, (131, 161): 130},
+    'tenjiro': {(600, 610): 640},
+    'toshiro': {(600, 615): 620, (610, 615): 620, (2070, 1620): 11620,
+                (13240, 410): 13410, (13240, 1340): 13340},
+    'urahara_shikai_bankai': {(1111900, 192): 191},
     'borushiki_mf': {(1600, 5): 0},
     'boruto_sage': {(60, 2200): 200, (70, 2200): 200},
     'deidara_ugh': {(60, 2200): 200, (105, 106): 52, (15221, 15040): 15000},
@@ -5782,7 +5801,7 @@ BOP_NARUTO_ROUTES = {
     'sasuke': {(2060, n + 2000): n for n in (200, 300, 400, 600)},
     'sasuke_rinnegan_vegetto': {(2060, n + 2000): n for n in (300, 400, 600)},
 }
-BOP_NARUTO_HIT_ROUTES = {
+BOP_REPAIR_HIT_ROUTES = {
     'kabuto_cloak_g6': {(2050, 1055): 2055, (2150, 1160): 2160, (4250, 3255): 4255},
     'deidara_ugh': {(415, 306): 406, (416, 306): 406, (2601, 206): 1160,
                     (2621, 206): 1161, (2631, 2061): 1160},
@@ -5790,21 +5809,32 @@ BOP_NARUTO_HIT_ROUTES = {
     'guy': {(63580, 3585): 63585, (63585, 3585): 63585},
 }
 BOP_SUSANOO = {'kakashi', 'itachi', 'sasuke', 'sasuke_rinnegan_vegetto', 'madara_all_forms'}
-BOP_NARUTO_FX = {
+BOP_REPAIR_FX = {
+    'aizen_akashi': {580},  # teleport
     'gaara_stardust': {452, 454, 458}, 'goruto': {1670, 6080, 6081, 6082, 6083},
     'hiruzen_edo': {760}, 'itachi_stardust': {1280},
     'konan_frak20': {1670}, 'sasori_inseph': {1650},
 }
 BOP_HELPER_LINKS = {
+    ('toshiro', 1650): 131650,  # small ice pillar, separate from the large 1655
     ('itachi', 1280): 1080, ('itachi', 38620): 3221, ('minato', 590): 593,
     ('rock_lee_mugenmaker', 444): 440, ('rock_lee_mugenmaker', 1562): 440,
     ('sasori_inseph', 1680): 1780,
 }
 BOP_HELPER_FINISH = {
+    'ichigo_fullbring_kamisei': {(29150, 1251)},
     'kimimaro_mikel': {(0, 227), (335, 227), (425, 227), (426, 227), (1820, 15001)},
     'konan_frak20': {(1505, 1004)}, 'minato': {(2416, 102)},
 }
+# These portrait spawners have no body or exit. Their own finite effects
+# and sounds start on tick zero. Keep a generous tail for the cut-in.
+BOP_PORTRAITS = {
+    'byakuya': {3070, 3071},
+    'kenpachi': {1370, 1373, 3070, 3072, 3073, 3074},
+}
 BOP_HELPER_END = {
+    **{(k, n): 'Time >= 120' for k, nums in BOP_PORTRAITS.items() for n in nums},
+    ('tenjiro', 8000): 'Time >= 180',  # second portrait starts at tick 72
     ('boruto_sage', 3525): 'Root, StateNo != [3500,3510]',
     ('guy', 32200): 'Time >= 2',
     ('jiraiya', 1611): 'Time >= 30 && !NumTarget',
@@ -5812,7 +5842,19 @@ BOP_HELPER_END = {
 }
 
 
-def bop_naruto_anim(key, n, old):
+BOP_BLEACH_ANIM = {
+    ('aizen', 205, 7250): 205,
+    ('tenjiro', 420, 320): 420,
+    ('toshiro', 13340, 340): 13340,
+    # The adult casting action holds through the large pillar at tick 50.
+    ('toshiro', 131600, 131600): 131800,
+    ('toshiro', 131650, 131650): 1650,
+}
+
+
+def bop_repair_anim(key, n, old):
+    if key in BOP_BLEACH_KEYS:
+        return BOP_BLEACH_ANIM.get((key, n, old))
     if key in BOP_SUSANOO and n == old and n in (33085, 35085, 37085, 39085, 39086):
         return n - 5  # reuse the invisible shield's collision action during hit pause
     if key in ('sasuke', 'sasuke_rinnegan_vegetto'):
@@ -5828,7 +5870,8 @@ def bop_naruto_anim(key, n, old):
 
 # Native AIR numbers with a costume offset. Prefer the real transformation
 # when present and use the corresponding base pose for a missing action.
-BOP_NARUTO_DYNAMIC = {
+BOP_REPAIR_DYNAMIC = {
+    ('ichigo', 62): (102, 110), ('ichigo', 72): (107, 115),
     ('kabuto_cloak_g6', 65): (102, 110),  # forward air dash
     ('gaara_kimisei', 50050): (910, 150),  # guard recoil
     ('gaara_kimisei', 50250): (911, 130),  # clash hold
@@ -5837,18 +5880,26 @@ BOP_NARUTO_DYNAMIC = {
 
 
 # These helpers are short timers, with no drawable content of their own.
-BOP_NARUTO_TIMERS = {('sasuke_fms', 9999), ('kaguya_babydesu', 9999), ('tsunade_babydesu', 99999)}
+BOP_REPAIR_TIMERS = {('ichigo_mugetsu', 3070), ('sasuke_fms', 9999), ('kaguya_babydesu', 9999), ('tsunade_babydesu', 99999)}
 
 
-def bop_naruto_definition(key, n, body, actions):
+def bop_variant_action(key, old, fallback):
+    # Ichigo has separate aerial dashes for Horn of Salvation and Bankai.
+    if key == 'ichigo':
+        variant = f'{fallback}+var(11)'
+        fallback = f'Cond(SelfAnimExist({variant}), {variant}, {fallback})'
+    return f'Cond(SelfAnimExist({old}), {old}, {fallback})'
+
+
+def bop_repair_definition(key, n, body, actions):
     old = _bop25_field(body, 'anim')
-    if not old and (key, n) in BOP_NARUTO_TIMERS:
-        return _bop25_set(body, 'anim', '-2')
-    base, fallback = BOP_NARUTO_DYNAMIC.get((key, n), (None, None))
+    if not old and ((key, n) in BOP_REPAIR_TIMERS or n in BOP_PORTRAITS.get(key, ())):
+        body = _bop25_set(body, 'anim', '-2')
+    base, fallback = BOP_REPAIR_DYNAMIC.get((key, n), (None, None))
     if fallback in actions and old.replace(' ', '').lower() == f'{base}+var(11)':
-        body = _bop25_set(body, 'anim', f'Cond(SelfAnimExist({old}), {old}, {fallback})')
+        body = _bop25_set(body, 'anim', bop_variant_action(key, old, fallback))
     if old.isdigit() and int(old) not in actions:
-        fixed = bop_naruto_anim(key, n, int(old))
+        fixed = bop_repair_anim(key, n, int(old))
         if fixed in actions:
             body = _bop25_set(body, 'anim', str(fixed))
     end = BOP_HELPER_END.get((key, n))
@@ -5858,15 +5909,27 @@ def bop_naruto_definition(key, n, body, actions):
     return body
 
 
-def bop_naruto_exit(key, n, old, body):
+def bop_optional_target(body, old):
+    guard = f'SelfStateNoExist({old})'
+    return body if guard in body else _bop25_gate(body, guard)
+
+
+def bop_repair_exit(key, n, old, body):
     if (n, old) in BOP_HELPER_FINISH.get(key, ()):
         # Only helpers should enter these endings. Let a root recover if
         # an external script also calls one of these states.
-        end = _bop25_gate(_bop25_set(bop_naruto_destroy(body), 'removeexplods', '1'), 'IsHelper')
+        end = _bop25_gate(_bop25_set(bop_repair_destroy(body), 'removeexplods', '1'), 'IsHelper')
         if n == 0:
             return end
         root = _bop25_gate(_bop25_set(body, 'value', 'ifelse(Pos Y < 0,50,0)'), '!IsHelper')
         return end.rstrip() + f'\n\n[State {n}, Recovery]\n' + _bop25_set(root, 'ctrl', '1')
+    if (key, n, old) == ('nnoitra', 8100, 8001):
+        # Match the victim's normal release when the attacker reaches 3507.
+        return _bop25_set(_bop25_set(body, 'type', 'SelfState'), 'value', '5050')
+    if key in BOP_BLEACH_KEYS and old >= 100:
+        # Optional alternate endings, crossover reactions and incomplete
+        # cancels. Leave the native recovery controller reachable.
+        return bop_optional_target(body, old)
     if key == 'rock_lee_lucas' and (n, old) in ((322, 311), (8600, 8601)):
         # The opponent may still be using Lee's states on landing.
         target = '5110' if n == 8600 else 'ifelse(Pos Y < 0,50,0)'
@@ -5877,34 +5940,45 @@ def bop_naruto_exit(key, n, old, body):
     return body
 
 
-def bop_naruto_destroy(body):
+def bop_repair_destroy(body):
     return re.sub(r'(?im)^[ \t]*value[ \t]*=[^\r\n]*', '', _bop25_set(body, 'type', 'DestroySelf'))
 
 
-def bop_naruto_helper(key, old, body):
+def bop_repair_helper(key, old, body):
     if key == 'sasuke_akatsuki_kimisei' and old == 8050:
         return {'"thrown"': 8250, '"polvo en p2"': 465}.get(_bop25_field(body, 'name').casefold())
     return BOP_HELPER_LINKS.get((key, old))
 
 
-def bop_naruto_target(key, n, controller, old, body):
+def bop_repair_target(key, n, controller, old, body):
     if controller == 'helper':
-        return bop_naruto_helper(key, old, body)
+        return bop_repair_helper(key, old, body)
     if controller == 'hitoverride':
-        return BOP_NARUTO_HIT_ROUTES.get(key, {}).get((n, old))
-    if controller == 'hitdef' and (key, n, old) == ('rock_lee', 3106, 105054):
-        return 105053
+        return BOP_REPAIR_HIT_ROUTES.get(key, {}).get((n, old))
+    if controller == 'hitdef':
+        return {('rock_lee', 3106, 105054): 105053,
+                ('toshiro', 13721, 723): 13723,  # second freeze
+                ('yamamoto', 1020, 1040): 2600}.get((key, n, old))
     if controller == 'selfstate' and (key, old) == ('hiruzen_edo', 5950):
         return 5150
     if controller == 'changestate':
-        return BOP_NARUTO_ROUTES.get(key, {}).get((n, old))
+        return BOP_REPAIR_ROUTES.get(key, {}).get((n, old))
     return None
 
 
-def bop_naruto_controller(key, n, body, states):
-    controller = _bop25_field(body, 'type').lower()
-    if controller == 'explod' and n == -3 and key in BOP_SUSANOO and _bop25_field(body, 'id') == '3400001':
+def bop_repair_effect(key, n, body):
+    effect = _bop25_field(body, 'id')
+    if n == -3 and key in BOP_SUSANOO and effect == '3400001':
         return _bop25_set(body, 'ontop', '0')
+    if (key, n, effect) == ('nnoitra', 3506, '7045') and _bop25_field(body, 'removetime') == '-1':
+        return _bop25_set(body, 'removeonchangestate', '1')
+    return body
+
+
+def bop_repair_controller(key, n, body, states):
+    controller = _bop25_field(body, 'type').lower()
+    if controller == 'explod':
+        return bop_repair_effect(key, n, body)
     field = {'changestate': 'value', 'selfstate': 'value', 'hitoverride': 'stateno',
              'helper': 'stateno', 'hitdef': 'p2stateno'}.get(controller)
     if not field:
@@ -5913,23 +5987,26 @@ def bop_naruto_controller(key, n, body, states):
     if not value.isdigit() or int(value) in states:
         return body
     old = int(value)
-    target = bop_naruto_target(key, n, controller, old, body)
+    target = bop_repair_target(key, n, controller, old, body)
     if target in states:
         return _bop25_set(body, field, str(target))
     if controller == 'changestate':
-        return bop_naruto_exit(key, n, old, body)
+        return bop_repair_exit(key, n, old, body)
     # Optional controller from another version of the fighter. Check the
     # compiled table (including shared states) before allocating a helper or
     # replacing a real hit reaction. A later pack can supply the missing state.
     if controller in ('helper', 'hitoverride') and old >= 100:
-        return _bop25_gate(body, f'SelfStateNoExist({old})')
+        return bop_optional_target(body, old)
     return body
 
 
 # These scripts reuse a state number for unrelated attacks. Move only the
 # identified helper definition and its callers. IDs stay native for NumHelper.
 # The key is (file, old number, animation, state type).
-BOP_NARUTO_SPLITS = {
+BOP_REPAIR_SPLITS = {
+    'aizen_akashi': {('aizen.cns', 460, '9999', 's'): (750460, {-3})},
+    'ginjo': {('specials.cns', 582, '7100', 's'): (750582, {1904})},
+    'zangetsu_kuro_v2': {('merged.cns', 27350, '50360', 's'): (777350, {51225})},
     'kakashi': {
         ('specials.cns', 1280, '7056', 's'): (751280, {1259}),
         ('supers.cns', 1213, '9999', 'a'): (751213, {1803, 1850}),
@@ -5943,7 +6020,7 @@ BOP_NARUTO_SPLITS = {
 
 
 def bop_split_helpers(key, files, states, duplicates):
-    if key not in BOP_NARUTO_SPLITS:
+    if key not in BOP_REPAIR_SPLITS:
         return {}
     calls = {}
     for path in files:
@@ -5953,7 +6030,7 @@ def bop_split_helpers(key, files, states, duplicates):
             if kind != 'statedef' or n not in duplicates:
                 continue
             signature = (path.name.lower(), n, _bop25_field(body, 'anim'), _bop25_field(body, 'type').lower())
-            match = BOP_NARUTO_SPLITS[key].get(signature)
+            match = BOP_REPAIR_SPLITS[key].get(signature)
             if not match or match[0] in states:
                 continue
             new, sources = match
@@ -5965,7 +6042,7 @@ def bop_split_helpers(key, files, states, duplicates):
     return calls
 
 
-def bop_naruto_destinations(files):
+def bop_repair_destinations(files):
     states = set()
     duplicates = set()
     helpers = set()
@@ -5982,22 +6059,27 @@ def bop_naruto_destinations(files):
     return states, helpers, duplicates
 
 
-def bop_naruto_scripts(key, files, air):
-    states, helpers, duplicates = bop_naruto_destinations(files)
+def bop_repair_scripts(key, files, air):
+    states, helpers, duplicates = bop_repair_destinations(files)
     calls = bop_split_helpers(key, files, states, duplicates)
     actions = set(map(int, re.findall(r'(?im)^\s*\[begin\s+action\s+(\d+)\s*\]', air)))
 
-    effects = (BOP_NARUTO_FX.get(key, set()) & actions & helpers) - states
+    effects = (BOP_REPAIR_FX.get(key, set()) & actions & helpers) - states
     installed = states | effects
+    # The three petal layers watch their parent enter 716. Give them two
+    # ticks to close without interrupting swords already in flight.
+    close_petals = key == 'byakuya' and 715 in helpers and 716 not in states
+    if close_petals:
+        installed.add(716)
 
     def adjust(n, kind, _header, body):
         if kind == 'statedef':
-            return bop_naruto_definition(key, n, body, actions)
+            return bop_repair_definition(key, n, body, actions)
         if calls and _bop25_field(body, 'type').lower() == 'helper':
             target = calls.get((n, _bop25_field(body, 'stateno')))
             if target:
                 return _bop25_set(body, 'stateno', target)
-        return bop_naruto_controller(key, n, body, installed)
+        return bop_repair_controller(key, n, body, installed)
 
     for path in files:
         _bop25_modify(path, adjust)
@@ -6016,6 +6098,19 @@ ctrl = 0
 type = DestroySelf
 trigger1 = AnimTime = 0 || Time >= 90
 """)
+    if close_petals:
+        additions.append('''
+[Statedef 716]
+type = S
+movetype = I
+physics = N
+anim = -2
+ctrl = 0
+[State 716, end petals]
+type = DestroySelf
+trigger1 = Time >= 2
+removeexplods = 1
+''')
     if key == 'kabuto_cloak_g6' and 80 not in states and {40, 50} <= states and 40 in actions:
         additions.append("""
 [Statedef 80]
@@ -6054,9 +6149,9 @@ def apply_bop28(upstream):
             continue
         if key == 'luffy' and refs['cmd'].casefold() == 'luffy egg head.cmd':
             install_tankman(directory, refs, files)
-        if key in BOP_NARUTO_KEYS and refs.get('anim'):
+        if key in BOP_RECOVERY_KEYS and refs.get('anim'):
             air = bop27_path(directory, refs['anim']).read_bytes().decode('latin1')
-            bop_naruto_scripts(key, files, air)
+            bop_repair_scripts(key, files, air)
         known={k:list(v) for k,v in BOP28_PROFILES.get(key,{}).items()}
         for n,kind in BOP41_OVERRIDES.get(key,{}).items():
             for seq in known.values():
@@ -6245,7 +6340,7 @@ def apply_bop28(upstream):
         bop41_character_repairs(key,files,insertion,r)
         # Egghead has its own command corrections. Extract CPU routes before
         # adding input variants, so aliases never become extra AI choices.
-        if key!='luffy' and (fighter_art()['MOTION']/key/'atlas.json').is_file():
+        if bop_uses_short_rolls(key):
             r['shortRolls']=bop_short_rolls(bop27_path(directory,refs['cmd']))
         if key in BOP_STREET_KEYS or key=='kratos' or r.get('fallbackCharge'):bopstreet_protect_charge(files)
         report[key]=r
@@ -6354,14 +6449,14 @@ def bop_standing_camera(source):
    if float32(sp.Size[1])*Abs(c.size.yscale*c.localscl)>float32(s.gameHeight)*3 {continue}''', 'standing camera occupancy')
 
 
-def patch_naruto_engine(src):
+def patch_recovery_engine(src):
     path = src / 'char.go'
     source = path.read_text()
     changes = [
-        ('type Char struct {', '\n\tbopRecovery bopNarutoRecovery'),
-        ('func (c *Char) clearState() {', '\n\tc.bopRecovery = bopNarutoRecovery{}'),
+        ('type Char struct {', '\n\tbopRecovery bopRecoveryClock'),
+        ('func (c *Char) clearState() {', '\n\tc.bopRecovery = bopRecoveryClock{}'),
         ('func (c *Char) stateChange1(no int32, pn int) bool {', """
-    if _, exists := sys.cgi[pn].states[no]; no > 0 && !exists && bopNarutoOwner(pn) {
+    if _, exists := sys.cgi[pn].states[no]; no > 0 && !exists && bopRecoveryOwner(pn) {
         if c.helperIndex > 0 {
             c.destroySelf(false, true, false)
             return false
@@ -6369,22 +6464,22 @@ def patch_naruto_engine(src):
         no, pn = c.bopReturnState(), c.playerNo
     }"""),
         ('a := c.getAnimSprite(animNo, animPlayerNo, spritePlayerNo, ffx, c.ownpal)', """
-    if a == nil && c.helperIndex > 0 && c.animNo == 0 && bopNarutoOwner(c.playerNo) {
+    if a == nil && c.helperIndex > 0 && c.animNo == 0 && bopRecoveryOwner(c.playerNo) {
         // Never substitute a full fighter for a missing FX action.
         a = &Animation{}
         animNo = -2
     }"""),
-        ('if !c.pauseBool {\n\t\t// Run state -3', '\n\t\tc.bopNarutoTick()'),
+        ('if !c.pauseBool {\n\t\t// Run state -3', '\n\t\tc.bopRecoveryTick()'),
     ]
     for anchor, addition in changes:
-        source = once(source, anchor, anchor + addition, 'Naruto ' + anchor)
+        source = once(source, anchor, anchor + addition, 'fighter recovery ' + anchor)
     anchor = 'if sys.tickNextFrame() && e.removeonchangestate && e.statehaschanged {'
     source = once(source, anchor, anchor.replace('e.removeonchangestate && e.statehaschanged',
-                  '(e.removeonchangestate && e.statehaschanged || e.bopOrphaned(parent))'), 'Naruto orphan effects')
+                  '(e.removeonchangestate && e.statehaschanged || e.bopOrphaned(parent))'), 'orphan effects')
     path.write_text(source)
-    keys = ',\n'.join(json.dumps(k) + ': true' for k in sorted(BOP_NARUTO_KEYS))
-    script = (Path(__file__).parent / 'engine/bop_naruto.go').read_text()
-    (src / 'bop_naruto.go').write_text(script + '\nvar bopNarutoKeys = map[string]bool{\n' + keys + ',\n}\n')
+    keys = ',\n'.join(json.dumps(k) + ': true' for k in sorted(BOP_RECOVERY_KEYS))
+    script = (Path(__file__).parent / 'engine/bop_recovery.go').read_text()
+    (src / 'bop_recovery.go').write_text(script + '\nvar bopRecoveryKeys = map[string]bool{\n' + keys + ',\n}\n')
 
 
 def patch_bop29(upstream,profiles):
@@ -6408,7 +6503,7 @@ def patch_bop29(upstream,profiles):
         for kind in BOP30_KINDS:
             for n in profile.get(kind,[]):entries[n]=kind
         table.append(json.dumps(key)+': {'+','.join(str(n)+':'+json.dumps(k) for n,k in entries.items())+'},')
-    patch_naruto_engine(src)
+    patch_recovery_engine(src)
     (src/'bop42_camera.go').write_text(BOP42_CAMERA)
     (src/'bop29_director.go').write_text(bop_standing_camera(BOP29_GO).replace('package main\n','package main\nimport ("path"; "strings")\n')+'\nvar bop29Profiles=map[string]map[int32]string{\n'+'\n'.join(table)+'\n}\nfunc bop29Profile(def string,n int32) string {key:=strings.TrimSuffix(path.Base(strings.ReplaceAll(strings.ToLower(def),"\\\\","/")),".def");return bop29Profiles[key][n]}\n')
     (src/'bop29_event_js.go').write_text('''//go:build js && wasm
@@ -8052,6 +8147,16 @@ BOP_DB_KEYS=set(BOP_DB_FORMS)|{'majin_buu','kid_buu','jiren','jiren_full_power',
 BOP_DB_DAMAGE={'broly':0.80,'vegeta':0.88}
 BOP_DB_VEGETA_FORM_COST={700:500,800:1000,1900:1500,1800:2000,1700:2000}
 
+
+BOP_BLEACH_KEYS = frozenset("""
+aizen aizen_akashi aizen_mounir aizen_stardust as_nodt byakuya gin_ichimaru_sweet ginjo
+grimmjow_petamynx halibel_mounir hiyori ichigo ichigo_fullbring_bankai ichigo_fullbring_kamisei
+ichigo_mugetsu ikkaku isshin kenpachi komamura mayuri merged_zangetsu nnoitra oetsu_nimaiya renji
+sado_inseph sado_vegetto shinji shunsui tenjiro tosen toshiro ukitake ulquiorra_petamynx
+urahara_captain urahara_shikai_bankai uryu yamamoto yammy yhwach_joey yoruichi_mee4
+yoruichi_tybw_mounir yumichika zangetsu_kuro_v2
+""".split())
+BOP_RECOVERY_KEYS = BOP_NARUTO_KEYS | BOP_BLEACH_KEYS
 
 # Source-reviewed Bleach form hints from the prepared v1 release.
 # (activation state, helper ID or None, root variable or None, form value or None)

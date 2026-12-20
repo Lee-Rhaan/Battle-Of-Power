@@ -2,7 +2,20 @@
 
 [The roster table](match-audit.csv) covers all 203 playable packs, including separate versions of the same fighter. It records where a controller change applies and how much combat art each pack uses. A blank measurement means that the sample had no readable pose.
 
-Version 7.5.1 updates the two atlas columns for the [Naruto roster](naruto-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
+Version 7.6.0 updates the two atlas columns for the [Bleach roster](bleach-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
+
+## Bleach combat checks in 7.6.0
+
+The [per-fighter results](bleach-combat.csv) compare the existing scripts with a repaired copy for all 43 Bleach packs. The [sprite inventory](bleach-motion.csv) tracks separately drawn poses, effects and absent source sprites.
+
+- The WebAssembly engine compiled all 203 packs. All 1,430 previously valid direct Bleach entry states still loaded. This counts distinct literal ChangeState destinations from negative states, including movement and CPU choices. It excludes computed destinations. Of these entries, 1,286 now start with an animation. Others can inherit one or choose it later. The only two changes to startup results were Ichigo’s forward and backward aerial dashes.
+- The source comparison retained every previously compiled state number, all 2,170 hit, projectile and reversal controllers with their damage expressions, and all 5,996 helper calls with their IDs. These counts include controllers in duplicate definitions. Splitting three overlapping definitions lets Aizen (Akashi), Ginjo and Zangetsu Kuro use the intended effects for different callers.
+- The scanner found 114 missing literal destinations across state changes, helpers, hit overrides and opponent state assignments. The repair pass routes 27 to existing moves, matching effects or explicit exits. The other 87 now check for the state before running. This lets the normal recovery or hit reaction continue when an optional controller is missing. A guard cannot supply an absent move.
+- Nine of those 114 references were direct entries. Ichigo’s CPU now uses the player’s Down+C states 450 and 650. Mayuri’s CPU uses 300 for B. Six Shunsui crossover reactions run only if the installed scripts provide their target states.
+- The five literal startup repairs in the table use existing animations. Tōshirō’s missing adult ice cast uses his adult casting action 131800, which lasts through the large pillar at tick 50. His second freeze sends the victim to 13723. Nnoitra’s grab releases the victim into their own fall animation. Byakuya’s three petal layers see the release signal before their parent disappears, leaving independent swords in flight.
+- Bleach shares the Naruto recovery limits below for runaway launches, abandoned throws, unbounded trails and orphaned effects. Portrait spawners in Byakuya, Ichigo Mugetsu and Kenpachi no longer inherit a standing sprite.
+
+`TestMatchBleachForms` verifies the opening action and atlas drawing for 14 transformation states across seven fighters. Additional engine tests cover Ichigo’s dashes in four forms, Tōshirō’s ice cast, Byakuya’s petal release and offscreen recovery. Browser checks exercised all 8,899 sprite bindings in both directions with WebGL. The [comparison](bleach-revisions.webp) shows changes from the packed textures. These checks do not simulate every input, cancel, matchup or device.
 
 ## Naruto combat checks in 7.5.1
 
@@ -18,7 +31,7 @@ The [per-fighter results](naruto-combat.csv) compare the installed scripts with 
 ## Reading the numbers
 
 * AIR actions include effects and helpers. The 308,226 referenced sprite IDs across the roster include linked sprites that reuse art. An action counts as using an atlas when at least one referenced frame is mapped. A complete redraw requires checking the remaining frames individually.
-* The 100 combat atlases include 44 One Piece packs and 56 Naruto packs. The [two sheets for Neji (Gabrieldra)](../tools/engine/motion/neji_gabrieldra) contain 137 poses mapped to 202 IDs in 91 of 106 actions. The other 103 fighters still lack combat atlases. Selection artwork is tracked separately.
+* The 143 combat atlases include 44 One Piece, 56 Naruto and 43 Bleach packs. The [two sheets for Neji (Gabrieldra)](../tools/engine/motion/neji_gabrieldra) contain 137 poses mapped to 202 IDs in 91 of 106 actions. The other 60 fighters still lack combat atlases. Selection artwork is tracked separately.
 * Heights are medians of visible source pixels in actions 0, 20, 200 and 5000. The wider sample of 4,580 pose IDs also includes actions 5, 21, 120, 130, 5001, 5010, 5020 and 5030 where available. Weapons, effects and isolated pixels affect this measure. Compare poses within a pack before applying the [standing height standard](fighter-art.md). Genos has a 69-pixel idle and a 3,280-pixel walking extent because of distant pixels.
 * The controller columns count matching instructions in the baseline scripts. The scan found 527 scale changes across 25 fighters, six repeated low-health flashes and 251 extreme shake controllers across 59 fighters. CPU charge marks the eleven added routes and Genos's repaired route. Existing means this change leaves the pack's charging routes alone.
 * The baseline was the published 7.3 content. The asset host denied six script requests. For those files the audit used the pinned source packs for Sukuna (Shibuya), Ben (Master Control and Ultimate Alien), Vegito (SSJ and SSJBlue), and Tanjiro (WaterBreathing). The compiler check used locally installed One Piece packs and the remaining roster's baseline scripts with the targeted controller changes applied.
@@ -28,7 +41,7 @@ The [per-fighter results](naruto-combat.csv) compare the installed scripts with 
 Use a disposable prepared build with the patched engine and installed roster. From the repository root, set `BUILD` to that build's absolute path and run the following.
 
 ```sh
-cp tools/tests/engine/bop_match_test.go "$BUILD/engine/src/"
+cp tools/tests/engine/bop_match_test.go tools/tests/engine/bop_bleach_test.go "$BUILD/engine/src/"
 export BOP_CHAR_ROOT="$BUILD/content/chars"
 cd "$BUILD/engine"
 GOOS=js GOARCH=wasm GOEXPERIMENT=arenas go test -vet=off -buildvcs=false -c -o match-tests.wasm ./src

@@ -1,12 +1,12 @@
 package main
 
 // Shared by humans and CPUs. Counts active simulation ticks, never render frames.
-type bopNarutoRecovery struct {
+type bopRecoveryClock struct {
 	outside, captured, abandoned int
 }
 
-func bopNarutoOwner(pn int) bool {
-	return pn >= 0 && pn < len(sys.cgi) && bopNarutoKeys[bop33Key(sys.cgi[pn].def)]
+func bopRecoveryOwner(pn int) bool {
+	return pn >= 0 && pn < len(sys.cgi) && bopRecoveryKeys[bop33Key(sys.cgi[pn].def)]
 }
 
 // A missing target normally installs an empty state with the previous pose and
@@ -44,7 +44,7 @@ func (c *Char) bopSpentProp() bool {
 	return false
 }
 
-func (c *Char) bopNarutoTick() {
+func (c *Char) bopRecoveryTick() {
 	if c.bopSpentProp() {
 		c.destroySelf(false, true, false)
 		return
@@ -55,9 +55,9 @@ func (c *Char) bopNarutoTick() {
 	w := &c.bopRecovery
 	pn := c.ss.sb.playerNo
 	foreign := pn != c.playerNo
-	affected := bopNarutoOwner(pn) || foreign && bopNarutoOwner(c.playerNo)
+	affected := bopRecoveryOwner(pn) || foreign && bopRecoveryOwner(c.playerNo)
 	if !affected || sys.roundState() != 2 || c.life <= 0 {
-		*w = bopNarutoRecovery{}
+		*w = bopRecoveryClock{}
 		return
 	}
 	if !foreign && c.bopStaleTrail() {
@@ -69,7 +69,7 @@ func (c *Char) bopNarutoTick() {
 	if !w.stalled(outside, foreign, c.bindTime != 0, pn) {
 		return
 	}
-	*w = bopNarutoRecovery{}
+	*w = bopRecoveryClock{}
 	if outside && c.localscl > 0 {
 		c.setPosY(-48/c.localscl, true)
 	}
@@ -89,7 +89,7 @@ func bopCountWhile(count int, active bool) int {
 
 // Leave normal launches and throws alone. Count across state changes since
 // a lost victim can cycle between multiple borrowed states.
-func (w *bopNarutoRecovery) stalled(outside, foreign, bound bool, pn int) bool {
+func (w *bopRecoveryClock) stalled(outside, foreign, bound bool, pn int) bool {
 	w.outside = bopCountWhile(w.outside, outside)
 	w.captured = bopCountWhile(w.captured, foreign)
 	w.abandoned = bopCountWhile(w.abandoned, foreign && !bound && bopOwnerReleased(pn))
@@ -113,5 +113,5 @@ func bopOwnerReleased(pn int) bool {
 func (e *Explod) bopOrphaned(parent *Char) bool {
 	return parent == nil && e.time >= 12 &&
 		(e.removetime == -1 || e.removetime == -2 && e.anim != nil && e.anim.totaltime < 0) &&
-		bopNarutoOwner(e.playerno)
+		bopRecoveryOwner(e.playerno)
 }
