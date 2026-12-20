@@ -24,7 +24,26 @@ Enhanced lighting adds warm highlights and cool shadows along internal contours.
 
 ### Changes in 7.3.0
 
-Mihawk has 16 new drawings for standing, running, jumping and sword movement. The other 219 illustrated poses received offline detail enhancement. One source-based remaster remains. The [comparison](mihawk-comparison.webp) uses the shipped textures fitted to equal tiles. In a match each pose keeps its own source dimensions and anchor.
+All 43 One Piece sets beyond Egghead Luffy now have individually redrawn frames. Luffy’s existing pack was the reference. Mihawk received 16 new drawings and 219 refined illustrations. The other 42 sets received **298 new drawings and 9,684 refined illustrations**. The 85 source-based remasters across the 43 sets still carry effects such as afterimages. A new drawing replaces an existing pose and keeps its original sprite ID, timing, canvas and anchor.
+
+The new artwork covers breathing cycles, movement and selected attacks, including Kaido’s club swings and dragon frames, Blackbeard’s eating taunt and Whitebeard’s polearm swings. For existing illustrations, the offline pass used the uncompressed artwork, neural edge reconstruction, local contrast and color adjustments. It preserved the masks of 48 previously corrected transition poses. Across the 11,105 mapped sprite IDs of these 42 fighters, median texture height went from 202 to 325 pixels. Texture height measures stored detail. It is independent of the smaller standing size on screen.
+
+#### Compare combat poses
+
+Each image shows the previous and current textures in pairs at equal scale. The green bar marks the new version. The numbers identify the sprite group and number. Each row includes two new drawings and one example of the broader detail pass. These previews omit battle lighting. See the [frame inventory](one-piece-motion.csv) for every redrawn ID and the exact size of each download.
+
+| Texture comparison | Fighters |
+| --- | --- |
+| [Group 1](one-piece/combat-1.webp) | Ace, Akainu, Aokiji, Arlong, Blackbeard, Bonney |
+| [Group 2](one-piece/combat-2.webp) | Both Brooks, Buggy, Captain Morgan, Chopper, Crocodile |
+| [Group 3](one-piece/combat-3.webp) | Doflamingo, both Frankys, Fujitora, both Jinbeis |
+| [Group 4](one-piece/combat-4.webp) | Kaido, Katakuri, Kid, Kizaru, Kuma, Law |
+| [Group 5](one-piece/combat-5.webp) | Lucci, Nami, Rayleigh, Robin, Roger, Ryokugyu |
+| [Group 6](one-piece/combat-6.webp) | Sanji, Sengoku, Shanks, Shiryu, both Smokers |
+| [Group 7](one-piece/combat-7.webp) | Usopp, both Whitebeards, all three Zoros |
+| [Mihawk](mihawk-comparison.webp) | Stance, run and sword movements |
+
+#### Combat and rendering
 
 All illustrated fighters now use four opacity-weighted samples when a screen pixel covers more than 1.3 texture pixels on either axis. This reduces flicker along narrow edges during camera movement. The renderer records the fighter’s identity before capturing afterimages so trails can use the same artwork.
 
@@ -40,11 +59,11 @@ Version 7.1.0 introduced illustrated combat artwork for the 43 active One Piece 
 
 The packs contain **10,217 AI-assisted illustrations and composites** and **85 source-based remasters**. The 10,302 unique poses serve 11,349 sprite IDs, including 11,263 IDs with illustrated artwork. Of the 6,149 actions that reference these packs, 6,140 use at least one illustrated frame. An action can also include native effects or helpers. See the [per-fighter counts and download sizes](one-piece-motion.csv).
 
-Redraws use the original poses as guides. The offline process compares silhouettes, proportions and color against the source, then packs each accepted drawing at its original position in the animation. The [latest pass](one-piece-followup.webp) includes Brook’s running cycle, Chopper’s reaction, Franky’s supporting characters, Robin’s arm movements and Zoro’s sword streaks. The source-based remasters preserve effects such as Kaido’s dragon flash, Robin’s arm lattice and Shiryu’s fading outlines. [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) and [Anime4K](https://github.com/bloc97/Anime4K) refine edges and shading offline.
+Redraws use the original poses as guides. The offline process compares silhouettes, proportions and color against the source, then packs each accepted drawing at its original position in the animation. The [earlier cleanup](one-piece-followup.webp) includes Brook’s running cycle, Chopper’s reaction, Franky’s supporting characters, Robin’s arm movements and Zoro’s sword streaks. The source-based remasters preserve effects such as Kaido’s dragon flash, Robin’s arm lattice and Shiryu’s fading outlines. [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) and [Anime4K](https://github.com/bloc97/Anime4K) refine edges and shading offline.
 
 The compiler matches the source archive digest and stores each pose as 13 unsigned 16-bit fields sorted by sprite group and number. The engine searches that index after sprite remapping. The original fighter still selects every frame, attack, collision box and transformation. Default external ACT colors can use the pack. Alternate palette remaps, separate particle effects and unmapped sprites keep the native renderer.
 
-The 154 WebP pages for these 43 fighters total about 170.1 MiB. Only selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. The combat tests check the source geometry, all 1,047 shared sprite links and nonempty rectangles on every page.
+The 353 WebP pages for these 43 fighters total about 267.9 MiB, up from 168.1 MiB in 7.2.0. Each set is 2.4–11.6 MiB. Only selected sets load for combat. Mirror matches share pages, aliases share textures and the same 24 MiB texture cache serves both players. The combat tests check the source geometry, all 1,047 shared sprite links and nonempty rectangles on every page.
 
 The picker starts fetching art as players choose fighters. Before the first visible frame, the engine passes the exact page filenames for the loaded teams to the browser. This works in Cup matches and other modes that skip selection. The browser retries a failed load once. Each completed page renews the eight-second wait, up to 30 seconds for the lineup. If a worker stalls for four seconds, the browser tries its image decoder and frees the queue. A fighter with a missing or incorrectly sized page releases the partial download and uses the standard contour renderer for the entire match. A complete opponent keeps their illustrations. Hiding the HUD, a late download or a new round cannot switch packs. A new match can try loading again.
 

@@ -17,9 +17,9 @@ Character selection previews all 203 fighters with illustrated stances. **Enhanc
 
 Version 7.3.0 reduces the [standing height](docs/fighter-art.md#standing-height-and-lighting) of all 203 fighters from 88 to 76 game units at the same zoom. Weapons can extend above the head. Attacks and transformations keep their different shapes and sizes. Updated lighting brings out fabric folds, hair and ink lines.
 
-[Compare Mihawk’s new combat artwork](docs/mihawk-comparison.webp). The renderer smooths thin outlines when the camera pulls back, and afterimages retain the fighter’s artwork. One Piece fighters now accept short directional rolls when a touchscreen skips the diagonal. Whitebeard and his Prime version vary their CPU attacks and move back into reach when they run out of energy.
+[Compare the updated combat artwork for all 43 One Piece fighters beyond Egghead Luffy](docs/fighter-art.md#compare-combat-poses). The 7.3.0 release includes 314 new drawings and 9,903 refined illustrations across those sets. The renderer smooths thin outlines when the camera pulls back, and afterimages retain the fighter’s artwork. One Piece fighters now accept short directional rolls when a touchscreen skips the diagonal. Whitebeard and his Prime version vary their CPU attacks and move back into reach when they run out of energy.
 
-Version 7.1.0 added [illustrated combat poses for 43 One Piece fighters](docs/fighter-art.md#one-piece-combat-remasters). The game fetches the selected fighters’ artwork on demand, about 1.4–9.1 MiB per new set. Egghead Luffy’s illustrated set remains about 23 MiB. See [Luffy’s special inputs](docs/fighter-art.md#checking-luffys-controls).
+The game fetches the selected fighters’ artwork on demand, about 2.4–11.6 MiB per updated set. Egghead Luffy’s illustrated set remains about 23 MiB. See [Luffy’s special inputs](docs/fighter-art.md#checking-luffys-controls).
 
 ## Living arenas
 

@@ -1,5 +1,6 @@
 """Offline, asset-free checks of the production combat compiler."""
 from pathlib import Path
+import csv
 import hashlib
 import json
 import runpy
@@ -384,6 +385,32 @@ class CombatTests(unittest.TestCase):
         if digest:
             poses = (masks[g, n] for g, numbers in groups.items() for n in numbers)
             self.assertEqual(hashlib.sha256(b''.join(poses)).hexdigest()[:20], digest, folder.name)
+
+    def test_one_piece_drawing_inventory(self):
+        motion = bop['fighter_art']()['MOTION']
+        inventory = Path(__file__).resolve().parents[2] / 'docs/one-piece-motion.csv'
+        with inventory.open(newline='', encoding='utf-8') as source:
+            entries = list(csv.DictReader(source))
+        self.assertEqual(len(entries), 43)
+        self.assertEqual(len({entry['Fighter'] for entry in entries}), len(entries))
+        for entry in entries:
+            with self.subTest(fighter=entry['Fighter']):
+                folder = motion / entry['Fighter']
+                atlas = json.loads((folder / 'atlas.json').read_text())
+                poses = {tuple(r[:2]): tuple(r[8:]) for r in atlas['frames']}
+                keys = entry['Redrawn sprite IDs (group/number)'].split()
+                drawings = [poses[tuple(map(int, key.split('/')))] for key in keys]
+                self.assertGreaterEqual(len(drawings), 6)
+                self.assertEqual(len(set(drawings)), len(drawings))
+                self.assertEqual(len(drawings), int(entry['New drawings in 7.3.0']))
+                self.assertEqual(len(drawings) + int(entry['Refined illustrations in 7.3.0']),
+                                 int(entry['Illustrated poses']))
+                self.assertEqual(len(set(poses.values())), int(entry['Unique poses']))
+                self.assertEqual(len(poses), int(entry['Sprite IDs']))
+                self.assertEqual(len(atlas['pages']), int(entry['WebP pages']))
+                size = sum(page.stat().st_size for page in folder.glob('*.webp'))
+                self.assertEqual(size, int(entry['WebP bytes']))
+                self.assertLessEqual(size, 12 * 1024**2)
 
     def test_one_piece_combat_art(self):
         art = bop['fighter_art']()
