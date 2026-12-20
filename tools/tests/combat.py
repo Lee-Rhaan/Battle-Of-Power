@@ -135,6 +135,107 @@ class CombatTests(unittest.TestCase):
         self.assertTrue(result.endswith(other))
         self.assertEqual(guard('rayleigh', {1400}, choice), choice)
 
+    def test_scaled_entei_targets_the_release_position(self):
+        original = 'type = VelSet\ntrigger1 = time = 0\nx = 7\ny = 5\n'
+        repair = bop['bop_match_controller']
+        aimed = repair('ace', 3260, '', original, 'velset', [])
+        self.assertIn('P2Dist X / Max(1.0, Ceil((-10.0 - Pos Y) / 5.0))', aimed)
+        self.assertIn('trigger1 = time = 0', aimed)
+        self.assertEqual(bop['_bop25_field'](aimed, 'y'), '5')
+        self.assertEqual(repair('ace', 3250, '', original, 'velset', []), original)
+        self.assertEqual(repair('other', 3260, '', original, 'velset', []), original)
+
+    def test_haki_airborne_victim_has_descent(self):
+        hit = 'type = ChangeAnim\ntrigger1 = pos y < 0\nvalue = 5030+var(10)\nelem = 1\n'
+        repair = bop['bop_match_controller']
+        fixed = repair('jinbei_pintax', 990, '', hit, 'changeanim', [])
+        self.assertTrue(fixed.startswith(hit))
+        self.assertIn('trigger1 = Time = 0 && Pos Y < 0', fixed)
+        self.assertEqual(bop['_bop25_field'](fixed, 'y'), '4')
+        self.assertEqual(repair('jinbei_wano', 990, '', hit, 'changeanim', []), hit)
+        ground = hit.replace('5030', '5300')
+        self.assertEqual(repair('jinbei_pintax', 990, '', ground, 'changeanim', []), ground)
+
+    def test_draw_scale_and_camera_exceptions(self):
+        stable = bop['bop_stable_scale']
+        for period in ('50', '50.0'):
+            body = f'trigger1 = time <= 5\nscale = .95, 1.05 - (sin((time/ {period}) * (pi / 2)) * 0.0125)\n'
+            self.assertIn('scale = 1, 1', stable('rayleigh', 5000, body))
+        hit = 'triggerall = StateNo = 5000\nscale = ((const(size.xscale) * 1.475)), ((const(size.yscale) * 1.475))\n'
+        self.assertIn('scale = 1, 1', stable('kaguya_babydesu', -1, hit))
+        self.assertEqual(stable('other', 3000, hit), hit)
+        self.assertIn('scale = 1, 1', stable('sengoku', -3, 'scale = .92,.92\n'))
+        for form in ('0.65,0.65', '1.56,1.56', '2.5,2.5'):
+            body = f'scale = {form}\n'
+            self.assertEqual(stable('sengoku', -3, body), body)
+        self.assertIn('!c.csf(CSF_movecamera_y)', bop['BOP42_CAMERA'])
+        self.assertIn('if root.csf(CSF_movecamera_y)', bop['bop_standing_camera'](bop['BOP29_GO']))
+
+    def test_extreme_shakes_and_danger_flash(self):
+        limit = bop['bop_limit_quake']
+        shake = 'type = EnvShake\ntrigger1 = time = 170\ntime = 170\nfreq = 917\nampl = -40\n'
+        result = limit(shake)
+        self.assertIn('trigger1 = time = 170', result)
+        self.assertIn('time = 32\nfreq = 120\nampl = -9', result)
+        self.assertEqual(limit(result), result)
+        normal = shake.replace('-40', '-6')
+        self.assertEqual(limit(normal), normal)
+        flash = 'type = PalFX\ntriggerall = life < lifemax / 2.5\n'
+        repair = bop['bop_match_controller']
+        self.assertIn('type = Null', repair('mihawk', -2, '[state > danger mode]', flash, 'palfx', []))
+        self.assertEqual(repair('mihawk', -2, '[state > armor]', flash, 'palfx', []), flash)
+
+    def test_whitebeard_paid_selector_and_followups(self):
+        gate = bop['bop_whitebeard_entry']
+        choice = 'ifelse(random >550,1200,1300)'
+        body = f'type = ChangeState\ntrigger1 = Ctrl\nvalue = {choice}\n'
+        guarded = gate('whitebeard', body, choice)
+        self.assertEqual(guarded.count(choice), 1)
+        for term in ('Power >= 1000', 'bop30_cd_1200', 'bop30_cd_1300', 'bop_burst_until'):
+            self.assertIn(term, guarded)
+        profile = {'super': [3100], 'special': [1290]}
+        for state in ('3100', '1290'):
+            gated = gate('whitebeard', body.replace(choice, state), state, profile)
+            self.assertIn('!AILevel || IsHelper', gated)
+            self.assertIn('MoveType = A && MoveContact', gated)
+            self.assertIn('Map(bop40_clock) >= Map(bop_burst_until)', gated)
+
+    def test_safe_meter_routes_keep_form_art_and_native_charges(self):
+        charge = bop['bop_add_charge']
+        for key in ('ace', 'kuma', 'law', 'shanks', 'ben_ultimate_alien', 'genos'):
+            folder = self.root/key
+            folder.mkdir()
+            script = folder/'main.cns'
+            original = '[Statedef -2]\n'
+            script.write_text(original)
+            profile = {'charge': []}
+            clones = []
+            charge(folder, [script], profile, clones)
+            charge(folder, [script], profile, clones)
+            self.assertEqual(len(clones), 1)
+            self.assertIn('AILevel > 0', clones[0])
+            self.assertIn('P2MoveType != A', clones[0])
+            if key == 'genos':
+                self.assertEqual(profile['charge'], [115])
+                self.assertEqual(script.read_text(), original)
+            else:
+                self.assertIn('anim = ' + bop['BOP_CHARGE_IDLE'][key], script.read_text())
+                self.assertIn('P2BodyDist X < 40', script.read_text())
+        exit_route = bop['bop_genos_charge'](115, '', 'type = ChangeState\n', '116')
+        self.assertIn('Time >= 150', exit_route)
+        self.assertIn('value = 116', exit_route)
+
+    def test_neji_native_body_bindings(self):
+        folder = bop['fighter_art']()['MOTION']/'neji_gabrieldra'
+        atlas = json.loads((folder/'atlas.json').read_text())
+        rows = list(bop['fighter_art']()['motion_rows'](atlas))
+        self.check_motion_pages(folder, atlas['pages'], rows)
+        self.assertEqual(len(rows), 202)
+        self.assertEqual(len({tuple(r[8:]) for r in rows}), 137)
+        geometry = json.dumps([r[:8] for r in rows], separators=(',', ':')).encode()
+        self.assertEqual(hashlib.sha256(geometry).hexdigest(), 'fc31f11c16ac50bf1cbf39c58c2a754b74d1d4cb7050dc0108320a3963c9da17')
+        self.assertLess(sum(page.stat().st_size for page in folder.glob('*.webp')), 2 * 1024**2)
+
     def test_whitebeard_neutral_choices(self):
         gate = bop['bop_whitebeard_entry']
         body = 'type = ChangeState\ntriggerall = AILevel > 0\ntrigger1 = Ctrl\nvalue = 240\n'

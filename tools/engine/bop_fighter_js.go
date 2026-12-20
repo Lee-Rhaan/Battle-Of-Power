@@ -120,7 +120,23 @@ func bopMotionPose(c *Char, draw *SpriteData) (string, bopPose) {
 	return atlas.pages[pose.page], pose
 }
 
-func bopApplyMotion(rp *RenderParams, file string, pose bopPose) {
+// A generated drawing can be wider or narrower than its pixel-art template.
+// Fit the body by height and centre, not by stretching both axes independently.
+// Keep the native reach for elongated weapons, effects and helper sprites.
+func bopFitBody(rp *RenderParams, pose bopPose) {
+	width := pose.source[4]
+	height := pose.source[5]
+	if width >= height*1.65 || height < 16 {
+		return
+	}
+	aspect := float32(pose.rect[2]) / float32(pose.rect[3])
+	ratio := max(float32(.85), min(float32(1.35), height*aspect/width))
+	rp.x += rp.xts * float32(rp.size[0]) * (1 - ratio) / 2
+	rp.xts *= ratio
+	rp.xbs *= ratio
+}
+
+func bopApplyMotion(rp *RenderParams, file string, pose bopPose, root bool) {
 	body := pose.source
 	w, h := float32(rp.size[0]), float32(rp.size[1])
 	original := w == body[0] && h == body[1]
@@ -138,6 +154,9 @@ func bopApplyMotion(rp *RenderParams, file string, pose bopPose) {
 		rp.xts *= body[4] / w
 		rp.xbs *= body[4] / w
 		rp.ys *= body[5] / h
+	}
+	if root {
+		bopFitBody(rp, pose)
 	}
 	// Sample between texel centers exactly as on the packed page.
 	dx, dy := 1/float32(pose.rect[2]), 1/float32(pose.rect[3])
@@ -363,7 +382,7 @@ func bopPrepareCel(rp *RenderParams) {
 		return
 	}
 	if file, pose := bopMotionPose(c, rp.bopDraw); file != "" {
-		bopApplyMotion(rp, file, pose)
+		bopApplyMotion(rp, file, pose, rp.bopDraw.anim == c.anim || rp.bopDraw.anim == c.animBackup)
 		return
 	}
 	if !bopHasSheet(c, rp.bopDraw) {

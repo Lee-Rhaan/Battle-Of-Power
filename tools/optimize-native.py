@@ -5,10 +5,12 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.3.0"
+GAME_VERSION = "7.4.0"
 SYSTEM_GO = 'system.go'
+AI_SCRIPT_NAME = 'ia.cns'
+SECTION_START = re.compile(r'(?m)^[ \t]*\[')
 AI_LEVEL_TOKEN = re.compile(r'\bailevel\b', re.IGNORECASE)
-GAME_TITLE = "Room to Fight"
+GAME_TITLE = "Battle Rhythm"
 SFF_PALETTE_ENTRY = struct.Struct('<4HII')
 
 
@@ -3701,7 +3703,7 @@ def bop298_gate_parts(values,manual):
                 commands+=1;continue
             parts=bop298_input_parts(v)
             if parts is None:return None
-        elif manual and re.search(r'\bailevel\b',v,re.I) and '&&' in v:
+        elif manual and AI_LEVEL_TOKEN.search(v) and '&&' in v:
             parts=bop298_input_parts(v) or [v]
         else:parts=[v]
         for part in parts:
@@ -4015,7 +4017,7 @@ def bop30_discover(directory,files,known,extra_routes=()):
         for _,h,b in rr:
             tr=bop28_triggers(b); predicates=' '.join(v for _,v in tr)
             if banned.search(h) or not re.search(r'\bailevel\b|\bcommand\b',predicates,re.I):continue
-            has_ai|=bool(re.search(r'\bailevel\b',predicates,re.I));has_cmd|=bool(re.search(r'\bcommand\b',predicates,re.I))
+            has_ai|=bool(AI_LEVEL_TOKEN.search(predicates));has_cmd|=bool(re.search(r'\bcommand\b',predicates,re.I))
             # Use names in entry headers/command checks only. Do not mine comments in
             # unrelated states or helper effects for apparent transformation names.
             labels=h+' '+' '.join(re.findall(r'command\s*=\s*"([^"]+)"',predicates,re.I))
@@ -4179,6 +4181,11 @@ func bop30Key(c *Char) string {return strings.ToLower(strings.TrimSuffix(path.Ba
 // Record actual attacks, including the native AI path that bypasses ranking.
 // Refresh until recovery so a slow swing cannot outlive its own repeat guard.
 func bopTrackBasic(c *Char,tick int32) {
+ // Keep the break between techniques through their multi-state follow-through.
+ if c.ss.moveType!=MT_A {c.mapArray["bop_burst_active"]=0}
+ if c.mapArray["bop_burst_active"]>0 {
+  c.mapArray["bop_burst_until"]=float32(tick+1+90)
+ }
  switch c.ss.no {
  case 200,210,230,240,600,610:
   c.mapArray["bop_last_basic"]=float32(c.ss.no)
@@ -4199,7 +4206,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
   c.mapArray["bop41_form"]=0;c.mapArray["bop41_age"]=0;c.mapArray["bop41_rotate"]=0
   m.bop42LastUse=make(map[int32]int32);m.bop42Recent=make(map[int32]int32);m.bop40Tried=make(map[int32]int32);m.bop40Eligible=make(map[int32]bool);m.bop40Ready=make(map[int32]bool)
   c.mapArray["bop40_goal"]=0;c.mapArray["bop33_save"]=0;c.mapArray["bop40_clock"]=0
-  if m.bopVaryBasics {c.mapArray["bop_basic_until"]=0}
+  if m.bopVaryBasics {c.mapArray["bop_basic_until"]=0;c.mapArray["bop_burst_until"]=0;c.mapArray["bop_burst_active"]=0}
   for _,r:=range bop33Routes[bop30Key(c)] {c.mapArray[r.eligible]=0;c.mapArray[r.ready]=0;c.mapArray[r.key]=0}
   m.bop31Start=tick;m.bop31Phase=-1;m.bop31LastEntry=-1;m.bop31Form=-1;m.bop31Counts=make(map[int32]int32)
   for _,a:=range m.bop30Profile.abilities {c.mapArray[a.cdKey]=0;c.mapArray[a.seenKey]=0}
@@ -4221,8 +4228,16 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  if bop44Expansion(c) {bop44Watch(c,m,own)}
  if own {
   if a,ok:=profile.abilities[c.ss.no];ok {
+   if m.bopVaryBasics && c.getAILevel()>0 && (a.kind=="super" || a.kind=="special") {
+    c.mapArray["bop_burst_active"]=1
+    c.mapArray["bop_burst_until"]=float32(tick+1+90)
+   }
    // Start the recovery window after the active ability finishes, not while it is still animating.
-   extra:=int32(0);if bop41Adapted(c) {extra=Min(m.bop42Recent[c.ss.no],int32(4))*35;if a.kind=="charge" {extra=0}};m.bop30Until[c.ss.no]=tick+a.rest+extra;c.mapArray[a.cdKey]=1
+   extra:=int32(0)
+   if a.kind!="charge" && (bop41Adapted(c) || a.kind=="special" || a.kind=="super") {
+    extra=Min(m.bop42Recent[c.ss.no],int32(4))*35
+   }
+   m.bop30Until[c.ss.no]=tick+a.rest+extra;c.mapArray[a.cdKey]=1
   }
  }
  for n,until:=range m.bop30Until {if tick>=until {delete(m.bop30Until,n);c.mapArray[profile.abilities[n].cdKey]=0}}
@@ -4279,7 +4294,12 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  w[3]+=50*m.pressure+17*m.aerial-16*m.bop30Momentum
  w[4]+=36*m.ranged+24*m.pressure
  w[5]+=20*m.charging-16*m.guarded
- if e!=nil {m.tactics.adapt(tick,&w)}
+ if e!=nil {
+  m.tactics.adapt(tick,&w)
+  gap:=Abs(e.pos[0]*e.localscl-c.pos[0]*c.localscl)
+  opening:=e.ss.stateType!=ST_L && (e.ss.moveType==MT_H || (e.ss.moveType==MT_I && !e.ctrl()))
+  bopOpportunity(&w,gap,power,c.powerMax,e.ss.moveType==MT_A,opening)
+ }
  bop31Preferences(c,m,e,tick,&w)
  opening:=float32(0)
  if e!=nil && (e.ss.moveType==MT_H && e.ss.stateType!=ST_L || tick<m.bop31FollowUntil) {opening=1}
@@ -4663,6 +4683,9 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
   recent:=m.bop42Recent[n]
   if last,ok:=m.bop42LastUse[n];ok {recent=Max(int32(0),recent-(tick-last)/240)}
   score:=int32(w[r.kind])+180
+  if r.kind==1 || r.kind==5 {
+   score+=bopVariety(used,recent)
+  }
   if bop41Adapted(c) {if used==0 {if r.kind!=2 {score+=265};if r.kind==0 {score+=155+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=85}} else {score-=Min(used,int32(5))*28+Min(recent,int32(5))*65}} else {if used==0 {score+=90;if r.kind==0 {score+=135+Min(r.unlocks,int32(30))*3};if r.kind==1 {score+=55}} else {score-=Min(used,int32(8))*38}}
   if r.kind==0 && m.bop31Form>=0 && n!=m.bop31Form && used==0 {score+=90}
   score+=bop41Priority(c,m,n,r.kind)
@@ -4908,6 +4931,8 @@ def patch_bop30(upstream,profiles):
     for key,r in sorted(profiles.items()):
         weights=[r['weights'][k] for k in BOP30_KINDS] if r.get('universal') else BOP30_PERSONALITIES.get(key,BOP30_GENERIC)[1:]
         abilities={n:kind for kind in BOP30_KINDS for n in r.get(kind,[])}
+        if key == 'whitebeard':
+            abilities[1300] = 'super'
         # Track labelled native entries as well, even when no additional route was safe.
         for item in r.get('catalog',[]):
             if item['kind'] in BOP30_KINDS and item['state'] not in abilities and (item['source']=='profile' or item['candidate']):abilities[item['state']]=item['kind']
@@ -5170,7 +5195,7 @@ def luffy_commands(path):
 
 def bop_command_sections(text):
     """Yield the insertion offset and body of each native command section."""
-    starts = [m.start() for m in re.finditer(r'(?m)^[ \t]*\[', text)]
+    starts = [m.start() for m in SECTION_START.finditer(text)]
     for start, stop in zip(starts, starts[1:] + [len(text)]):
         header, _, body = text[start:stop].partition('\n')
         if header.lstrip().casefold().startswith('[command]'):
@@ -5204,7 +5229,13 @@ def bop_short_rolls(path):
     return len(additions)
 
 
-def bop_whitebeard_entry(key,body,value):
+def bop_whitebeard_entry(key,body,value,profile=None):
+    if profile and value.isdigit() and (int(value) in profile['super'] or int(value) in profile['special']):
+        return _bop25_gate(body, '!AILevel || IsHelper || RoundState != 2 || Map(bop33_safe) > 0 || Map(bop33_own) <= 0 || (MoveType = A && MoveContact) || Map(bop40_clock) >= Map(bop_burst_until)')
+    if key == 'whitebeard' and re.sub(r'\s+', '', value.lower()) == 'ifelse(random>550,1200,1300)':
+        # The legacy dispatcher samples a random destination. Test both
+        # cooldowns without evaluating that random expression a second time.
+        return _bop25_gate(body, '!AILevel || IsHelper || Map(bop33_safe) > 0 || (Power >= 1000 && Map(bop33_save) <= 0 && Map(bop30_cd_1200) <= 0 && Map(bop30_cd_1300) <= 0 && Map(bop40_clock) >= Map(bop_burst_until))')
     # Close the meterless gap between native melee and run ranges.
     if value=='100' and AI_LEVEL_TOKEN.search(body):
         reach=48 if key=='whitebeard_prime' else 60
@@ -5218,6 +5249,91 @@ def bop_whitebeard_entry(key,body,value):
     return _bop25_gate(body,f'{bypass} || Map(bop_last_basic) != {value} || Map(bop40_clock) >= Map(bop_basic_until)')
 
 
+def bop_genos_charge(state, header, body, target):
+    # State 115 is the stationary power-up. The copied aerial AI command
+    # otherwise freezes movement in the air and has no timed CPU exit.
+    if state in (-1, -2, -3) and target == '115' and 'ai air dash back' in header.lower():
+        return _bop25_gate(body, '!AILevel || IsHelper || StateType != A')
+    if state == 115 and target == '116':
+        return body.rstrip() + """
+
+[State 115, End CPU charge]
+type = ChangeState
+triggerall = AILevel > 0 && !IsHelper
+trigger1 = Time >= 150 || RoundState != 2 || Power >= PowerMax
+trigger2 = P2BodyDist X < 55 || InGuardDist || P2MoveType = A
+trigger3 = (EnemyNear, NumProj) > 0
+value = 116
+
+"""
+    return body
+
+
+def bop_match_controller(key, state, header, body, kind, repairs):
+    if (key, state, kind) == ('ace', 3260, 'velset') and (_bop25_field(body, 'x'), _bop25_field(body, 'y')) == ('7', '5'):
+        # Relative to the released helper (including its scaled bind offset).
+        # Sample only on the existing time-zero tick. Movement can still dodge.
+        repairs.append('Entei aims once at release, using actual ticks to impact')
+        return _bop25_set(body, 'x', 'Cond(NumEnemy, P2Dist X / Max(1.0, Ceil((-10.0 - Pos Y) / 5.0)), 7)')
+    if (key, state, kind) == ('jinbei_pintax', 990, 'changeanim') and _bop25_field(body, 'value').startswith('5030'):
+        # Match the Wano version. Physics N otherwise retains the victim's
+        # incoming velocity forever, and SelfState requires reaching the floor.
+        repairs.append('Haki returns airborne targets to the ground')
+        return body.rstrip() + """
+
+[State 990, Haki descent]
+type = VelSet
+trigger1 = Time = 0 && Pos Y < 0
+x = Cond(Vel X > 0, 1, Cond(Vel X < 0, -1, 0))
+y = 4
+
+"""
+    if kind == 'envshake':
+        return bop_limit_quake(body)
+    if kind == 'angledraw':
+        return bop_stable_scale(key, state, body)
+    if (kind, state) == ('palfx', -2) and 'danger mode' in header.lower():
+        # Time restarts on every transition, retriggering a 40-tick flash.
+        if 'lifemax / 2.5' in body.lower():
+            return _bop25_set(body, 'type', 'Null')
+    return body
+
+
+def bop_limit_quake(body):
+    amplitude = _bop25_field(body, 'ampl')
+    if not re.fullmatch(r'-?\d+', amplitude) or abs(int(amplitude)) <= 12:
+        return body
+    body = _bop25_set(body, 'ampl', '-9' if amplitude.startswith('-') else '9')
+    for field, limit in [('time', 32), ('freq', 120)]:
+        value = _bop25_field(body, field)
+        if value.isdigit() and int(value) > limit:
+            body = _bop25_set(body, field, str(limit))
+    return body
+
+
+BOP_BASE_DRAW_SCALES = {
+    ('minato_armor_broken', -2): '.87,.87',
+    ('rock_lee_mugenmaker', -2): '.92,.92',
+    ('sengoku', -3): '.92,.92',
+}
+
+
+def bop_stable_scale(key, state, body):
+    # Remove only the shared transition squash and periodic power-up pulse.
+    # Preserve rotation, transformation scales and intentional giant attacks.
+    scale = re.sub(r'\s+', '', _bop25_field(body, 'scale')).lower()
+    scale = scale.replace('time/50)', 'time/50.0)')
+    # The engine already multiplies the hit pose by the CNS size.
+    double_hit = (state == -1 and scale.startswith('((const(size.xscale)*')
+                  and re.sub(r'\s+', '', _bop25_field(body, 'triggerall')).lower() == 'stateno=5000')
+    squash = scale in ('.95,1.05-(sin((time/50.0)*(pi/2))*0.0125)',
+                       '1.05-(sin((time/50.0)*(pi/2))*0.0125),.95',
+                       '1.0*1.03,1.0*1.03', '1.0*1.02,1.0*1.02')
+    if squash or double_hit or scale == BOP_BASE_DRAW_SCALES.get((key, state)):
+        return _bop25_set(body, 'scale', '1, 1')
+    return body
+
+
 def bop41_character_repairs(key,files,insertion,r):
     repairs=[]
     if key == 'luffy':
@@ -5229,11 +5345,15 @@ def bop41_character_repairs(key,files,insertion,r):
         bopitachi_katon_source(files,insertion)
         repairs.append('Katon state 480: bounded own-state CPU recovery after 240 ticks')
     for p in files:
-        def adjust(n,k,h,b):
+        def adjust(n,k,h,b,script=p):
             if k!='state':return b
             t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
-            if key in ('whitebeard','whitebeard_prime') and n in (-1,-2) and t=='changestate':
-                return bop_whitebeard_entry(key,b,v)
+            if key == 'genos' and t == 'changestate':
+                return bop_genos_charge(n, h, b, v)
+            if t in ('velset','changeanim','envshake','angledraw','palfx'):
+                return bop_match_controller(key,n,h,b,t,repairs)
+            if key in ('whitebeard','whitebeard_prime') and n in (-1,-2,-3) and t in ('changestate','selfstate'):
+                return bop_whitebeard_entry(key,b,v,r)
             if key in ('itachi','kakashi','sasuke') and n in ((550,46000) if key=='itachi' else (46000,)) and t=='changestate' and 'ifelse(time >=' in v.lower() and 'time = 30+random%70' in b.lower():
                 # The original target expression and exact timeout stay intact.
                 # Gate early random termination only for advanced CPU, not human.
@@ -5241,7 +5361,7 @@ def bop41_character_repairs(key,files,insertion,r):
                 if key=='sasuke' and n==46000:
                     b+='trigger5 = AILevel > 0 && Map(bop33_safe) = 0 && Map(bop42_formpath) = 1\ntrigger5 = Time >= 35 && Time < 60\n'
                 repairs.append(f'state {n}: deliberate native charge-to-form duration, close threat exit retained');return b+'\n'
-            if key=='sanji' and p.name.casefold()=='sobamask.cns' and n==900 and t=='lifeadd' and v=='500' and ('trigger1','Time = 135') in bop28_triggers(b):
+            if key=='sanji' and script.name.casefold()=='sobamask.cns' and n==900 and t=='lifeadd' and v=='500' and ('trigger1','Time = 135') in bop28_triggers(b):
                 repairs.append('SobaMask state 900: removed +500 HP transformation heal');return _bop25_set(b,'value','0')
             if key=='luffy' and n in (-1,-2,-3) and t in ('changestate','selfstate') and v=='10350' and 'BOP28 ' not in h and {900,901}.issubset(r['form']):
                 # 10350 is only the random Boundman/Snakeman dispatcher. The
@@ -5252,7 +5372,7 @@ def bop41_character_repairs(key,files,insertion,r):
                 # destination twice. Defer neutral rush while preparing meter,
                 # but preserve committed positive-state follow-up branches.
                 repairs.append('Guy neutral rush respects objective preparation');return _bop25_gate(b,'!AILevel || Map(bop33_safe) > 0 || Map(bop40_goal) <= 0 || !Ctrl || MoveType != I || InGuardDist || Power >= PowerMax')
-            if key=='luffy' and p.name.casefold()=='gear 5.cns' and n==960 and t=='changestate' and v=='961':
+            if key=='luffy' and script.name.casefold()=='gear 5.cns' and n==960 and t=='changestate' and v=='961':
                 # The original helper owns Gear 5's lifetime. Use its original
                 # exit state, with an earlier optional neutral CPU exit after mastery.
                 repairs.append('Gear 5 helper 960 uses native expiry 961 after form mastery');return b.rstrip('\r\n')+'\ntrigger3 = root, AILevel > 0\ntrigger3 = root, Map(bop33_safe) = 0\ntrigger3 = root, Map(bop41_rotate) > 0\ntrigger3 = root, Ctrl\ntrigger3 = root, MoveType = I\ntrigger3 = root, StateType = S\ntrigger3 = Time >= 1200\n\n'
@@ -5349,7 +5469,7 @@ def bop43_resize(path,scale):
     raw=path.read_bytes().decode('latin1')
     m=re.search(r'(?im)^[ \t]*\[size\][^\r\n]*\r?\n',raw)
     if not m:raise ValueError('Expansion: missing Size '+str(path))
-    nxt=re.search(r'(?m)^[ \t]*\[',raw[m.end():]);end=m.end()+nxt.start() if nxt else len(raw)
+    nxt=SECTION_START.search(raw[m.end():]);end=m.end()+nxt.start() if nxt else len(raw)
     sec=raw[m.end():end];old={}
     for field in ('xscale','yscale'):
         old[field]=_bop25_field(sec,field)
@@ -5370,11 +5490,11 @@ def bop43_apply(upstream):
         # For the seven GPC fighters adjust literal short-range CPU geometry, not
         # projectile range, player commands, damage or velocity.
         for p in files:
-            def change(n,k,h,b):
+            def change(n,k,h,b,script=p):
                 if k!='state':return b
                 t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
                 if key in BOP43_G6:
-                    if p.name.lower()=='ia.cns' and n==-2 and t=='changestate' and AI_LEVEL_TOKEN.search(b):
+                    if script.name.lower()==AI_SCRIPT_NAME and n==-2 and t=='changestate' and AI_LEVEL_TOKEN.search(b):
                         if v in ('250','350','3280','2280','400','401','490','600','610','620','3200') or 'ifelse(random < 500,200,300)' in v:
                             ratio=scale/.9
                             def distance(m):
@@ -5389,10 +5509,10 @@ def bop43_apply(upstream):
                             # Native hit-only escape; no artificial neutral counter.
                             b,count=re.subn(r'(?i)(random\s*<\s*\(ailevel\s*\*\s*)1(\))',r'\g<1>4\2',b);r['counter']+=count
                             b=_bop25_gate(b,'!IsHelper && Alive && RoundState = 2 && (!AILevel || Map(bop30_cd_410) <= 0)')
-                    if p.name.lower()=='common1.cns' and n==60 and t=='changestate':
+                    if script.name.lower()=='common1.cns' and n==60 and t=='changestate':
                         # Native running exit must agree with the resized attack reach.
                         b,count=re.subn(r'(?i)(ailevel\s*>\s*0\s*&&\s*p2bodydist\s*x\s*<\s*)(30|50)\b',lambda m:m[1]+str(max(12,round(int(m[2])*scale/.9))),b);r['spacing']+=count
-                if key=='shanks' and p.name.lower()=='ia.cns' and n in (-1,-2,-3):
+                if key=='shanks' and script.name.lower()==AI_SCRIPT_NAME and n in (-1,-2,-3):
                     if t in ('changestate','selfstate'):
                         if v=='100' and 'numexplod(2630)=0' in b.lower():
                             # The original run input also exists in Haki mode.
@@ -5403,7 +5523,7 @@ def bop43_apply(upstream):
                         r['haki']+=count
                     if t=='varset' and _bop25_field(b,'v')=='14' and v=='0' and 'hold_c' in b:
                         b,count=re.subn(r'(?im)(^[ \t]*trigger1\s*=\s*)(command\s*!=\s*"hold_c")',r'\1AILevel = 0 && \2',b);r['haki']+=count
-                if key=='katakuri' and p.name.lower()=='ia.cns' and n in (-1,-2,-3) and t=='changestate' and v=='501' and 'stateno = 500' in b.lower():
+                if key=='katakuri' and script.name.lower()==AI_SCRIPT_NAME and n in (-1,-2,-3) and t=='changestate' and v=='501' and 'stateno = 500' in b.lower():
                     # Retain native end animation, add threat and duration exits for CPU.
                     b=b.rstrip()+'\ntrigger3 = InGuardDist || P2MoveType = A && P2BodyDist X < 80\ntrigger4 = Time >= 220\n\n';r['charge']+=1
                 return b
@@ -5420,7 +5540,7 @@ def bop43_apply(upstream):
             parts.append(raw[pos:]);new=''.join(parts)
             if new!=raw:p.write_bytes(new.encode('latin1'))
         if key=='shanks':
-            ai=next(p for p in files if p.name.lower()=='ia.cns')
+            ai=next(p for p in files if p.name.lower()==AI_SCRIPT_NAME)
             raw=ai.read_bytes().decode('latin1')
             anchor=re.search(r'(?im)^[ \t]*\[statedef\s+-2[ \t]*\][^\r\n]*\r?\n',raw)
             if not anchor:raise ValueError('Shanks: no native -2 state')
@@ -5505,7 +5625,7 @@ def bop44_apply(upstream,report):
                         ground=_bop25_gate(_bop25_set(b,'value','1200'),'Pos Y >= 0 && StateType != A')
                         air=_bop25_gate(_bop25_set(b,'value','1280'),'Pos Y < 0 && StateType = A')
                         parts.append(h+ground+'\n'+h+air);stats['splitMochi']+=1;continue
-                    if key=='shanks' and p.name.lower()=='ia.cns' and n==-2 and 'var(14)' in tr.lower():
+                    if key=='shanks' and p.name.lower()==AI_SCRIPT_NAME and n==-2 and 'var(14)' in tr.lower():
                         if t in ('palfx','playsnd','varset') and 'hold_c' in tr:
                             b=bop44_haki_reset(b);stats['hakiFixes']+=1
                             if t=='palfx':
@@ -5604,6 +5724,31 @@ def bop43_verify_profiles(profiles,tuning):
         info['rankedRoutes']=ranked
         info['nativeOnly']=p.get('nativeOnly',[])
     print('Expansion tuning: reviewed route coverage verified',flush=True)
+
+# The selected packs have no ranked charge. Use each character's own
+# standing animation expression so gaining power cannot change costumes.
+BOP_CHARGE_IDLE = dict.fromkeys((*BOP43_G6, 'law', 'ben_ultimate_alien'), 'Var(11)')
+BOP_CHARGE_IDLE.update(kuma='0', shanks='IfElse(Var(14) = 1, 870, 0)')
+
+
+def bop_add_charge(directory, files, profile, entries):
+    key = directory.name
+    if profile['charge']:
+        return
+    if key == 'genos':
+        state = 115
+    elif key in BOP_CHARGE_IDLE or profile.get('waveBalance'):
+        state = bopstreet_charge(directory, files, ranked_only=True, animation=BOP_CHARGE_IDLE.get(key, '0'))
+        profile['fallbackCharge'] = state
+    else:
+        return
+    body = f'type = ChangeState\ntriggerall = StateType = S\ntrigger1 = Ctrl\nvalue = {state}\n'
+    clone = bop28_clone(key, 'charge', state, body, universal=True)
+    if not clone:
+        raise ValueError(f'{key}: missing charge eligibility')
+    entries.append(bop30_tune_clone(clone, 'charge', state))
+    profile['charge'].append(state)
+
 
 def apply_bop28(upstream):
     report={}
@@ -5714,7 +5859,7 @@ def apply_bop28(upstream):
                     for path,h,body in candidates.get(num,[]):
                         if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
                         predicate_text=' '.join(x for _,x in bop28_triggers(body)) if key in BOP43_ROUTES else body
-                        command=bool(re.search(r'\bcommand\b',predicate_text,re.I));ai=bool(re.search(r'\bailevel\b',predicate_text,re.I))
+                        command=bool(re.search(r'\bcommand\b',predicate_text,re.I));ai=bool(AI_LEVEL_TOKEN.search(predicate_text))
                         if not (command or ai):continue
                         if key=='sanji' and num!=900:continue
                         # Prefer native spatial conditions for attacks; preserve
@@ -5733,7 +5878,7 @@ def apply_bop28(upstream):
                     if clone or key in BOP43_ROUTES or key in BOP50_KEYS:break
                     if re.search(r'\b(?:debug|cheat|testmode)\b',h,re.I):continue
                     if key=='sanji' and num==3000 and 'hell memories' not in h.lower():continue
-                    if not re.search(r'\bailevel\b',body,re.I):continue
+                    if not AI_LEVEL_TOKEN.search(body):continue
                     clone=bop28_clone(key,kind,num,body)
                     if clone:break
                 if not clone and key not in BOP43_ROUTES and key not in BOP50_KEYS:
@@ -5762,15 +5907,7 @@ def apply_bop28(upstream):
                 elif key in BOP43_G6 and num==410 and kind=='counter':
                     r['counter'].append(num);r.setdefault('nativeOnly',[]).append(num)
                 else:r['skipped'].append([kind,num,'no safe neutral entry'])
-        if r.get('waveBalance') and not r['charge']:
-            # No legal neutral native charge. Use the existing interruptible
-            # CPU charge, competing with the rest of the kit in the same scan.
-            state=bopstreet_charge(directory,files,ranked_only=True)
-            body=f'type = ChangeState\ntriggerall = StateType = S\ntrigger1 = Ctrl\nvalue = {state}\n'
-            clone=bop28_clone(key,'charge',state,body,universal=True)
-            new.append(bop30_tune_clone(clone,'charge',state))
-            r['charge'].append(state)
-            r['fallbackCharge']=state
+        bop_add_charge(directory, files, r, new)
         if key in ('mihawk','rayleigh'):new.extend(bop42_academy(key,files,r))
         # Repair actual charge-state bugs: Guy and Sanji's charge ended whenever an opponent
         # stood upright. Sanji's base charge also immediately jumped to his armoured charge.
@@ -5877,7 +6014,7 @@ def apply_bop29(upstream):
         report[d.name]=counts
     print('V2.9 adaptive CPU:',json.dumps(report),flush=True);return report
 
-BOP42_CAMERA='package main\n\n// V4.2 render-only subject framing. World-space draw metadata is already available;\n// no texture decoding, new allocations or simulation-camera mutation.\ntype bop42Bounds struct {left,right,top,bottom float32; valid bool}\nfunc (b *bop42Bounds) add(l,r,t,bot float32) {\n if !b.valid {*b=bop42Bounds{l,r,t,bot,true};return}\n b.left=Min(b.left,l);b.right=Max(b.right,r);b.top=Min(b.top,t);b.bottom=Max(b.bottom,bot)\n}\nfunc bop42FitAxis(want,low,high float32) float32 {\n if low>high {return (low+high)*.5};return Max(low,Min(high,want))\n}\nvar bop42FrameValid bool\nvar bop42PrevScale,bop42PrevX,bop42PrevY float32\nvar bop42PrevTick int32\nvar bop421WideHold int32\nfunc bop421Ease(old,want,dead,limit,rate float32) float32 {\n delta:=want-old; if Abs(delta)<=dead {return old};return old+Max(-limit,Min(limit,delta*rate))\n}\nfunc bop42Camera(s *System,dx,dy,dscl float32)(float32,float32,float32) {\n if s.stage==nil || dscl<=0 || s.postMatchFlg || (s.roundState()!=2 && s.getSlowtime()<=0) {bop42FrameValid=false;return dx,dy,dscl}\n w,h:=float32(s.gameWidth),float32(s.gameHeight);base:=s.cam.BaseScale()\n if w<=0 || h<=0 || base<=0 {return dx,dy,dscl}\n var roots bop42Bounds;count:=0;cinema:=s.zoom.active || s.supertime>0 || s.matchTime<=bop29WideUntil\n for _,g:=range s.chars {if len(g)==0 || g[0]==nil {continue};c:=g[0];if c.teamside<0 || !c.activelyFighting(){continue}\n  x,y:=c.pos[0]*c.localscl,c.pos[1]*c.localscl\n  roots.add(x-w*.055,x+w*.055,y-h*.22,y+h*.045);count++\n  if bop29Kind(c)=="super" {cinema=true}\n }\n if count<2 || !roots.valid {bop42FrameValid=false;return dx,dy,dscl}\n if s.matchTime<bop42PrevTick || s.matchTime-bop42PrevTick>60 {bop42FrameValid=false}\n if !bop42FrameValid {bop421WideHold=0}\n all:=roots\n // Large non-screen sprites (including world-space explods and projectiles) can\n // extend far beyond a root\'s origin. Keep their AIR offsets and sprite axes.\n // Reject tiled backdrops, tiny particles and remote decorative objects.\n for _,sd:=range s.spriteList {\n  if sd==nil || sd.screen || sd.anim==nil || sd.anim.spr==nil {continue}\n  a:=sd.anim;sp:=a.spr\n  if a.isVideo || a.tile.xflag!=0 || a.tile.yflag!=0 || a.drawidx<0 || int(a.drawidx)>=len(a.frames) {continue}\n  sx,sy,_:=a.drawSub1(sd.rot.angle,sd.facing);sx*=sd.scl[0];sy*=sd.scl[1]\n  if Abs(sx)<.001 || Abs(sy)<.001 {continue}\n  sw,sh:=float32(sp.Size[0])*Abs(sx),float32(sp.Size[1])*Abs(sy)\n  if sw<w*.30 && sh<h*.28 {continue}\n  if sw>w*3 || sh>h*3 {continue}\n  f:=a.frames[a.drawidx];px,py:=sd.pos[0],sd.pos[1]\n  if Abs(a.scale_x)>.001 {px+=sx*sd.airOffsetFix[0]*(float32(f.Xoffset)+a.interpolate_offset_x)*a.start_scale[0]/a.scale_x}\n  if Abs(a.scale_y)>.001 {py+=sy*sd.airOffsetFix[1]*(float32(f.Yoffset)+a.interpolate_offset_y)*a.start_scale[1]/a.scale_y}\n  if px<roots.left-w*.65 || px>roots.right+w*.65 || py<roots.top-h*1.8 || py>roots.bottom+h*.55 {continue}\n  l,r:=px-sx*float32(sp.Offset[0]),px+sx*(float32(sp.Size[0])-float32(sp.Offset[0]))\n  t,b:=py-sy*float32(sp.Offset[1]),py+sy*(float32(sp.Size[1])-float32(sp.Offset[1]))\n  if !sd.rot.IsZero() { // Conservative bounding circle for rotated cinematic sprites.\n   radius:=Max(sw,sh);l=px-radius;r=px+radius;t=py-radius;b=py+radius\n  }\n  all.add(Min(l,r),Max(l,r),Min(t,b),Max(t,b))\n  cinema=true\n }\n // Respect the stage\'s minimum scale. If all effects cannot fit, never trade\n // away fighter visibility to frame an oversized effect.\n target:=roots\n if cinema {target=all}\n fit:=Min(w*.89/Max(float32(1),target.right-target.left),h*.84/Max(float32(1),target.bottom-target.top))/base\n scale:=dscl\n if s.cam.ZoomEnable {\n  scale=Min(dscl,Max(s.cam.MinScale,fit))\n  if bop42FrameValid {\n   // Hold a wide view through intermittent attack sprites; widen promptly for roots.\n   if scale<bop42PrevScale-.015 {bop421WideHold=28}\n   if scale>bop42PrevScale && bop421WideHold>0 {scale=bop42PrevScale;bop421WideHold--} else {\n    if scale<bop42PrevScale {scale=bop421Ease(bop42PrevScale,scale,.004,.055,.24)} else {scale=bop421Ease(bop42PrevScale,scale,.008,.018,.06)}\n   }\n   rootFit:=Min(w*.94/Max(float32(1),roots.right-roots.left),h*.94/Max(float32(1),roots.bottom-roots.top))/base\n   scale=Max(s.cam.MinScale,Min(scale,rootFit))\n  }\n }\n cs:=scale*base\n if (target.right-target.left)*cs>w*.94 || (target.bottom-target.top)*cs>h*.91 {target=roots}\n ox:=s.cam.Offset[0];oy:=s.cam.GroundLevel()+s.cam.Offset[1]\n xl:=target.right-(w*.46-ox)/cs;xh:=target.left+(w*.46+ox)/cs\n yl:=oy+target.bottom*cs-h*.96;yh:=oy+target.top*cs-h*.04\n // Prefer the native view when the subjects already fit; do not chase every effect.\n dx=bop42FitAxis(dx,xl,xh);dy=bop42FitAxis(dy,yl,yh)\n if bop42FrameValid {\n  dx=bop421Ease(bop42PrevX,dx,w*.018,w*.035,.16)\n  dy=bop421Ease(bop42PrevY,dy,h*.022,h*.030,.14)\n }\n // Emergency root-only correction, with a wider dead zone than effect framing.\n dx=bop42FitAxis(dx,roots.right-(w*.495-ox)/cs,roots.left+(w*.495+ox)/cs)\n dy=bop42FitAxis(dy,oy+roots.bottom*cs-h*.995,oy+roots.top*cs-h*.005)\n // Native stage horizontal limits win over cosmetic composition; fixed stages\n // retain the original scale. Large effects may be cropped rather than showing void.\n dx=s.cam.XBound(scale,dx)\n bop42FrameValid=true;bop42PrevScale=scale;bop42PrevX=dx;bop42PrevY=dy;bop42PrevTick=s.matchTime\n if bop296Frames%90==0 {\n  bop29Event("flightCamX","",0,int32(dx));bop29Event("flightCamY","",0,int32(dy));bop29Event("flightCamScale","",0,int32(scale*1000))\n  fits:=int32(0);if (all.right-all.left)*cs<=w*.94 && (all.bottom-all.top)*cs<=h*.91 {fits=1}\n  bop29Event("flightCamFit","",0,fits)\n }\n return dx,dy,scale\n}\n'
+BOP42_CAMERA='package main\n\n// V4.2 render-only subject framing. World-space draw metadata is already available;\n// no texture decoding, new allocations or simulation-camera mutation.\ntype bop42Bounds struct {left,right,top,bottom float32; valid bool}\nfunc (b *bop42Bounds) add(l,r,t,bot float32) {\n if !b.valid {*b=bop42Bounds{l,r,t,bot,true};return}\n b.left=Min(b.left,l);b.right=Max(b.right,r);b.top=Min(b.top,t);b.bottom=Max(b.bottom,bot)\n}\nfunc bop42FitAxis(want,low,high float32) float32 {\n if low>high {return (low+high)*.5};return Max(low,Min(high,want))\n}\nvar bop42FrameValid bool\nvar bop42PrevScale,bop42PrevX,bop42PrevY float32\nvar bop42PrevTick int32\nvar bop421WideHold int32\nfunc bop421Ease(old,want,dead,limit,rate float32) float32 {\n delta:=want-old; if Abs(delta)<=dead {return old};return old+Max(-limit,Min(limit,delta*rate))\n}\nfunc bop42Camera(s *System,dx,dy,dscl float32)(float32,float32,float32) {\n if s.stage==nil || dscl<=0 || s.postMatchFlg || (s.roundState()!=2 && s.getSlowtime()<=0) {bop42FrameValid=false;return dx,dy,dscl}\n w,h:=float32(s.gameWidth),float32(s.gameHeight);base:=s.cam.BaseScale()\n if w<=0 || h<=0 || base<=0 {return dx,dy,dscl}\n var roots bop42Bounds;count:=0;cinema:=s.zoom.active || s.supertime>0 || s.matchTime<=bop29WideUntil\n for _,g:=range s.chars {if len(g)==0 || g[0]==nil {continue};c:=g[0];if c.teamside<0 || !c.activelyFighting(){continue}\n  x,y:=c.pos[0]*c.localscl,c.pos[1]*c.localscl\n  // Respect ScreenBound movecamera = 1,0 during off-stage throws.\n  if !c.csf(CSF_movecamera_y) && Abs(y)>h*.85 {continue}\n  roots.add(x-w*.055,x+w*.055,y-h*.22,y+h*.045);count++\n  if bop29Kind(c)=="super" {cinema=true}\n }\n if count<2 || !roots.valid {bop42FrameValid=false;return dx,dy,dscl}\n if s.matchTime<bop42PrevTick || s.matchTime-bop42PrevTick>60 {bop42FrameValid=false}\n if !bop42FrameValid {bop421WideHold=0}\n all:=roots\n // Large non-screen sprites (including world-space explods and projectiles) can\n // extend far beyond a root\'s origin. Keep their AIR offsets and sprite axes.\n // Reject tiled backdrops, tiny particles and remote decorative objects.\n for _,sd:=range s.spriteList {\n  if sd==nil || sd.screen || sd.anim==nil || sd.anim.spr==nil {continue}\n  a:=sd.anim;sp:=a.spr\n  if a.isVideo || a.tile.xflag!=0 || a.tile.yflag!=0 || a.drawidx<0 || int(a.drawidx)>=len(a.frames) {continue}\n  sx,sy,_:=a.drawSub1(sd.rot.angle,sd.facing);sx*=sd.scl[0];sy*=sd.scl[1]\n  if Abs(sx)<.001 || Abs(sy)<.001 {continue}\n  sw,sh:=float32(sp.Size[0])*Abs(sx),float32(sp.Size[1])*Abs(sy)\n  if sw<w*.30 && sh<h*.28 {continue}\n  if sw>w*3 || sh>h*3 {continue}\n  f:=a.frames[a.drawidx];px,py:=sd.pos[0],sd.pos[1]\n  if Abs(a.scale_x)>.001 {px+=sx*sd.airOffsetFix[0]*(float32(f.Xoffset)+a.interpolate_offset_x)*a.start_scale[0]/a.scale_x}\n  if Abs(a.scale_y)>.001 {py+=sy*sd.airOffsetFix[1]*(float32(f.Yoffset)+a.interpolate_offset_y)*a.start_scale[1]/a.scale_y}\n  if px<roots.left-w*.65 || px>roots.right+w*.65 || py<roots.top-h*1.8 || py>roots.bottom+h*.55 {continue}\n  l,r:=px-sx*float32(sp.Offset[0]),px+sx*(float32(sp.Size[0])-float32(sp.Offset[0]))\n  t,b:=py-sy*float32(sp.Offset[1]),py+sy*(float32(sp.Size[1])-float32(sp.Offset[1]))\n  if Abs(sd.rot.angle)>8 || sd.rot.xangle!=0 || sd.rot.yangle!=0 { // Ignore slight breathing and recoil tilts.\n   radius:=Max(sw,sh);l=px-radius;r=px+radius;t=py-radius;b=py+radius\n  }\n  all.add(Min(l,r),Max(l,r),Min(t,b),Max(t,b))\n  cinema=true\n }\n // Respect the stage\'s minimum scale. If all effects cannot fit, never trade\n // away fighter visibility to frame an oversized effect.\n target:=roots\n if cinema {target=all}\n fit:=Min(w*.89/Max(float32(1),target.right-target.left),h*.84/Max(float32(1),target.bottom-target.top))/base\n scale:=dscl\n if s.cam.ZoomEnable {\n  scale=Min(dscl,Max(s.cam.MinScale,fit))\n  if bop42FrameValid {\n   // Hold a wide view through intermittent attack sprites; widen promptly for roots.\n   if scale<bop42PrevScale-.015 {bop421WideHold=28}\n   if scale>bop42PrevScale && bop421WideHold>0 {scale=bop42PrevScale;bop421WideHold--} else {\n    if scale<bop42PrevScale {scale=bop421Ease(bop42PrevScale,scale,.004,.055,.24)} else {scale=bop421Ease(bop42PrevScale,scale,.008,.018,.06)}\n   }\n   rootFit:=Min(w*.94/Max(float32(1),roots.right-roots.left),h*.94/Max(float32(1),roots.bottom-roots.top))/base\n   scale=Max(s.cam.MinScale,Min(scale,rootFit))\n  }\n }\n cs:=scale*base\n if (target.right-target.left)*cs>w*.94 || (target.bottom-target.top)*cs>h*.91 {target=roots}\n ox:=s.cam.Offset[0];oy:=s.cam.GroundLevel()+s.cam.Offset[1]\n xl:=target.right-(w*.46-ox)/cs;xh:=target.left+(w*.46+ox)/cs\n yl:=oy+target.bottom*cs-h*.96;yh:=oy+target.top*cs-h*.04\n // Prefer the native view when the subjects already fit; do not chase every effect.\n dx=bop42FitAxis(dx,xl,xh);dy=bop42FitAxis(dy,yl,yh)\n if bop42FrameValid {\n  dx=bop421Ease(bop42PrevX,dx,w*.018,w*.035,.16)\n  dy=bop421Ease(bop42PrevY,dy,h*.022,h*.030,.14)\n }\n // Emergency root-only correction, with a wider dead zone than effect framing.\n dx=bop42FitAxis(dx,roots.right-(w*.495-ox)/cs,roots.left+(w*.495+ox)/cs)\n dy=bop42FitAxis(dy,oy+roots.bottom*cs-h*.995,oy+roots.top*cs-h*.005)\n // Native stage horizontal limits win over cosmetic composition; fixed stages\n // retain the original scale. Large effects may be cropped rather than showing void.\n dx=s.cam.XBound(scale,dx)\n bop42FrameValid=true;bop42PrevScale=scale;bop42PrevX=dx;bop42PrevY=dy;bop42PrevTick=s.matchTime\n if bop296Frames%90==0 {\n  bop29Event("flightCamX","",0,int32(dx));bop29Event("flightCamY","",0,int32(dy));bop29Event("flightCamScale","",0,int32(scale*1000))\n  fits:=int32(0);if (all.right-all.left)*cs<=w*.94 && (all.bottom-all.top)*cs<=h*.91 {fits=1}\n  bop29Event("flightCamFit","",0,fits)\n }\n return dx,dy,scale\n}\n'
 
 def competition_arenas(s):
     # The first ID is the tournament default. Optional Cup overrides are indexed
@@ -5914,8 +6051,15 @@ def competition_arenas(s):
 def bop_standing_camera(source):
     # The coarse occupancy test can hold a wide shot indefinitely when a
     # standing fighter carries a polearm. The precise sprite fit still runs.
+    source = once(source, '  airHeight=Max(airHeight,Abs(root.pos[1]*root.localscl))',
+                  '  if root.csf(CSF_movecamera_y) {airHeight=Max(airHeight,Abs(root.pos[1]*root.localscl))}',
+                  'respect vertical camera binding')
     return once(source, '   sp:=c.anim.spr', '''   if c==root && c.ss.no==0 && c.animNo==0 {continue}
-   sp:=c.anim.spr''', 'standing camera occupancy')
+   if c==root && !root.csf(CSF_movecamera_y) && Abs(root.pos[1]*root.localscl)>float32(s.gameHeight)*.85 {continue}
+   sp:=c.anim.spr
+   // Huge storage rectangles (Genos walk frames contain remote stray pixels)
+   // must not pull the camera away from the actual fighters.
+   if float32(sp.Size[1])*Abs(c.size.yscale*c.localscl)>float32(s.gameHeight)*3 {continue}''', 'standing camera occupancy')
 
 
 def patch_bop29(upstream,profiles):
@@ -6098,7 +6242,7 @@ def apply_bop297_balance(upstream,profiles=None):
         attack-=forms|charge
         r={'states':sorted(attack),'entries':0,'dynamic':0,'passiveMeter':0,'chargeMeter':0,'meterReset':0,'hitMeter':0,'chargeEntry':0,'unreviewedMeterExpressions':0,'restTicks':BOP297_REST.get(key,0)}
         for p in files:
-            def change(n,k,h,b):
+            def change(n,k,h,b,script=p):
                 if k!='state':return b
                 t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value');neg=n in (-1,-2,-3)
                 if key=='sanji':
@@ -6132,7 +6276,7 @@ def apply_bop297_balance(upstream,profiles=None):
                                 b=_bop25_set(b,'getpower',str(hit)+((','+str(guard)) if guard is not None else ''));r['hitMeter']+=1
                 if key not in BOP297_REST or not neg or t not in ('changestate','selfstate'):return b
                 # Discretionary root AI entries only. Positive-state transitions are never gated.
-                if not AI_LEVEL_TOKEN.search(b) and not ('BOP28 ' in h or key=='guy' and p.name.lower()=='ia.cns'):return b
+                if not AI_LEVEL_TOKEN.search(b) and not ('BOP28 ' in h or key=='guy' and script.name.lower()==AI_SCRIPT_NAME):return b
                 gate='IsHelper || !AILevel || Map(bop33_safe) > 0 || Map(bop297_rest) <= 0'
                 if 'BOP28 ' in h and v.isdigit() and profiles and int(v) in profiles.get(key,{}).get('auditedRoutes',[]):
                     return _bop25_gate(b,gate+' || (P2MoveType != H && P2StateType != L && Map(bop30_seen_'+v+') = 0)')
@@ -6140,7 +6284,7 @@ def apply_bop297_balance(upstream,profiles=None):
                     r['entries']+=1;return _bop25_gate(b,gate)
                 # Reviewed Guy rush/chain dispatchers in his IA file. Do not evaluate the
                 # destination twice or alter its expression (it may assign pack variables).
-                if key=='guy' and p.name.lower()=='ia.cns' and t=='selfstate' and ('15800 *' in v or 'var(43)' in v):
+                if key=='guy' and script.name.lower()==AI_SCRIPT_NAME and t=='selfstate' and ('15800 *' in v or 'var(43)' in v):
                     r['dynamic']+=1;return _bop25_gate(b,gate)
                 if re.match(r'(?i)(?:cond|ifelse)\s*\(',v) and not re.search(r'(?i):=|\brandom\b',v):
                     values={int(x) for x in re.findall(r'(?<![\w.])\d+(?![\w.])',v)} & attack
@@ -6868,7 +7012,7 @@ def bop50_section(raw,name):
     pattern=r'Begin[ \t]+Action[ \t]+0*'+str(int(action[1])) if action else re.escape(name)
     m=re.search(r'(?im)^[ \t]*\['+pattern+r'\][^\r\n]*\r?\n',raw)
     if not m:return None
-    nxt=re.search(r'(?m)^[ \t]*\[',raw[m.end():]);end=m.end()+nxt.start() if nxt else len(raw)
+    nxt=SECTION_START.search(raw[m.end():]);end=m.end()+nxt.start() if nxt else len(raw)
     return m.end(),end,raw[m.end():end]
 
 

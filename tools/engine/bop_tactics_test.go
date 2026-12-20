@@ -51,3 +51,20 @@ func TestCounterplayIsBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestBopOpportunity(t *testing.T) {
+	var safe, threatened, full, punish [6]float32
+	bopOpportunity(&safe, 150, 400, 3000, false, false)
+	bopOpportunity(&threatened, 150, 400, 3000, true, false)
+	bopOpportunity(&full, 150, 3000, 3000, false, false)
+	bopOpportunity(&punish, 48, 2000, 3000, false, true)
+	if safe[2] <= 0 || threatened[2] >= 0 || full[2] != 0 {
+		t.Fatal("charge preference ignored distance, threat or meter")
+	}
+	if punish[1] <= punish[5] || punish[5] <= 0 || punish[2] >= 0 {
+		t.Fatal("expected pressure during recovery")
+	}
+	if bopVariety(0, 0) <= bopVariety(1, 0) || bopVariety(1, 0) <= bopVariety(1, 1) || bopVariety(10, 4) != bopVariety(1000, 500) {
+		t.Fatal("expected bounded recency penalty")
+	}
+}

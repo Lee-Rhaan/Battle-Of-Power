@@ -44,3 +44,25 @@ func (m *bopTactics) adapt(tick int32, weights *[6]float32) {
 		weights[4] += 7 * strength
 	}
 }
+
+// Scores influence only the choice between already legal commands.
+func bopOpportunity(w *[6]float32, gap float32, power, capacity int32, threatened, opening bool) {
+	if threatened {
+		w[2] -= 160
+		return
+	}
+	if opening && gap < 135 {
+		w[1] += 145
+		w[5] += 75
+		w[2] -= 100
+	} else if capacity > 0 && power < capacity/2 && gap >= 115 {
+		w[2] += 165
+	}
+}
+
+func bopVariety(uses, recent int32) int32 {
+	if uses == 0 && recent == 0 {
+		return 95
+	}
+	return -min(recent, 4)*65 - min(uses, 6)*12
+}
