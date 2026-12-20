@@ -236,6 +236,51 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(geometry).hexdigest(), 'fc31f11c16ac50bf1cbf39c58c2a754b74d1d4cb7050dc0108320a3963c9da17')
         self.assertLess(sum(page.stat().st_size for page in folder.glob('*.webp')), 2 * 1024**2)
 
+    def test_naruto_motion_coverage(self):
+        art = bop['fighter_art']()
+        docs = Path(__file__).resolve().parents[2] / 'docs'
+        with (docs / 'naruto-motion.csv').open(encoding='utf-8', newline='') as source:
+            inventory = list(csv.DictReader(source))
+        self.assertEqual(len(inventory), 56)
+        self.assertEqual(len({row['Fighter'] for row in inventory}), len(inventory))
+        with (docs / 'match-audit.csv').open(encoding='utf-8', newline='') as source:
+            matches = {row['Fighter']: row for row in csv.DictReader(source)}
+        gaps = {}
+        with (docs / 'naruto-motion-gaps.csv').open(encoding='utf-8', newline='') as source:
+            for gap in csv.DictReader(source):
+                pairs = gaps.setdefault(gap['Fighter'], set())
+                group = int(gap['Sprite group'])
+                pairs.update((group, int(n)) for n in gap['Absent numbers'].split())
+        self.assertLessEqual(gaps.keys(), {row['Fighter'] for row in inventory})
+        geometry = []
+        for row in inventory:
+            key = row['Fighter']
+            with self.subTest(fighter=key):
+                folder = art['MOTION'] / key
+                atlas = json.loads((folder / 'atlas.json').read_text())
+                frames = list(art['motion_rows'](atlas))
+                for field in ('AIR actions', 'Referenced sprite IDs', 'Motion atlas IDs', 'Actions using atlas'):
+                    self.assertEqual(row[field], matches[key][field])
+                absent = gaps.get(key, set())
+                self.assertEqual(len(absent), int(row['Absent source IDs']))
+                self.assertTrue(absent.isdisjoint(tuple(frame[:2]) for frame in frames))
+                self.assertEqual(len(frames), int(row['Motion atlas IDs']))
+                self.assertEqual(len({tuple(r[8:]) for r in frames}), int(row['Distinct drawings']))
+                self.assertEqual(len(atlas['pages']), int(row['Pages']))
+                self.assertEqual(len(frames) - int(row['Outside AIR']) + int(row['Native IDs'])
+                                 + int(row['Absent source IDs']), int(row['Referenced sprite IDs']))
+                self.assertLessEqual(int(row['Actions using atlas']), int(row['AIR actions']))
+                size = sum(page.stat().st_size for page in folder.glob('*.webp'))
+                self.assertEqual(size, int(row['WebP bytes']))
+                self.assertLess(size, 16 * 1024**2)
+                self.check_motion_pages(folder, atlas['pages'], frames)
+                geometry.append([key, atlas['sff'], [r[:8] for r in frames]])
+        # Protect the source archives, sprite IDs, canvas sizes and attachment offsets
+        # while allowing an artist to repack or refine any texture page.
+        data = json.dumps(geometry, separators=(',', ':')).encode()
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         '3ef5829dc230b04b633711d15e92b93465ee5828aef0ed36d05b787be106c245')
+
     def test_whitebeard_neutral_choices(self):
         gate = bop['bop_whitebeard_entry']
         body = 'type = ChangeState\ntriggerall = AILevel > 0\ntrigger1 = Ctrl\nvalue = 240\n'
@@ -304,6 +349,10 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(report['luffy']['motion']['sprites'], 1876)
         catalog = json.loads((folder/'motion.json').read_text())
         self.assertTrue(all((folder/name).is_file() for name in catalog['luffy']))
+        self.assertEqual(art['verify_motion'](self.root, report), 1)
+        (folder/'motion.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'Motion catalog.*luffy'):
+            art['verify_motion'](self.root, report)
         poses = {(row[0], row[1]) for row in atlas['frames']}
         for pose in ((0, 1), (200, 12), (5300, 3), (0, 706), (0, 1689)):
             self.assertIn(pose, poses)

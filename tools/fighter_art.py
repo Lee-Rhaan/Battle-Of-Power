@@ -379,6 +379,21 @@ def audit_table(report, path):
                              len(info['missingActions']), 'yes' if info['ready'] else 'no'])
 
 
+def verify_motion(upstream, report):
+    folder = upstream/PUBLISHED_CELS
+    motion = json.loads((folder/'motion.json').read_text())
+    expected = {key for key, row in report.items() if 'motion' in row}
+    if expected != motion.keys():
+        raise ValueError(f'Motion catalog differs from fighter report {sorted(expected ^ motion.keys())}')
+    source = (upstream/'engine/src/bop_motion_js.go').read_text()
+    for key, pages in motion.items():
+        info = report[key]['motion']
+        if (not pages or info['pages'] != pages or info['sprites'] < 1 or
+                any(name not in source or not (folder/name).is_file() for name in pages)):
+            raise ValueError('Incomplete motion set for ' + key)
+    return len(motion)
+
+
 def verify(upstream, table=None):
     roster = set(json.loads((upstream/'roster-status.json').read_text())['roster'])
     report = json.loads((upstream/'bop-fighter-art.json').read_text())
@@ -389,13 +404,7 @@ def verify(upstream, table=None):
     sheets = sheet_catalog()
     folder = upstream/PUBLISHED_CELS
     previews = json.loads((folder/'index.json').read_text())
-    motion = json.loads((folder/'motion.json').read_text())
-    source = (upstream/'engine/src/bop_motion_js.go').read_text()
-    for key, pages in motion.items():
-        info = report[key]['motion']
-        if (info['pages'] != pages or info['sprites'] < 1 or
-                any(name not in source or not (folder/name).is_file() for name in pages)):
-            raise ValueError('Incomplete motion set for ' + key)
+    motion_count = verify_motion(upstream, report)
     for key, row in report.items():
         ready = row.get('coverage', {}).get('ready', False)
         if ready != (json.dumps(key) + ':' in drawings):
@@ -412,7 +421,7 @@ def verify(upstream, table=None):
             raise ValueError('Missing generated fighter art for ' + key)
     ready = sum(row.get('coverage', {}).get('ready', False) for row in report.values())
     print(f'Verified {len(roster)} profiles, {len(roster.intersection(sheets))} illustrated stances, '
-          f'{ready} complete illustrated movesets')
+          f'{motion_count} sprite-based motion packs, {ready} complete action-sheet sets')
     if table is not None:
         audit_table(report, table)
     return ready == len(roster)
