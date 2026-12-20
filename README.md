@@ -15,13 +15,15 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 
 Character selection previews all 203 fighters with illustrated stances. **Enhanced sprites** is the default, including in Performance mode. The game prepares One Piece combat artwork before the intro and keeps the same set across rounds. To use the original art, choose **Settings → Cinematic director → Classic sprites**.
 
-Version 7.2.0 gives all 203 fighters the [same standing height](docs/fighter-art.md#standing-height-and-lighting) at the same camera zoom. Weapons can extend above the head. Attacks and transformations keep their different shapes and sizes. Updated lighting brings out fabric folds, hair and ink lines.
+Version 7.3.0 reduces the [standing height](docs/fighter-art.md#standing-height-and-lighting) of all 203 fighters from 88 to 76 game units at the same zoom. Weapons can extend above the head. Attacks and transformations keep their different shapes and sizes. Updated lighting brings out fabric folds, hair and ink lines.
+
+[Compare Mihawk’s new combat artwork](docs/mihawk-comparison.webp). The renderer smooths thin outlines when the camera pulls back, and afterimages retain the fighter’s artwork. One Piece fighters now accept short directional rolls when a touchscreen skips the diagonal. Whitebeard and his Prime version vary their CPU attacks and move back into reach when they run out of energy.
 
 Version 7.1.0 added [illustrated combat poses for 43 One Piece fighters](docs/fighter-art.md#one-piece-combat-remasters). The game fetches the selected fighters’ artwork on demand, about 1.4–9.1 MiB per new set. Egghead Luffy’s illustrated set remains about 23 MiB. See [Luffy’s special inputs](docs/fighter-art.md#checking-luffys-controls).
 
 ## Living arenas
 
-In all 99 illustrated arenas, the lead fighters start 680 stage units apart. The camera can show up to 1,600 units across when fighters back away, giving them room to charge or launch ranged attacks. It returns to the usual close-up as they move back in.
+In all 99 illustrated arenas, the lead fighters start 864 stage units apart, up from 680. The camera can show up to 1,600 units across when fighters back away, giving them room to charge or launch ranged attacks. It returns to the usual close-up as they move back in.
 
 The expansion adds ten locations each for Dragon Ball, Naruto, One Piece, Bleach, Demon Slayer and Jujutsu Kaisen, plus twelve guest locations. Each new arena includes an original AI-generated portrait painting and a separate landscape panorama. The first 27 arena IDs are unchanged.
 

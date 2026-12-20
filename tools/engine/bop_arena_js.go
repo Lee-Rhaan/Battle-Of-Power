@@ -305,7 +305,6 @@ func bopArenaRim(c *Char, sprite *SpriteData) {
 	if sys.frameSkip {
 		return
 	}
-	sprite.bopOwner = c.playerNo + 1
 	if c.helperIndex != 0 || !bopArenaActive || bopOriginal || arenaDetail < 1 ||
 		(bopHD && bopHasSheet(c, sprite)) ||
 		c.aimg != nil || sprite.trans != TT_default || sprite.customShader.name != "" ||

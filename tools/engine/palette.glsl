@@ -101,15 +101,34 @@ vec3 bopArmorReflection(vec2 uv, vec3 paint, float phase) {
     return vec3(0.72, 0.78, 1.0) * armor * (band + glint);
 }
 
+// A high-resolution pose can shrink to a fraction of its texture size.
+// Integrate coverage across the screen pixel so thin ink and blade edges
+// do not pop in and out. Leave magnified art at its original sharpness.
+vec4 bopInkTap(vec2 pos) {
+    vec4 sampleColor = texture(tex, clamp(pos, bopCel.xy, bopCel.xy + bopCel.zw));
+    return vec4(sampleColor.rgb * sampleColor.a, sampleColor.a);
+}
+
+vec4 bopInk(vec2 pos, vec2 footprint, vec2 size) {
+    vec2 span = footprint * size;
+    if (max(span.x, span.y) <= 1.3) return texture(tex, pos);
+    vec2 offset = 0.25 * sqrt(max(span * span - 1.0, vec2(0.0))) / size;
+    vec2 other = vec2(offset.x, -offset.y);
+    vec4 ink = bopInkTap(pos + offset) + bopInkTap(pos - offset)
+             + bopInkTap(pos + other) + bopInkTap(pos - other);
+    return vec4(ink.rgb / max(ink.a, 0.0001), ink.a * 0.25);
+}
+
 // WebGL uploads browser-decoded images with straight alpha. Suppress
 // faint matte noise, light the exposed edge and return premultiplied RGBA.
 vec4 bopIllustration(vec2 uv) {
     vec2 pos = bopCel.xy + uv * bopCel.zw;
-    vec4 color = texture(tex, pos);
+    vec2 footprint = fwidth(pos);
     // Sample along the light axis at roughly one screen pixel. Bound the
     // footprint at extreme zooms and keep both taps inside this drawing.
     vec2 size = vec2(textureSize(tex, 0));
-    vec2 stepUV = clamp(fwidth(pos) * size, vec2(1.0), vec2(3.0)) / size;
+    vec4 color = bopInk(pos, footprint, size);
+    vec2 stepUV = clamp(footprint * size, vec2(1.0), vec2(3.0)) / size;
     vec2 direction = vec2(bopGrade.w, -1.0);
     vec2 edge = direction * stepUV;
     vec4 front = texture(tex, clamp(pos + edge, bopCel.xy, bopCel.xy + bopCel.zw));

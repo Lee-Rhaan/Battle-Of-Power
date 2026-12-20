@@ -163,12 +163,12 @@ zoomin = 1.06
 zoomout = .80
 
 [PlayerInfo]
-p1startx = -340
-p2startx = 340
+p1startx = -432
+p2startx = 432
 p1facing = 1
 p2facing = -1
-p3startx = -480
-p4startx = 480
+p3startx = -536
+p4startx = 536
 leftbound = -4000
 rightbound = 4000
 
@@ -240,6 +240,8 @@ def portrait_hooks(patch):
 
     animation = 'anim.go'
     patch(animation, 'type SpriteData struct {', 'type SpriteData struct {\n\tbopEffect bool\n\tbopOwner int')
+    # AfterImage takes a copy before the rim/lighting pass.
+    patch('char.go', 'charSD.anim = anim', 'charSD.anim = anim\n\t\tcharSD.bopOwner = c.playerNo + 1')
     marker = 'sd.screen = e.space == Space_screen'
     patch('char.go', marker, marker+'\n\tsd.bopEffect = true\n\tif !sd.screen && e.anim_ffx=="" {sd.bopOwner = e.spritePN+1}')
     patch(animation, 'isReflection bool, shader CustomShaderRenderData) {',
