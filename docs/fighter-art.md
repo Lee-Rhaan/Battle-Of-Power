@@ -20,6 +20,24 @@ The compiler rescales the fighter and literal attachment points together, then c
 
 Enhanced lighting adds warm highlights and cool shadows along internal contours. Illustrated poses sample both sides of the light direction, with a sampling distance that follows zoom. Native poses reuse the existing contour samples. The compiler trims small invisible export margins from the packed texture coordinates before the match. It leaves the source rectangle, sprite ID and animation timing intact. No extra artwork downloads or rendering passes are required.
 
+## Naruto combat artwork in 7.5.0
+
+The [roster inventory](naruto-motion.csv) covers 56 fighter slots, including alternate versions, Boruto and Goruto. The 55 new packs contain **12,348 drawings** generated from the game's pose references. Two summoned fighter poses share the same artwork across Kabuto and Orochimaru. The existing Neji pack contributes another 137 drawings. Together the packs map 14,471 sprite IDs to 12,485 drawings counted per fighter.
+
+The left image in each pair shows the original sprite. The right image shows the combat texture before battle lighting. The numbers identify its group and sprite number. Some moves draw a summoned fighter, a weapon or an effect separately from the main body.
+
+![Twelve attack, transformation and reaction frames from the original and illustrated packs](naruto-motion.webp)
+
+### What the numbers mean
+
+- Of 16,987 nonempty animation actions, 9,491 use illustrated artwork. Of these, 137 also reference native sprites. Another 7,469 use native sprites without an illustrated pose. Actions include effects, projectiles, cut-ins and other helpers. One move can use several actions.
+- The packs also bind 1,031 IDs outside the fighters' own animation lists. These include reactions that another fighter can request during a throw.
+- The original animation files reference [334 IDs absent from the matching sprite archives](naruto-motion-gaps.csv). In 27 actions every referenced ID is absent. These references predate the artwork. Their purpose and reachability can vary. The game retains its original handling for them.
+
+The new drawings cover movement, attacks, transformations and reactions. The art pass preserves the original animation files, frame timings, collision boxes, commands and state controllers. Alternate palette remaps, some transformation inserts, afterimages and separately rendered effects keep the game's native rendering. The two Raikage slots follow their respective archives. The Raiton Mode archive (`raikage_a_konn12`) contains a caped fighter with a hammer, while `raikage_ay` contains the blond fighter with gold gauntlets.
+
+The build matches each pack to the SHA-256 of its source sprite archive. It checks the published motion catalog against the fighter report. The regression tests cover the expected sprite IDs, source rectangles, offsets, visible pixels, page sizes and a 16 MiB download limit per pack. Only the selected fighters need their pages for a match. The renderer retains its existing 24 MiB pose texture cache.
+
 ## One Piece combat remasters
 
 ### Combat frame audit in 7.4.1
@@ -134,7 +152,7 @@ The stance lasts 600 game ticks (about 10 seconds at 60 Hz). An attack in progre
 
 The [fighter inventory](illustration-coverage.csv) covers 70,238 distinct nonempty actions and 308,226 sprite references, counted once per fighter and sprite ID. The source includes effects, helpers, reused poses and animations that never draw a fighter. These counts describe the material to review. They cannot predict an exact number of drawings needed.
 
-The separate action-sheet library contains 812 stance drawings and 32 attack drawings across six fighters. Its coverage report counts whole sets submitted through that library. The compiler publishes the 44 One Piece motion sets and Neji’s set separately by sprite ID. The build keeps partial action-sheet sets out of combat.
+The separate action-sheet library contains 812 stance drawings and 32 attack drawings across six fighters. Its coverage report counts whole sets submitted through that library. The compiler publishes 44 One Piece and 56 Naruto motion packs separately by sprite ID. The build keeps partial action-sheet sets out of combat.
 
 ### Luffy · action 200
 
