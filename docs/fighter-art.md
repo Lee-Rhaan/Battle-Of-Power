@@ -20,6 +20,16 @@ The compiler rescales the fighter and literal attachment points together, then c
 
 Enhanced lighting adds warm highlights and cool shadows along internal contours. Illustrated poses sample both sides of the light direction, with a sampling distance that follows zoom. Native poses reuse the existing contour samples. The compiler trims small invisible export margins from the packed texture coordinates before the match. It leaves the source rectangle, sprite ID and animation timing intact. No extra artwork downloads or rendering passes are required.
 
+## Naruto combat artwork in 7.5.1
+
+The [combat audit](naruto-combat.csv) and [motion inventory](naruto-motion.csv) cover the same 56 roster entries. Version 7.5.1 adds 82 sprite bindings and replaces 14 earlier illustrations. Kakashi's group 3000 now has 22 armoured poses, including the winged attacks. Only the illustrated body uses normal alpha blending during full additive lighting. Fades, weapon effects and aura layers keep their own blend settings.
+
+The pairs below show the original sprite on the left and the new texture on the right, before arena lighting.
+
+![Kakashi's 22 Susanoo poses paired with the source sprites](kakashi-susanoo.jpg)
+
+The 56 packs now contain 12,566 drawings counted per fighter, covering 14,553 sprite IDs. Of 16,987 nonempty animation actions, 9,519 use illustrated art. These include 95 that also use native sprites. Another 7,441 use native sprites alone. The remaining 27 actions reference only [missing source IDs](naruto-motion-gaps.csv). No replacement art was assigned to absent source IDs.
+
 ## Naruto combat artwork in 7.5.0
 
 The [roster inventory](naruto-motion.csv) covers 56 fighter slots, including alternate versions, Boruto and Goruto. The 55 new packs contain **12,348 drawings** generated from the game's pose references. Two summoned fighter poses share the same artwork across Kabuto and Orochimaru. The existing Neji pack contributes another 137 drawings. Together the packs map 14,471 sprite IDs to 12,485 drawings counted per fighter.

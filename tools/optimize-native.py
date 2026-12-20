@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.5.0"
+GAME_VERSION = "7.5.1"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -5750,6 +5750,295 @@ def bop_add_charge(directory, files, profile, entries):
     profile['charge'].append(state)
 
 
+# Keep the roster explicit. Variants use unrelated state and animation tables.
+BOP_NARUTO_KEYS = frozenset("""
+borushiki_mf boruto_sage deidara_ugh gaara_g6 gaara_kimisei gaara_stardust goruto guy hashirama
+hiruzen_edo itachi itachi_salah itachi_stardust jiraiya juugo_kamui kabuto kabuto_cloak_g6
+kaguya_babydesu kakashi killer_bee_salah kimimaro_mikel kisame_frak20 konan_frak20 madara
+madara_all_forms minato minato_armor_broken nagato naruto naruto_hokage neji_babydesu
+neji_gabrieldra obito obito_blood_night orochimaru pain raikage_a_konn12 raikage_ay rock_lee
+rock_lee_lucas rock_lee_mugenmaker rock_lee_stardust sai_g6 sakura_damaylor sasori_inseph
+sasuke sasuke_akatsuki_kimisei sasuke_fms sasuke_rinnegan_vegetto sasuke_the_last_vegetto
+shikamaru_g6 shisui_salah tobi_frak20 tsunade_babydesu yamato_wood zabuza_vovan
+""".split())
+
+BOP_NARUTO_ROUTES = {
+    'borushiki_mf': {(1600, 5): 0},
+    'boruto_sage': {(60, 2200): 200, (70, 2200): 200},
+    'deidara_ugh': {(60, 2200): 200, (105, 106): 52, (15221, 15040): 15000},
+    'goruto': {(n, 620): 610 for n in (310, 350, 705)},
+    'hashirama': {(60, 2200): 200},
+    'itachi': {(39501, 33000): 39001},
+    'juugo_kamui': {(400, 220): 410, (600, 610): 50, (600, 620): 50},
+    'kabuto_cloak_g6': {(2090, 1095): 2095},
+    'kakashi': {(39501, 33000): 39001, (9755, 9760): 0},
+    'kimimaro_mikel': {(1880, 332): 50},
+    'naruto': {(-2, 29900): 25900},  # Sage summon, same form gate as the human input
+    'neji_gabrieldra': {(5110, 12050): 5150},
+    'obito_blood_night': {(400, 1): 0},
+    'sasori_inseph': {(9198, 4195): 9195, (9398, 4395): 9395},
+    'rock_lee_lucas': {(-2, 105): 102, (405, 410): 409},
+    'rock_lee_mugenmaker': {(405, 410): 407},
+    'sasuke': {(2060, n + 2000): n for n in (200, 300, 400, 600)},
+    'sasuke_rinnegan_vegetto': {(2060, n + 2000): n for n in (300, 400, 600)},
+}
+BOP_NARUTO_HIT_ROUTES = {
+    'kabuto_cloak_g6': {(2050, 1055): 2055, (2150, 1160): 2160, (4250, 3255): 4255},
+    'deidara_ugh': {(415, 306): 406, (416, 306): 406, (2601, 206): 1160,
+                    (2621, 206): 1161, (2631, 2061): 1160},
+    'kimimaro_mikel': {(1890, 15001): 1891},
+    'guy': {(63580, 3585): 63585, (63585, 3585): 63585},
+}
+BOP_SUSANOO = {'kakashi', 'itachi', 'sasuke', 'sasuke_rinnegan_vegetto', 'madara_all_forms'}
+BOP_NARUTO_FX = {
+    'gaara_stardust': {452, 454, 458}, 'goruto': {1670, 6080, 6081, 6082, 6083},
+    'hiruzen_edo': {760}, 'itachi_stardust': {1280},
+    'konan_frak20': {1670}, 'sasori_inseph': {1650},
+}
+BOP_HELPER_LINKS = {
+    ('itachi', 1280): 1080, ('itachi', 38620): 3221, ('minato', 590): 593,
+    ('rock_lee_mugenmaker', 444): 440, ('rock_lee_mugenmaker', 1562): 440,
+    ('sasori_inseph', 1680): 1780,
+}
+BOP_HELPER_FINISH = {
+    'kimimaro_mikel': {(0, 227), (335, 227), (425, 227), (426, 227), (1820, 15001)},
+    'konan_frak20': {(1505, 1004)}, 'minato': {(2416, 102)},
+}
+BOP_HELPER_END = {
+    ('boruto_sage', 3525): 'Root, StateNo != [3500,3510]',
+    ('guy', 32200): 'Time >= 2',
+    ('jiraiya', 1611): 'Time >= 30 && !NumTarget',
+    ('hashirama', 3011): 'Time >= 2 && (Root, Ctrl) && (Root, MoveType = I)',
+}
+
+
+def bop_naruto_anim(key, n, old):
+    if key in BOP_SUSANOO and n == old and n in (33085, 35085, 37085, 39085, 39086):
+        return n - 5  # reuse the invisible shield's collision action during hit pause
+    if key in ('sasuke', 'sasuke_rinnegan_vegetto'):
+        return {(2060, 2100): 100, (2061, 2101): 102, (2070, 2105): 105, (2071, 2106): 102}.get((n, old))
+    if key == 'rock_lee_lucas' and (n, old) == (8600, 5060):
+        return 5050
+    if key == 'kakashi':
+        return {(2060, 110): 100, (2070, 115): 105, (1258, 1256): 1255, (1259, 1257): 1254}.get((n, old))
+    if key == 'naruto' and (n, old) == (42085, 33085):
+        return 42080
+    return None
+
+
+# Native AIR numbers with a costume offset. Prefer the real transformation
+# when present and use the corresponding base pose for a missing action.
+BOP_NARUTO_DYNAMIC = {
+    ('kabuto_cloak_g6', 65): (102, 110),  # forward air dash
+    ('gaara_kimisei', 50050): (910, 150),  # guard recoil
+    ('gaara_kimisei', 50250): (911, 130),  # clash hold
+    ('gaara_kimisei', 50251): (912, 140),  # release
+}
+
+
+# These helpers are short timers, with no drawable content of their own.
+BOP_NARUTO_TIMERS = {('sasuke_fms', 9999), ('kaguya_babydesu', 9999), ('tsunade_babydesu', 99999)}
+
+
+def bop_naruto_definition(key, n, body, actions):
+    old = _bop25_field(body, 'anim')
+    if not old and (key, n) in BOP_NARUTO_TIMERS:
+        return _bop25_set(body, 'anim', '-2')
+    base, fallback = BOP_NARUTO_DYNAMIC.get((key, n), (None, None))
+    if fallback in actions and old.replace(' ', '').lower() == f'{base}+var(11)':
+        body = _bop25_set(body, 'anim', f'Cond(SelfAnimExist({old}), {old}, {fallback})')
+    if old.isdigit() and int(old) not in actions:
+        fixed = bop_naruto_anim(key, n, int(old))
+        if fixed in actions:
+            body = _bop25_set(body, 'anim', str(fixed))
+    end = BOP_HELPER_END.get((key, n))
+    if end:
+        body += bop6_controller_text(n, 'spent helper', 'DestroySelf', [
+            ('triggerall', 'IsHelper'), ('trigger1', end), ('removeexplods', '1')])
+    return body
+
+
+def bop_naruto_exit(key, n, old, body):
+    if (n, old) in BOP_HELPER_FINISH.get(key, ()):
+        # Only helpers should enter these endings. Let a root recover if
+        # an external script also calls one of these states.
+        end = _bop25_gate(_bop25_set(bop_naruto_destroy(body), 'removeexplods', '1'), 'IsHelper')
+        if n == 0:
+            return end
+        root = _bop25_gate(_bop25_set(body, 'value', 'ifelse(Pos Y < 0,50,0)'), '!IsHelper')
+        return end.rstrip() + f'\n\n[State {n}, Recovery]\n' + _bop25_set(root, 'ctrl', '1')
+    if key == 'rock_lee_lucas' and (n, old) in ((322, 311), (8600, 8601)):
+        # The opponent may still be using Lee's states on landing.
+        target = '5110' if n == 8600 else 'ifelse(Pos Y < 0,50,0)'
+        return _bop25_set(_bop25_set(body, 'type', 'SelfState'), 'value', target)
+    if key == 'sasuke' and (n, old) == (170, 2170):
+        # Time-over already plays 170. No alternate loss pose exists.
+        return _bop25_set(body, 'type', 'Null')
+    return body
+
+
+def bop_naruto_destroy(body):
+    return re.sub(r'(?im)^[ \t]*value[ \t]*=[^\r\n]*', '', _bop25_set(body, 'type', 'DestroySelf'))
+
+
+def bop_naruto_helper(key, old, body):
+    if key == 'sasuke_akatsuki_kimisei' and old == 8050:
+        return {'"thrown"': 8250, '"polvo en p2"': 465}.get(_bop25_field(body, 'name').casefold())
+    return BOP_HELPER_LINKS.get((key, old))
+
+
+def bop_naruto_target(key, n, controller, old, body):
+    if controller == 'helper':
+        return bop_naruto_helper(key, old, body)
+    if controller == 'hitoverride':
+        return BOP_NARUTO_HIT_ROUTES.get(key, {}).get((n, old))
+    if controller == 'hitdef' and (key, n, old) == ('rock_lee', 3106, 105054):
+        return 105053
+    if controller == 'selfstate' and (key, old) == ('hiruzen_edo', 5950):
+        return 5150
+    if controller == 'changestate':
+        return BOP_NARUTO_ROUTES.get(key, {}).get((n, old))
+    return None
+
+
+def bop_naruto_controller(key, n, body, states):
+    controller = _bop25_field(body, 'type').lower()
+    if controller == 'explod' and n == -3 and key in BOP_SUSANOO and _bop25_field(body, 'id') == '3400001':
+        return _bop25_set(body, 'ontop', '0')
+    field = {'changestate': 'value', 'selfstate': 'value', 'hitoverride': 'stateno',
+             'helper': 'stateno', 'hitdef': 'p2stateno'}.get(controller)
+    if not field:
+        return body
+    value = _bop25_field(body, field)
+    if not value.isdigit() or int(value) in states:
+        return body
+    old = int(value)
+    target = bop_naruto_target(key, n, controller, old, body)
+    if target in states:
+        return _bop25_set(body, field, str(target))
+    if controller == 'changestate':
+        return bop_naruto_exit(key, n, old, body)
+    # Optional controller from another version of the fighter. Check the
+    # compiled table (including shared states) before allocating a helper or
+    # replacing a real hit reaction. A later pack can supply the missing state.
+    if controller in ('helper', 'hitoverride') and old >= 100:
+        return _bop25_gate(body, f'SelfStateNoExist({old})')
+    return body
+
+
+# These scripts reuse a state number for unrelated attacks. Move only the
+# identified helper definition and its callers. IDs stay native for NumHelper.
+# The key is (file, old number, animation, state type).
+BOP_NARUTO_SPLITS = {
+    'kakashi': {
+        ('specials.cns', 1280, '7056', 's'): (751280, {1259}),
+        ('supers.cns', 1213, '9999', 'a'): (751213, {1803, 1850}),
+    },
+    'sasuke_the_last_vegetto': {
+        ('especiales.cns', 1980, '197', 's'): (751980, {1901, 1902, 3100}),
+        ('susanoolv3.cns', 2350, '2350', 's'): (752350, {2300}),
+        ('supers.cns', 3060, '3060', 'a'): (753060, {1980}),
+    },
+}
+
+
+def bop_split_helpers(key, files, states, duplicates):
+    if key not in BOP_NARUTO_SPLITS:
+        return {}
+    calls = {}
+    for path in files:
+        original = text = path.read_bytes().decode('latin1')
+        blocks = _bop25_blocks(text)
+        for start, _, n, kind, header, body in reversed(blocks):
+            if kind != 'statedef' or n not in duplicates:
+                continue
+            signature = (path.name.lower(), n, _bop25_field(body, 'anim'), _bop25_field(body, 'type').lower())
+            match = BOP_NARUTO_SPLITS[key].get(signature)
+            if not match or match[0] in states:
+                continue
+            new, sources = match
+            text = text[:start] + header.replace(str(n), str(new), 1) + text[start + len(header):]
+            states.add(new)
+            calls.update({(source, str(n)): str(new) for source in sources})
+        if original != text:
+            path.write_bytes(text.encode('latin1'))
+    return calls
+
+
+def bop_naruto_destinations(files):
+    states = set()
+    duplicates = set()
+    helpers = set()
+    for path in files:
+        for _, _, n, kind, _, body in _bop25_blocks(path.read_bytes().decode('latin1')):
+            if kind == 'statedef':
+                if n in states:
+                    duplicates.add(n)
+                states.add(n)
+            elif _bop25_field(body, 'type').lower() == 'helper':
+                value = _bop25_field(body, 'stateno')
+                if value.isdigit():
+                    helpers.add(int(value))
+    return states, helpers, duplicates
+
+
+def bop_naruto_scripts(key, files, air):
+    states, helpers, duplicates = bop_naruto_destinations(files)
+    calls = bop_split_helpers(key, files, states, duplicates)
+    actions = set(map(int, re.findall(r'(?im)^\s*\[begin\s+action\s+(\d+)\s*\]', air)))
+
+    effects = (BOP_NARUTO_FX.get(key, set()) & actions & helpers) - states
+    installed = states | effects
+
+    def adjust(n, kind, _header, body):
+        if kind == 'statedef':
+            return bop_naruto_definition(key, n, body, actions)
+        if calls and _bop25_field(body, 'type').lower() == 'helper':
+            target = calls.get((n, _bop25_field(body, 'stateno')))
+            if target:
+                return _bop25_set(body, 'stateno', target)
+        return bop_naruto_controller(key, n, body, installed)
+
+    for path in files:
+        _bop25_modify(path, adjust)
+    # A few ports provide the effect animation but omit its helper script.
+    # Never give these graphics a new hitbox, damage or command.
+    additions = []
+    for n in sorted(effects):
+        additions.append(f"""
+[Statedef {n}]
+type = A
+movetype = I
+physics = N
+anim = {n}
+ctrl = 0
+[State {n}, finish effect]
+type = DestroySelf
+trigger1 = AnimTime = 0 || Time >= 90
+""")
+    if key == 'kabuto_cloak_g6' and 80 not in states and {40, 50} <= states and 40 in actions:
+        additions.append("""
+[Statedef 80]
+type = S
+physics = S
+anim = 40
+ctrl = 0
+[State 80, Super Jump]
+type = VelSet
+trigger1 = AnimTime = 0
+x = Cond(Command = "holdfwd", Const(velocity.jump.fwd.x), Cond(Command = "holdback", Const(velocity.jump.back.x), 0))
+y = Const(velocity.jump.y) * 1.25
+[State 80, Air]
+type = ChangeState
+trigger1 = AnimTime = 0
+value = 50
+ctrl = 1
+""")
+    if additions:
+        with files[0].open('ab') as out:
+            out.write(('\n' + '\n'.join(additions)).encode('ascii'))
+
+
 def apply_bop28(upstream):
     report={}
     for directory in bop30_playable_dirs(upstream):
@@ -5765,6 +6054,9 @@ def apply_bop28(upstream):
             continue
         if key == 'luffy' and refs['cmd'].casefold() == 'luffy egg head.cmd':
             install_tankman(directory, refs, files)
+        if key in BOP_NARUTO_KEYS and refs.get('anim'):
+            air = bop27_path(directory, refs['anim']).read_bytes().decode('latin1')
+            bop_naruto_scripts(key, files, air)
         known={k:list(v) for k,v in BOP28_PROFILES.get(key,{}).items()}
         for n,kind in BOP41_OVERRIDES.get(key,{}).items():
             for seq in known.values():
@@ -6062,6 +6354,39 @@ def bop_standing_camera(source):
    if float32(sp.Size[1])*Abs(c.size.yscale*c.localscl)>float32(s.gameHeight)*3 {continue}''', 'standing camera occupancy')
 
 
+def patch_naruto_engine(src):
+    path = src / 'char.go'
+    source = path.read_text()
+    changes = [
+        ('type Char struct {', '\n\tbopRecovery bopNarutoRecovery'),
+        ('func (c *Char) clearState() {', '\n\tc.bopRecovery = bopNarutoRecovery{}'),
+        ('func (c *Char) stateChange1(no int32, pn int) bool {', """
+    if _, exists := sys.cgi[pn].states[no]; no > 0 && !exists && bopNarutoOwner(pn) {
+        if c.helperIndex > 0 {
+            c.destroySelf(false, true, false)
+            return false
+        }
+        no, pn = c.bopReturnState(), c.playerNo
+    }"""),
+        ('a := c.getAnimSprite(animNo, animPlayerNo, spritePlayerNo, ffx, c.ownpal)', """
+    if a == nil && c.helperIndex > 0 && c.animNo == 0 && bopNarutoOwner(c.playerNo) {
+        // Never substitute a full fighter for a missing FX action.
+        a = &Animation{}
+        animNo = -2
+    }"""),
+        ('if !c.pauseBool {\n\t\t// Run state -3', '\n\t\tc.bopNarutoTick()'),
+    ]
+    for anchor, addition in changes:
+        source = once(source, anchor, anchor + addition, 'Naruto ' + anchor)
+    anchor = 'if sys.tickNextFrame() && e.removeonchangestate && e.statehaschanged {'
+    source = once(source, anchor, anchor.replace('e.removeonchangestate && e.statehaschanged',
+                  '(e.removeonchangestate && e.statehaschanged || e.bopOrphaned(parent))'), 'Naruto orphan effects')
+    path.write_text(source)
+    keys = ',\n'.join(json.dumps(k) + ': true' for k in sorted(BOP_NARUTO_KEYS))
+    script = (Path(__file__).parent / 'engine/bop_naruto.go').read_text()
+    (src / 'bop_naruto.go').write_text(script + '\nvar bopNarutoKeys = map[string]bool{\n' + keys + ',\n}\n')
+
+
 def patch_bop29(upstream,profiles):
     src=upstream/'engine/src'
     # Native entry-point anchors verified against the browser port, fail closed if they drift.
@@ -6083,6 +6408,7 @@ def patch_bop29(upstream,profiles):
         for kind in BOP30_KINDS:
             for n in profile.get(kind,[]):entries[n]=kind
         table.append(json.dumps(key)+': {'+','.join(str(n)+':'+json.dumps(k) for n,k in entries.items())+'},')
+    patch_naruto_engine(src)
     (src/'bop42_camera.go').write_text(BOP42_CAMERA)
     (src/'bop29_director.go').write_text(bop_standing_camera(BOP29_GO).replace('package main\n','package main\nimport ("path"; "strings")\n')+'\nvar bop29Profiles=map[string]map[int32]string{\n'+'\n'.join(table)+'\n}\nfunc bop29Profile(def string,n int32) string {key:=strings.TrimSuffix(path.Base(strings.ReplaceAll(strings.ToLower(def),"\\\\","/")),".def");return bop29Profiles[key][n]}\n')
     (src/'bop29_event_js.go').write_text('''//go:build js && wasm

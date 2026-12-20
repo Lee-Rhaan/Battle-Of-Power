@@ -373,6 +373,28 @@ func bopHasSheet(c *Char, sprite *SpriteData) bool {
 
 // Place the new silhouette on the visible native body, after facing has
 // been applied but before viewport culling and portrait HUD measurement.
+// The original translucent guardian sprites combine AIR addition with a
+// full-form Trans controller. Keep addition on the aura and weapon effects,
+// but composite the illustrated armour once using its own alpha channel.
+func bopGuardianBody(key string, group uint16) bool {
+	switch key {
+	case "kakashi", "sasuke", "sasuke_rinnegan_vegetto":
+		return group == 3000
+	case "itachi", "sasuke_the_last_vegetto":
+		return group == 4090
+	case "madara_all_forms":
+		return group == 3000 || group == 30000 || group == 1077 || group == 10770
+	}
+	return false
+}
+
+func bopGuardianBlend(rp *RenderParams, key string, group uint16) {
+	if rp.bopUV[2] > 0 && rp.blendMode == TT_add && rp.blendAlpha[1] == 255 && bopGuardianBody(key, group) {
+		rp.blendMode = TT_none
+		rp.blendAlpha[1] = 0
+	}
+}
+
 func bopPrepareCel(rp *RenderParams) {
 	if !bopHD || rp.customShader.name != "" {
 		return
@@ -382,7 +404,11 @@ func bopPrepareCel(rp *RenderParams) {
 		return
 	}
 	if file, pose := bopMotionPose(c, rp.bopDraw); file != "" {
-		bopApplyMotion(rp, file, pose, rp.bopDraw.anim == c.anim || rp.bopDraw.anim == c.animBackup)
+		root := rp.bopDraw.anim == c.anim || rp.bopDraw.anim == c.animBackup
+		bopApplyMotion(rp, file, pose, root)
+		if root && !rp.bopDraw.bopEffect && rp.blendMode == TT_add {
+			bopGuardianBlend(rp, bop30Key(c), rp.bopDraw.anim.spr.Group)
+		}
 		return
 	}
 	if !bopHasSheet(c, rp.bopDraw) {
