@@ -22,7 +22,7 @@ Enhanced lighting adds warm highlights and cool shadows along internal contours.
 
 ## Bleach combat artwork in 7.6.0
 
-The [43 combat packs](bleach-motion.csv) contain **7,611 new drawings** mapped to 8,882 sprite IDs. The illustrations were generated from each fighter’s original poses. Alternate versions use their own source archives. Repeated frames keep their original timing, and linked IDs can share one drawing. The artwork loads through the in-match **Enhanced sprites** setting.
+The [43 combat packs](bleach-motion.csv) contain **7,628 new drawings** mapped to 8,899 sprite IDs. The illustrations were generated from each fighter’s original poses. Alternate versions use their own source archives. Repeated frames keep their original timing, and linked IDs can share one drawing. The artwork loads through the in-match **Enhanced sprites** setting.
 
 The [roster comparison](bleach-motion.webp) pairs the original on the left with the packed texture on the right, before arena lighting. The numbers identify the sprite group and number.
 
@@ -30,9 +30,11 @@ The [roster comparison](bleach-motion.webp) pairs the original on the left with 
 
 The [transformation comparison](bleach-forms.jpg) follows the opening actions of 14 form changes, plus Tōshirō’s winged dash. The engine test enters these states and checks each opening action and drawing. The combat tests also lock the illustrated silhouettes in those sequences. See the [match audit](match-audit.md) for the test procedure and known source issues.
 
+[Compare nine corrected sequences](bleach-revisions.webp) against the original sprite and the first 7.6.0 build. The second pass replaced 24 drawings, including Yoruichi’s 12-frame spinning kick, Ikkaku’s spear and Äs Nödt’s bow. It added 17 paired poses from the two Zangetsu packs. Both fighters in these particular frames belong to the same source sprite. They do not spawn additional fighters.
+
 ### Coverage and limits
 
-* Of 13,985 nonempty animation actions, 7,604 use illustrations. Of these, 65 also use available native sprites. Another 6,228 use native sprites alone. Actions include separately animated hits, projectiles, helpers and effects. One ability can use several actions.
+* Of 13,985 nonempty animation actions, 7,605 use illustrations. Of these, 63 also use available native sprites. Another 6,227 use native sprites alone. Actions include separately animated hits, projectiles, helpers and effects. One ability can use several actions.
 * The original action files reference [1,937 sprite IDs missing from their own archives](bleach-motion-gaps.csv). In 153 actions every referenced ID is absent. No substitute poses are assigned to those references.
 * An additional 584 atlas bindings cover poses outside each fighter’s own action list, including reactions that another fighter can request during a throw.
 * The build checks the source archive digest. An unmatched archive, an alternate palette remap, or an unmapped ID retains native handling. The engine still controls timing, movement, collisions and effects. The largest individual pack is 11.4 MiB on disk. The existing 24 MiB GPU pose cache is shared across a match.

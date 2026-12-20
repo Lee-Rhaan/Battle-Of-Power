@@ -84,3 +84,80 @@ func checkBleachStart(t *testing.T, c *Char, atlas bopAtlas, state, want int32) 
 		t.Errorf("action %d missing opening drawing %d,%d", want, first.Group, first.Number)
 	}
 }
+
+func TestMatchBleachRecovery(t *testing.T) {
+	c, victim := matchScript(t, "toshiro")
+	c.localcoord, victim.localcoord = 320, 320
+	helper := newChar(0, 1)
+	helper.id = 3
+	helper.stateChange1(987654, 0)
+	if !helper.csf(CSF_destroy) {
+		t.Fatal("missing effect left a fighter copy")
+	}
+	cutIn := Explod{playerno: 0, time: 20, removetime: -1}
+	if cutIn.bopOrphaned(c) || !cutIn.bopOrphaned(nil) {
+		t.Fatal("orphaned cut-in did not follow its spawner")
+	}
+	victim.ss.no, victim.ss.sb = 13722, c.gi().states[13722]
+	victim.minus, victim.vel[1], victim.pos[1] = -4, -12, -2000
+	victim.setCtrl(false)
+	for i := 0; i < 119; i++ {
+		victim.bopRecoveryTick()
+	}
+	if victim.ss.no != 13722 {
+		t.Fatal("interrupted freeze early")
+	}
+	victim.bopRecoveryTick()
+	if victim.ss.no != 50 || victim.vel[1] <= 0 || !victim.ctrl() {
+		t.Fatal("victim remained offscreen")
+	}
+}
+
+func TestMatchBleachAirDash(t *testing.T) {
+	c, _ := matchScript(t, "ichigo")
+	bleachAnimationTable(t, c)
+	c.localcoord = 320
+	c.mapArray = make(map[string]float32)
+	for _, tc := range []struct{ offset, forward, back int32 }{
+		{0, 110, 115}, {2000, 2102, 2107}, {11000, 11110, 11115}, {15000, 15110, 15115},
+	} {
+		c.varSet(11, tc.offset)
+		checkBleachStart(t, c, bopMotion["ichigo"], 62, tc.forward)
+		checkBleachStart(t, c, bopMotion["ichigo"], 72, tc.back)
+	}
+}
+
+func TestMatchBleachPillars(t *testing.T) {
+	c, _ := matchScript(t, "toshiro")
+	bleachAnimationTable(t, c)
+	c.localcoord = 320
+	c.mapArray = make(map[string]float32)
+	checkBleachStart(t, c, bopMotion["toshiro"], 13340, 13340)
+	checkBleachStart(t, c, bopMotion["toshiro"], 131600, 131800)
+	if c.anim.totaltime <= 50 {
+		t.Fatal("cast ended before the large ice pillar")
+	}
+	if _, ok := c.gi().states[131650]; !ok {
+		t.Fatal("small ice pillar missing")
+	}
+}
+
+func TestMatchBleachPetals(t *testing.T) {
+	c, _ := matchScript(t, "byakuya")
+	end, ok := c.gi().states[716]
+	if !ok {
+		t.Fatal("petals have no release state")
+	}
+	parent := newChar(0, 1)
+	parent.ss.no, parent.ss.sb = 716, end
+	parent.ss.time = 1
+	end.run(parent)
+	if parent.csf(CSF_destroy) {
+		t.Fatal("petal layers lost their parent too early")
+	}
+	parent.ss.time = 2
+	end.run(parent)
+	if !parent.csf(CSF_destroy) {
+		t.Fatal("petal spawner did not finish")
+	}
+}

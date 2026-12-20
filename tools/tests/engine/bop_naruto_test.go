@@ -59,25 +59,25 @@ func TestNarutoRecovery(t *testing.T) {
 	enemy.setCtrl(false)
 	enemy.hitPauseTime = 1
 	for i := 0; i < 150; i++ {
-		enemy.bopNarutoTick()
+		enemy.bopRecoveryTick()
 	}
 	if enemy.bopRecovery.outside != 0 {
 		t.Fatal("counted hit pause")
 	}
 	enemy.hitPauseTime, enemy.bindTime = 0, -1
 	for i := 0; i < 125; i++ {
-		enemy.bopNarutoTick()
+		enemy.bopRecoveryTick()
 	}
 	if enemy.ss.no != 105053 {
 		t.Fatal("interrupted a live grab")
 	}
 	enemy.bindTime = 0
-	enemy.bopNarutoTick()
+	enemy.bopRecoveryTick()
 	if enemy.ss.no != 50 || enemy.pos[1] != -48 || enemy.vel[1] <= 0 || !enemy.ctrl() {
 		t.Fatal("victim did not return to descent", enemy.ss.no, enemy.pos, enemy.vel)
 	}
 	c.ss.no, c.ss.time, c.aimg = 0, 15, &AfterImage{time: -1}
-	c.bopNarutoTick()
+	c.bopRecoveryTick()
 	if c.aimg.time != 0 {
 		t.Fatal("unbounded trail survived return to neutral")
 	}

@@ -248,7 +248,7 @@ value = 33000
 [Statedef 39086]
 anim = 39086
 """
-        repair = bop['bop_naruto_scripts']
+        repair = bop['bop_repair_scripts']
         self.script.write_text(source)
         repair('kakashi', [self.script], '[Begin Action 39081]')
         result = self.script.read_text()
@@ -262,7 +262,7 @@ anim = 39086
 
     def test_naruto_visual_helper_is_bounded(self):
         self.script.write_text('[Statedef 2207]\n[State 0, Rocks]\ntype = Helper\ntrigger1 = !Time\nstateno = 6082\n')
-        repair = bop['bop_naruto_scripts']
+        repair = bop['bop_repair_scripts']
         repair('goruto', [self.script], '')
         self.assertNotIn('[Statedef 6082]', self.script.read_text())
         for _ in range(2):
@@ -274,7 +274,7 @@ anim = 39086
         self.assertNotIn('HitDef', result)
 
     def test_naruto_sage_summon_and_throw(self):
-        repair = bop['bop_naruto_controller']
+        repair = bop['bop_repair_controller']
         summon = 'type = ChangeState\ntriggerall = var(2) = 1\ntrigger1 = power >= 1000\nvalue = 29900\n'
         self.assertEqual(repair('naruto', -2, summon, {25900, 29300}), summon.replace('29900', '25900'))
         self.assertEqual(repair('naruto_hokage', -2, summon, {25900}), summon)
@@ -283,13 +283,13 @@ anim = 39086
         self.assertEqual(repair('rock_lee', 3106, throw, {105053, 105054}), throw)
 
     def test_naruto_optional_targets_and_costumes(self):
-        adjust = bop['bop_naruto_controller']
+        adjust = bop['bop_repair_controller']
         for kind in ('Helper', 'HitOverride'):
             body = f'type = {kind}\ntrigger1 = Time = 0\nstateno = 9000\n'
             guarded = adjust('goruto', 1100, body, set())
             self.assertIn('triggerall = SelfStateNoExist(9000)', guarded)
             self.assertEqual(adjust('goruto', 1100, body, {9000}), body)
-        define = bop['bop_naruto_definition']
+        define = bop['bop_repair_definition']
         dash = 'anim = 102+var(11)\n'
         self.assertIn('Cond(SelfAnimExist(102+var(11)), 102+var(11), 110)',
                       define('kabuto_cloak_g6', 65, dash, {110, 2102}))
@@ -316,7 +316,7 @@ id = 1280
 trigger1 = Time = 0
 stateno = 1280
 """)
-        bop['bop_naruto_scripts']('kakashi', [path], '[Begin Action 7056]')
+        bop['bop_repair_scripts']('kakashi', [path], '[Begin Action 7056]')
         script = path.read_text()
         self.assertIn('[Statedef 751280]\ntype = S\nanim = 7056', script)
         self.assertIn('stateno = 751280', script.split('[Statedef 1901]')[0])
@@ -324,13 +324,13 @@ stateno = 1280
         self.assertEqual(2, script.count('id = 1280'))
 
     def test_naruto_timers_and_expired_helpers(self):
-        define = bop['bop_naruto_definition']
+        define = bop['bop_repair_definition']
         self.assertIn('anim = -2', define('sasuke_fms', 9999, 'type = U\n', set()))
         drawable = 'type = A\nanim = 450\n'
         self.assertEqual(drawable, define('sasuke_fms', 9999, drawable, {450}))
         self.assertIn('type = DestroySelf', define('boruto_sage', 3525, drawable, {450}))
         end = 'type = ChangeState\ntrigger1 = movecontact\nvalue = 102\n'
-        result = bop['bop_naruto_controller']('minato', 2416, end, {0, 50})
+        result = bop['bop_repair_controller']('minato', 2416, end, {0, 50})
         self.assertIn('type = DestroySelf', result)
         self.assertIn('triggerall = !IsHelper', result)
         self.assertEqual(result.count('trigger1 = movecontact'), 2)
@@ -340,12 +340,77 @@ stateno = 1280
         self.check_motion_coverage('naruto', bop['BOP_NARUTO_KEYS'],
                                    'e06b9164d85cec590573059dce20289b058b59cae20d39bfc3182b5fb9cc6fb9')
 
+    def test_bleach_routes_follow_installed_form(self):
+        repair = bop['bop_repair_controller']
+        for key, state, old, new in (
+                ('ichigo', -2, 470, 450), ('ichigo', -2, 640, 650), ('mayuri', -2, 220, 300),
+                ('tenjiro', 600, 610, 640), ('merged_zangetsu', 600, 17610, 610),
+                ('zangetsu_kuro_v2', 50600, 17610, 50610), ('toshiro', 2070, 1620, 11620)):
+            with self.subTest(key=key, state=state, old=old):
+                body = f'type = ChangeState\ntrigger1 = MoveContact\nvalue = {old}\n'
+                self.assertEqual(repair(key, state, body, {new}), body.replace(str(old), str(new)))
+                self.assertEqual(repair(key, state, body, {new, old}), body)
+        optional = 'type = ChangeState\ntrigger1 = var(46) = 1\nvalue = 104000\n'
+        gated = repair('shunsui', -2, optional, set())
+        self.assertIn('triggerall = SelfStateNoExist(104000)', gated)
+        self.assertEqual(repair('shunsui', -2, gated, set()), gated)
+
+    def test_bleach_throw_release_and_ice(self):
+        repair = bop['bop_repair_controller']
+        hit = 'type = HitDef\ntrigger1 = !time\ndamage = 13,2\np2stateno = 723\n'
+        self.assertEqual(repair('toshiro', 13721, hit, {13723}), hit.replace('723', '13723'))
+        release = 'type = ChangeState\ntrigger1 = p2stateno = 3507\nvalue = 8001\n'
+        body = repair('nnoitra', 8100, release, {5050})
+        self.assertIn('type = SelfState', body)
+        self.assertIn('value = 5050', body)
+        effect = 'type = Explod\nid = 7045\nremovetime = -1\n'
+        self.assertIn('removeonchangestate = 1', repair('nnoitra', 3506, effect, set()))
+        self.assertEqual(repair('nnoitra', 3507, effect, set()), effect)
+
+    def test_bleach_illustrations_keep_distinct_poses(self):
+        root = bop['fighter_art']()['MOTION']
+        for key, group, numbers in (
+                ('merged_zangetsu', 201, range(4, 11)),
+                ('zangetsu_kuro_v2', 50201, range(3, 13)),
+                ('yoruichi_tybw_mounir', 1, range(52, 64))):
+            frames = json.loads((root / key / 'atlas.json').read_text())['frames']
+            poses = {tuple(r[8:]) for r in frames if r[0] == group and r[1] in numbers}
+            self.assertEqual(len(poses), len(numbers), key)
+
+    def test_bleach_portraits_and_wall_fx(self):
+        define = bop['bop_repair_definition']
+        for key, states in bop['BOP_PORTRAITS'].items():
+            for number in states:
+                body = define(key, number, 'type = S\n', set())
+                self.assertIn('anim = -2', body)
+                self.assertIn('triggerall = IsHelper', body)
+                self.assertIn('type = DestroySelf', body)
+        path = self.root / 'Aizen.cns'
+        path.write_text("""[Statedef 460]
+type = S
+anim = 460
+[Statedef 460]
+type = S
+anim = 9999
+[Statedef -3]
+[State 0, Wall]
+type = Helper
+trigger1 = movehit
+id = 460
+stateno = 460
+""")
+        bop['bop_repair_scripts']('aizen_akashi', [path], '[Begin Action 460]')
+        result = path.read_text()
+        self.assertEqual(result.count('[Statedef 460]'), 1)
+        self.assertIn('[Statedef 750460]', result)
+        self.assertIn('id = 460\nstateno = 750460', result)
+
     def test_bleach_motion_coverage(self):
         keys = bop['BOP_BLEACH_KEYS']
         self.assertEqual(len(keys), 43)
         self.assertLessEqual(bop['BOP_BLEACH_FORMS'].keys() | bop['BOP_BLEACH_CHARGE'].keys(), keys)
         self.check_motion_coverage('bleach', keys,
-                                   'cbf0b1c273b7875a5d7151cb48387dd4722904e945210ee2bcb963d77593bb4f')
+                                   'c6a6a08326c0d90a2d58c63d0a3159f05dc3379c7a429dc9e52da9e6ad02f277')
 
     def test_art_preserves_input_profiles(self):
         use = bop['bop_uses_short_rolls']
