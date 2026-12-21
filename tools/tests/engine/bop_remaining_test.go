@@ -49,6 +49,13 @@ func TestMatchRemainingOpenings(t *testing.T) {
 			c.mapArray = make(map[string]float32)
 			atlas := bopMotion[tc.key]
 			checkMatchStart(t, c, atlas, tc.normal, tc.normalAction)
+			if tc.key == "orochi_bluerose" {
+				frames := c.anim.frames
+				if len(frames) < 2 || frames[0].Group != -1 || frames[0].Time != 8 ||
+					frames[1].Group != 9 || frames[1].Number != 10 {
+					t.Fatal("action 200 should hold eight invisible ticks before sprite 9,10")
+				}
+			}
 			checkMatchStart(t, c, atlas, tc.special, tc.specialAction)
 		})
 	}

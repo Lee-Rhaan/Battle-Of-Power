@@ -79,10 +79,17 @@ func checkMatchStart(t *testing.T, c *Char, atlas bopAtlas, state, want int32) {
 	if c.anim == nil || c.animNo != want || len(c.anim.frames) == 0 {
 		t.Fatalf("state %d needs action %d, got %d", state, want, c.animNo)
 	}
-	first := c.anim.frames[0]
-	if _, ok := atlas.pose(uint16(first.Group), uint16(first.Number)); !ok {
-		t.Errorf("action %d missing opening drawing %d,%d", want, first.Group, first.Number)
+	// AIR group -1 holds time without requesting a sprite.
+	for _, frame := range c.anim.frames {
+		if frame.Group == -1 {
+			continue
+		}
+		if _, ok := atlas.pose(uint16(frame.Group), uint16(frame.Number)); !ok {
+			t.Errorf("action %d missing opening drawing %d,%d", want, frame.Group, frame.Number)
+		}
+		return
 	}
+	t.Errorf("action %d has no drawable frames", want)
 }
 
 func TestMatchBleachRecovery(t *testing.T) {

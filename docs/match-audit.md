@@ -6,7 +6,7 @@ Version 7.8.0 updates the two atlas columns for the [last 30 packs](remaining-mo
 
 ## Combat checks in 7.8.0
 
-The last 30 packs use the same commands, animation files, collision boxes and state controllers as before. The build keeps their input profiles unchanged when it finds new artwork. The regression suite checks an ordinary attack and a second opening for each fighter, including cases where the state number differs from the animation number.
+The last 30 packs use the same commands, animation files, collision boxes and state controllers as before. The build keeps their input profiles unchanged when it finds new artwork. The regression suite checks an ordinary attack and a second opening for each fighter, including cases where the state number differs from the animation number. The check looks up the first drawable sprite. For example, Orochi’s action 200 starts with eight ticks of invisibility before sprite 9,10. A regression test checks both the delay and the sprite.
 
 The local WebAssembly comparison uses the same installed scripts on both sides of the artwork change. It compares the compiled state numbers, then enters each literal state referenced by a ChangeState controller from a negative state. These include movement and CPU routes. Different commands can use the same state. Computed destinations fall outside this check.
 
