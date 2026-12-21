@@ -2,7 +2,9 @@
 
 An anime crossover fighting game built on the Ikemen GO WebAssembly browser port, with M.U.G.E.N-compatible character scripts and animations.
 
-## Playing v9
+## Playing v10
+
+Version 10.0.0 gives CPU fighters new ways to defend and take the initiative. Watch for a short dash after a miss, a **Push block** that costs 250 meter and a **Breakaway** that costs 500. These three movement mechanics apply to grounded one-on-one spectator fights. Fighters also react to range, charge attempts and repeated openings. See the [combat audit and matchup results](docs/match-audit.md#cpu-duels-in-1000).
 
 Version 9.0.1 gives both of Ichigo TYBW’s Orihime assists a small heal and makes Gojo’s Domain deal damage on capture. It also fixes missed hits in four cinematic attacks. See the [ability checks](docs/match-audit.md#ability-effects-in-901) for damage, healing and interruption results.
 

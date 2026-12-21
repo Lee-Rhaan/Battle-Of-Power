@@ -4,6 +4,68 @@
 
 Version 7.8.0 updates the two atlas columns for the [last 30 packs](remaining-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
 
+## CPU duels in 10.0.0
+
+### What to watch for
+
+A fighter with room to breathe can build meter. An opponent who sees that charge can close the gap, choose a ranged attack or make a short pursuit. Up close, a fighter who gets blocked repeatedly can back off to draw out a swing or look for an available throw. The CPU samples completed frames, closing speed and approaching projectiles. Its reaction delay depends on difficulty and whether it recognizes a repeated opening. The native command scripts still determine which moves can start.
+
+| Mechanic | Trigger in a grounded CPU duel | Cost and limits |
+| --- | --- | --- |
+| Pursuit | Close on a missed attack or charge at medium range | No meter. Up to 42 local units over six active ticks. At least 100 ticks between pursuits. |
+| Push block | Two recent blocks against close pressure | 250 meter. The defender gives ground and pushes the attacker back. |
+| Breakaway | Four recent grounded hit reactions to sustained pressure | 500 meter. Creates space without cancelling hit stun or granting invulnerability. |
+
+The paid moves share a 210-tick cooldown. Throws, knockdowns, borrowed states, airborne fighters, paused gameplay, human input, partners and safe mode exclude these movement assists. The engine checks the stage and screen bounds after each step. The existing HUD shows the defensive calls and a short pursuit trail when effects are enabled.
+
+The CPU records the first attacking state in a sequence, including attacks entered through a dash or a computed command. Recovery begins when the sequence ends. The controller also tracks recent specials and supers, so another CPU command cannot immediately restart the same technique through an unconfirmed cancel. Internal scripted transitions and hit confirms retain their timing.
+
+### Evidence
+
+The [paired results](combat-10.csv) cover 102 identical matchups per build, up to 3,600 ticks or a knockout. All 203 fighters appear, with Sakura (Damaylor) appearing on both sides in different matches. The [longer regression fights](combat-10-pressure.csv) use a second seed and a 14,400-tick limit. Seven ended in a knockout and five reached the test limit.
+
+| Measure across 204 appearances | v9.0.1 | v10 |
+| --- | ---: | ---: |
+| Attack sequences | 3,429 | 3,617 |
+| Consecutive sequences with the same opener | 275 | 229 |
+| Distinct attack states summed across appearances | 3,384 | 3,405 |
+| Appearances with a standard block impact | 105 | 140 |
+| Standard block impacts | 681 | 877 |
+| Special entries | 1,403 | 1,433 |
+| Super entries | 390 | 367 |
+| Counter entries | 80 | 85 |
+| Charge entries | 1,029 | 1,017 |
+| Form entries | 79 | 80 |
+| Returns to an attack state within 30 ticks, including combos | 18 | 33 |
+| Appearances with no opponent HP loss | 1 | 0 |
+
+The repeat rate went from 8.0% to 6.3% of starts. The new mechanics recorded 374 pursuits, 85 push blocks and 76 breakaways. Rapid returns to the same attack state rose. These include Aizen (Akashi)'s alternating airborne attacks. They warrant a separate check because suppressing every repeated state would cut off legitimate combos.
+
+The longer samples also show variation between fighters. Against Roshi, Genos went from 19 repeated openings in 139 starts to 4 in 166. In the Sanji and Jinbei rematch the pair went from 9 in 107 to 16 in 115. Both fights reached a knockout on both builds. The comparison includes the full duration of each fight.
+
+A start is a transition into an owned attack sequence. A repeat means the same opening state started two successive sequences. Individual hits, guard hits and changes of state inside a continuous attack do not count as new starts. Distinct states and special, super, charge and form entries describe observed script states. A state can be part of a longer ability. HP loss is the sum of observed decreases, including chip or self-damage, before subtracting any healing. Blocks count entries into standard states 150, 152 and 154. Custom defenses may use other states.
+
+### Issues found in play
+
+* Whitebeard's CPU could interrupt a normal to start the Haki walk with 500 meter even though the move debits 1,000. Against Kaido with seed 74, v9.0.1 used the walk 18 times in 22 special and super entries. With the cost check and repeat guard, v10 used it 6 times in 24 entries. Distinct special and super states went from 3 to 10. The fights lasted 8,063 and 9,864 ticks respectively.
+* Luffy's TankMan stance checked distance alone and could keep choosing the belly check. The last action now affects the next choice. Gaara's Shukaku stance uses custom standing and walking controls. Those states now observe the same recovery window as a regular dash opener.
+* Rayleigh's dash action 1801 requested a missing image. It can reuse the preceding startup pose if the replacement exists. Grimmjow's action 5600 requested a sprite some defenders lack. The engine can now resolve that pose from the defender's get-up action. The original frame durations, offsets, rotation and collision boxes remain in place.
+
+These are local headless Ikemen GO WebAssembly runs with installed scripts, AIR timings, hitboxes, helper logic and sprite indices. Both builds used the same reconstructed fighter decision tables and simplified round start. Rendering and audio were disabled. Separate Chromium tests exercise HUD calls and menus. These samples cannot establish device frame rates, visual continuity of every pose or coverage of every possible ability and matchup.
+
+### Repeat these checks
+
+Prepare separate builds for v9.0.1 and v10 and compile each test binary using [Regression checks](#regression-checks). From the repository root use the v10 runner for both versions. Set `OLD` and `BUILD` to the two prepared roots. The old binary can emit its usual traces without the new movement counters.
+
+```sh
+runner="$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
+python3 tools/tests/duels.py run "$OLD/engine" "$OLD/content/chars" "$runner" "$OLD/engine/match-tests.wasm" before --pairs-only
+python3 tools/tests/duels.py run "$BUILD/engine" "$BUILD/content/chars" "$runner" "$BUILD/engine/match-tests.wasm" after --pairs-only
+python3 tools/tests/duels.py exchanges before after comparison.csv
+python3 tools/tests/duels.py run "$BUILD/engine" "$BUILD/content/chars" "$runner" "$BUILD/engine/match-tests.wasm" pressure --pressure
+python3 tools/tests/duels.py rounds pressure pressure.csv --pressure
+```
+
 ## Ability effects in 9.0.1
 
 The review screened the installed scripts for 203 fighters and checked 407 existing CPU traces for long captures with no further HP loss. A capture can set up a throw, drain meter or wait for an input. For example, Usopp’s state 1505 removes meter and Shisui’s Genjutsu accepts follow-up strikes with C. These effects retain their original behavior.

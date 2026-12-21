@@ -19,6 +19,13 @@ MEDIA = re.compile(rb'(?im)^[ \t]*(?:sprite|sound|pal\d+|font\d+)\s*=[^\n]*')
 ATTACK = 131072  # Ikemen MT_A
 LIMIT = 3600
 ROUND = 14400
+PRESSURE = (
+    ('whitebeard', 'kaido'), ('genos', 'master_roshi_definitive'), ('ichigo', 'gojo'),
+    ('sanji', 'jinbei_pintax'), ('luffy', 'mihawk'), ('rayleigh', 'ace'), ('gaara_g6', 'naruto'),
+    ('sakura_damaylor', 'raikage_a_konn12'), ('piccolo_planeptune', 'vegeta'),
+    ('sengoku', 'ichigo_mugetsu'), ('grimmjow_petamynx', 'kratos'), ('sukuna_shibuya', 'sasuke_akatsuki_kimisei'),
+)
+EXCHANGE_FIELDS = ('starts', 'repeats', 'blocks', 'special', 'super', 'counter', 'charge', 'form', 'rapid')
 
 
 def roster():
@@ -26,13 +33,17 @@ def roster():
         return [row['Fighter'] for row in csv.DictReader(stream)]
 
 
-def schedule(extended):
+def schedule(extended, pairs_only=False, pressure=False):
+    if pressure:
+        for a, b in PRESSURE:
+            yield a, b, 74
+        return
     keys = roster()
     random.Random(220 if extended else 89).shuffle(keys)
     # With an odd roster one fighter plays on each side in different duels.
     for a, b in zip(keys[:(len(keys)+1)//2], keys[len(keys)//2:]):
         yield a, b, 319 if extended else 0
-    if not extended:
+    if not extended and not pairs_only:
         for i, key in enumerate(keys):
             yield key, keys[(i+1) % len(keys)], 74
 
@@ -69,7 +80,7 @@ def prepare(installed, root):
 
 
 def run(args):
-    limit = ROUND if args.extended else LIMIT
+    limit = ROUND if args.extended or args.pressure else LIMIT
     args.output.mkdir(parents=True, exist_ok=False)
     command = [str(args.runner.resolve()), str(args.wasm.resolve()), '-test.run', '^TestLiveDuel$', '-test.v']
     with tempfile.TemporaryDirectory() as temp:
@@ -88,7 +99,7 @@ def run(args):
             print(path, flush=True)
 
         with ThreadPoolExecutor(args.jobs) as pool:
-            list(pool.map(play, schedule(args.extended)))
+            list(pool.map(play, schedule(args.extended, args.pairs_only, args.pressure)))
 
 
 def abilities(args):
@@ -108,6 +119,10 @@ class Player:
 
     def __init__(self):
         self.previous = None
+        self.attack = False
+        self.last_start = None
+        self.momentum = None
+        self.techniques = Counter()
         self.ticks = self.life = self.borrowed = self.longest = 0
         self.attacks = {}
         self.counts = Counter()
@@ -154,7 +169,10 @@ class Player:
     def record(self, row):
         tick, side, state = map(int, row[1:4])
         own = int(row[15]) == side
-        self.life = int(row[6])
+        life = int(row[6])
+        if self.previous:
+            self.counts['loss'] += max(0, self.life - life)
+        self.life = life
         if not own:
             if not self.previous or self.previous[1]:
                 self.borrowed = tick
@@ -164,10 +182,23 @@ class Player:
         self.ticks = tick + 1
         changed = self.previous != (state, own)
         self.previous = state, own
+        was_attacking = self.attack
+        self.attack = own and int(row[12]) == ATTACK
         if not own or not changed:
             return
         kind = row[13]
         self.counts[kind] += 1
+        if kind in ('special', 'super'):
+            self.techniques[state] += 1
+        if state in (150, 152, 154):
+            self.counts['blocks'] += 1
+        # Measure attack sequences, not individual hits or changes of
+        # animation. A non-attacking frame separates consecutive sequences.
+        if self.attack and not was_attacking:
+            self.counts['starts'] += 1
+            if self.last_start == state:
+                self.counts['repeats'] += 1
+            self.last_start = state
         if int(row[12]) == ATTACK or kind in ('special', 'super'):
             if tick - self.attacks.get(state, -30) < 30:
                 self.counts['rapid'] += 1
@@ -180,6 +211,9 @@ def read_trace(path):
     passed = False
     with gzip.open(path, 'rt', errors='replace') as stream:
         for line in stream:
+            if line.startswith('DUEL10 '):
+                row = line.split()
+                players[int(row[2])].momentum = list(map(int, row[5:8]))
             if line.startswith('AT '):
                 # Keep an empty profile column for unclassified attacks.
                 row = line.split(' ')
@@ -228,15 +262,46 @@ def compare(args):
             rows.writerow([key, len(before[key])] + summary(before[key]) + summary(after[key]))
 
 
+def duel_metrics(player, opponent):
+    return [player.ticks, len(player.attacks), opponent.counts['loss']] + [player.counts[k] for k in EXCHANGE_FIELDS]
+
+
+def exchanges(args):
+    rows = []
+    fields = ('ticks', 'distinct', 'opponent HP loss', *EXCHANGE_FIELDS)
+    for a, b, _ in schedule(False, pairs_only=True):
+        name = f'{a}+{b}.gz'
+        before, after = (read_trace(root / name) for root in (args.before, args.after))
+        for side, (key, enemy) in enumerate(((a, b), (b, a))):
+            player = after[side]
+            if player.momentum is None or len(player.momentum) != 3:
+                raise ValueError('Missing mechanic counters for ' + name)
+            counts = player.counts
+            if counts['unexpected6'] or counts['unresolved'] or counts['borrowed'] > counts['replacement']:
+                raise ValueError('Check drawing gaps for ' + key)
+            rows.append([key, enemy] + duel_metrics(before[side], before[1-side]) +
+                        duel_metrics(player, after[1-side]) + player.momentum)
+    with args.output.open('w', newline='') as stream:
+        writer = csv.writer(stream, lineterminator='\n')
+        headers = [f'{v} {f}' for v in ('v9.0.1', 'v10') for f in fields]
+        writer.writerow(['Fighter', 'Opponent'] + headers + ['Pursuits', 'Push blocks', 'Breakaways'])
+        writer.writerows(sorted(rows))
+
+
 def rounds(args):
     with args.output.open('w', newline='') as stream:
         rows = csv.writer(stream, lineterminator='\n')
+        extra = ['Starts', 'Repeats', 'Distinct specials and supers', 'Most frequent technique state', 'Uses'] if args.pressure else []
         rows.writerow(['Fighter', 'Opponent', 'Ticks', 'End HP', 'Opponent HP',
-                       'Longest borrowed state sequence', 'Distinct'] + COLUMNS)
-        for a, b, _ in schedule(True):
+                       'Longest borrowed state sequence', 'Distinct'] + COLUMNS + extra)
+        for a, b, _ in schedule(True, pressure=args.pressure):
             left, right = read_trace(args.traces / f'{a}+{b}.gz')
             for key, enemy, p, other in [(a, b, left, right), (b, a, right, left)]:
-                rows.writerow([key, enemy, p.ticks, p.life, other.life, p.longest] + summary([p]))
+                row = [key, enemy, p.ticks, p.life, other.life, p.longest] + summary([p])
+                if args.pressure:
+                    state, uses = p.techniques.most_common(1)[0] if p.techniques else ('', 0)
+                    row += [p.counts['starts'], p.counts['repeats'], len(p.techniques), state, uses]
+                rows.writerow(row)
 
 
 def visibility(args):
@@ -268,7 +333,10 @@ def main():
     play = sub.add_parser('run')
     for arg in ('engine', 'chars', 'runner', 'wasm', 'output'):
         play.add_argument(arg, type=Path)
-    play.add_argument('--extended', action='store_true')
+    group = play.add_mutually_exclusive_group()
+    group.add_argument('--extended', action='store_true')
+    group.add_argument('--pairs-only', action='store_true', help='102 seeded pairings covering all 203 fighters')
+    group.add_argument('--pressure', action='store_true', help='12 long regression matchups with seed 74')
     play.add_argument('--jobs', type=int, default=2)
     play.set_defaults(action=run)
     effects = sub.add_parser('abilities')
@@ -279,6 +347,10 @@ def main():
     for arg in ('before', 'after', 'output'):
         report.add_argument(arg, type=Path)
     report.set_defaults(action=compare)
+    tactics = sub.add_parser('exchanges')
+    for arg in ('before', 'after', 'output'):
+        tactics.add_argument(arg, type=Path)
+    tactics.set_defaults(action=exchanges)
     drawings = sub.add_parser('visibility')
     drawings.add_argument('traces', type=Path)
     drawings.add_argument('output', type=Path)
@@ -287,6 +359,7 @@ def main():
     extended = sub.add_parser('rounds')
     extended.add_argument('traces', type=Path)
     extended.add_argument('output', type=Path)
+    extended.add_argument('--pressure', action='store_true')
     extended.set_defaults(action=rounds)
     args = parser.parse_args()
     args.action(args)

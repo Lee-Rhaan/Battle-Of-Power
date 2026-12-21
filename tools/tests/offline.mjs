@@ -187,7 +187,7 @@ test('Cup replay follows stable keys when a fighter retires',async()=>{
  const remap=runInNewContext(functions+'\nremapCup',{COMBAT_REV,roster:ids,portraitKeys:ids});
  const old={version:'6.0.0',keys:{3:'ace',5:'tanjiro',6:'kratos'},seeds:[3,5,6],
   wins:1,seconds:240,results:[[1,5,6,6,1,2]],current:{round:2,a:3,b:6,attempt:1}};
- for(const version of ['7.0.0','7.4.0','7.4.1','7.5.0','7.5.1','7.6.0','7.7.0','7.8.0','8.0.0','9.0.0',COMBAT_REV])assert.ok(remap({...old,version}));
+ for(const version of ['7.0.0','7.4.0','7.4.1','7.5.0','7.5.1','7.6.0','7.7.0','7.8.0','8.0.0','9.0.0','9.0.1',COMBAT_REV])assert.ok(remap({...old,version}));
  const updated=remap(old);
  assert.deepEqual([...updated.seeds],[3,4,5]);
  assert.deepEqual([...updated.results[0]],[1,4,5,5,1,2]);

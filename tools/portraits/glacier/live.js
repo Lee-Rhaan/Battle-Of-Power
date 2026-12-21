@@ -536,7 +536,7 @@ function detailLevel(){
  const fps=Number(window.__ikemenFPS);
  return fps>0&&fps<24?0:quality;
 }
-const calls={form:'Awakening',super:'Ultimate',dualSuper:'Dual ultimate',counter:'Counter',clash:'Power clash',phase:'Limit break',ko:'Knockout'};
+const calls={pushBlock:'Push block',breakAway:'Breakaway',form:'Awakening',super:'Ultimate',dualSuper:'Dual ultimate',counter:'Counter',clash:'Power clash',phase:'Limit break',ko:'Knockout'};
 function fighterEvent(p,kind,value,now){
  if(kind==='persistentForm'){
   p.card.classList.toggle('awakened',value>0);
@@ -544,6 +544,11 @@ function fighterEvent(p,kind,value,now){
   return;
  }
  if(kind==='mobility'){p.trail=now+200;p.dx=p.side?100:-100;}
+ if(kind==='pursuit'){
+  const enemy=players.find(f=>f.side!==p.side);
+  p.trail=now+160;
+  p.dx=enemy&&enemy.x<p.x?80:-80;
+ }
  if(kind==='charge')p.aura=now+650;
 }
 function showCall(p,kind,value,now){
@@ -564,7 +569,8 @@ function showCall(p,kind,value,now){
  }
 }
 function highlight(p,kind,now){
-  if(kind==='form')burst('wave',p,now);
+  if(kind==='form'||kind==='breakAway')burst('wave',p,now);
+  if(kind==='pushBlock')burst('guard',p,now);
   if(kind==='clash'||kind==='dualSuper'){
    const enemy=players.find(f=>f.side!==p.side);
    if(enemy)burst('wave',{x:(p.x+enemy.x)/2,y:(p.y+enemy.y)/2,accent:'#c8f5ff'},now);
