@@ -206,8 +206,16 @@ MISSED_EXITS = {
     'goku_dbs': (25602, 'time=30', '50'),
 }
 
+SCRIPTED_IMPACTS = {
+    # Victim state, active attack state, original life adjustment.
+    'boruto_sage': (3093, 3009, -450),
+    'jiren': (3012, 3003, -90),
+    'tsunade_babydesu': (3102, 3005, -500),
+}
+
 LIVE_STATES = {
     **{key: {route[0]} for key, route in MISSED_EXITS.items()},
+    **{key: {impact[0]} for key, impact in SCRIPTED_IMPACTS.items()},
     'genos': {-3},
     'neji_babydesu': {-3},
     'minato_armor_broken': {-2},
@@ -284,6 +292,11 @@ def live_repair(key, state, body, api):
 def repair_damage(key, state, body, api):
     field, replace = api['_bop25_field'], api['_bop25_set']
     action = field(body, 'type').lower()
+    if key in SCRIPTED_IMPACTS and action == 'lifeadd':
+        victim, attack, amount = SCRIPTED_IMPACTS[key]
+        guard = f'StateOwner, StateNo = {attack}'
+        if state == victim and field(body, 'value') == str(amount) and guard not in body:
+            return api['_bop25_gate'](body, guard)
     damage = field(body, 'damage').replace(' ', '')
     if (key, state, action) == ('abyss_rugal', 36001, 'projectile'):
         # One beam can connect 100 times. Preserve its duration and rhythm.

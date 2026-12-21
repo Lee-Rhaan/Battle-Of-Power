@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "9.0.0"
+GAME_VERSION = "9.0.1"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -4159,7 +4159,7 @@ func bop44Watch(c *Char,m *bop29Memory,own bool) {
  dx:=Abs(c.pos[0]*c.localscl-e.pos[0]*e.localscl)
  y:=c.pos[1]*c.localscl
  far:=dx>float32(sys.gameWidth)*2.25 || y < -float32(sys.gameHeight)*1.6 || y>float32(sys.gameHeight)*.5
- suspect:=(!own && !c.bopCinematic()) || far
+ suspect:=(!own || far) && !c.bopCinematic()
  if !suspect || c.ss.no!=m.state || c.life!=m.life || (m.bop30Enemy==e.id && m.bop30EnemyLife!=e.life) {m.bop44Stall=0;return}
  m.bop44Stall++
  limit:=int32(720);if far {limit=480}
@@ -8561,9 +8561,66 @@ def bopbleach_cooldown(key,n,kind,default):
     if kind=='counter':return max(default,130)
     return default
 
+# State, helper and spawn tick for Orihime's shield activation and Shikai assist.
+ORIHIME_SUMMONS = {27300: (27360, 220), 31100: (31101, 30)}
+
+def bop_orihime_assist(state, body, report):
+    helper, tick = ORIHIME_SUMMONS[state]
+    if _bop25_field(body,'id') != str(helper) or _bop25_field(body,'stateno') != str(helper):
+        return body
+    if re.sub(r'\s+', '', _bop25_field(body,'trigger1')).lower() != f'time={tick}':
+        return body
+    # Credit the summoner once after the helper actually appears. The attack
+    # and shield have their own repeated hit and maintenance controllers.
+    report.setdefault('orihimeHeals', []).append(state)
+    return body.rstrip() + f"""
+
+[State {state}, BOP Orihime recovery]
+type = LifeAdd
+triggerall = !IsHelper && RoundState = 2 && Alive && Life < LifeMax
+trigger1 = Time = {tick + 1} && NumHelper({helper}) > 0
+value = min(LifeMax - Life, ceil(LifeMax * 0.025))
+absolute = 1
+persistent = 0
+
+"""
+
+def bop_renji_finisher(body, report):
+    # Final Hikotsu Taiho requires the opponent to be at or below one
+    # third life. State 5150 is only a pose in Renji's common script.
+    if re.sub(r'\s+', '', _bop25_field(body,'trigger1')).lower() != 'time=200':
+        return body
+    report['finalHikotsu'] = report.get('finalHikotsu', 0) + 1
+    return """
+type = LifeAdd
+triggerall = !IsHelper && RoundState = 2 && Alive
+triggerall = StateOwner, StateNo = 3001
+trigger1 = Time = 200
+value = -floor(LifeMax / 3.0)
+absolute = 1
+persistent = 0
+
+[State 3021, BOP end finisher tint]
+type = PalFX
+trigger1 = Time >= 200
+trigger2 = StateOwner, StateNo != 3001
+time = 0
+
+[State 3021, BOP return to defender]
+type = SelfState
+trigger1 = Time >= 200
+value = ifelse(Alive, 5050, 5150)
+ctrl = 0
+
+"""
+
 def bopbleach_controller(key,n,k,b,report):
     if k!='state':return b
     t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
+    if key=='ichigo' and n in ORIHIME_SUMMONS and t=='helper':
+        return bop_orihime_assist(n,b,report)
+    if key=='renji' and n==3021 and t=='changestate' and v=='5150':
+        return bop_renji_finisher(b,report)
     if key=='yamamoto' and n in (3000,3001,3002,3003):
         # Flight recorder places the near-total HP loss in Sacrificio's 3003->3002
         # sequence. Rewrite only an identifiable near-total SELF cost, not hits,
@@ -8600,6 +8657,10 @@ def bopbleach_balance(d,files):
     report={'sacrificeCost':0,'damage':0}
     for p in files:
         _bop25_modify(p,lambda n,k,h,b:bopbleach_controller(d.name,n,k,b,report))
+    if d.name=='ichigo' and sorted(report.get('orihimeHeals',[]))!=sorted(ORIHIME_SUMMONS):
+        raise ValueError('Ichigo: expected a single Orihime assist in each form')
+    if d.name=='renji' and report.get('finalHikotsu')!=1:
+        raise ValueError('Renji: expected one Final Hikotsu Taiho impact')
     if d.name=='yamamoto' and report['sacrificeCost']!=1:
         raise ValueError('Yamamoto: expected exactly one near-total Sacrificio self-life controller in states 3000-3003; inspect source before deployment: '+json.dumps(report))
     print('Bleach targeted balance:',d.name,json.dumps(report),flush=True)
@@ -9464,6 +9525,34 @@ def bop_crossover_timer(body,old,new):
     # Replace only literal Time predicates, not damage, animation IDs or power.
     return re.sub(r'(?im)^([ \t]*trigger(?:all|\d+)[ \t]*=[ \t]*time\s*(?:>=|<=|=|>|<)\s*)'+str(old)+r'(?=[ \t]*(?:;|\r?$))',lambda m:m[1]+str(new),body)
 
+GOJO_CAPTURES = {3007: 3004, 3062: 3060}
+
+def bop_gojo_domain_damage(state):
+    # The projectile only captures. Pay the first pulse on confirmed capture,
+    # then keep the cooldown on the victim across exits and repeat captures.
+    # The helper keeps its ID while fading, so check its state as well.
+    helper = GOJO_CAPTURES[state]
+    pulse = f"""triggerall = !IsHelper && RoundState = 2
+triggerall = enemy, NumHelper({helper}) > 0
+triggerall = enemy, Helper({helper}), StateNo = {helper}
+trigger1 = GameTime >= Map(bop_void_next)"""
+    return f"""
+[State {state}, BOP bounded domain damage]
+type = LifeAdd
+triggerall = Life > 1
+{pulse}
+value = -30
+kill = 0
+absolute = 1
+
+[State {state}, BOP domain pulse cooldown]
+type = MapSet
+{pulse}
+map = "bop_void_next"
+value = GameTime + 45
+
+"""
+
 def bop_crossover_controller(key,n,k,h,b,report):
     if n is None:return b
     domain=BOP_DOMAIN_ENTRIES.get(key,set())
@@ -9485,18 +9574,19 @@ def bop_crossover_controller(key,n,k,h,b,report):
         drain={'sukuna_heian':{40012,30000},'sukuna_shibuya':{40012,30005}}
         if n in drain.get(key,set()):
             extra+='\n[State %d, BOP bounded domain child]\ntype = DestroySelf\ntriggerall = IsHelper\ntrigger1 = Time >= 420\ntrigger2 = RoundState != 2\nignorehitpause = 1\n\n'%n;mark('domainChild')
-        if key=='gojo' and n in (3007,3062):
-            # These are source-defined opponent custom states. Infinite Void
-            # originally captured the opponent with zero-damage projectiles.
-            # Small periodic nonlethal damage while the matching domain exists.
-            helper=3004 if n==3007 else 3060
-            extra+='\n[State %d, BOP bounded domain damage]\ntype = LifeAdd\ntriggerall = !IsHelper && RoundState = 2 && Life > 1\ntriggerall = enemy, NumHelper(%d) > 0\ntrigger1 = Time > 0 && Time %% 15 = 0\nvalue = -10\nkill = 0\nabsolute = 1\nignorehitpause = 0\n\n'%(n,helper);mark('domainPulse')
+        if key=='gojo' and n in GOJO_CAPTURES:
+            extra+=bop_gojo_domain_damage(n);mark('domainPulse')
         return b.rstrip()+'\n'+extra if extra else b
     if k!='state':return b
     t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
     tr=' '.join(x for _,x in bop28_triggers(b))
     b=bop61_protection(key,n,t,v,b,mark)
     v=_bop25_field(b,'value')
+    if key=='gojo' and n in GOJO_CAPTURES and t=='selfstate':
+        helper=GOJO_CAPTURES[n]
+        if re.sub(r'\s+','',_bop25_field(b,'trigger1')).lower()==f'enemy,numhelper({helper})=0' and not _bop25_field(b,'trigger2'):
+            b=_bop25_set(b,'trigger2',f'enemy, Helper({helper}), StateNo != {helper}')
+            mark('domainRelease')
     factor=BOP_CROSSOVER_DAMAGE[key]
     if n in (-1,-2,-3) and t in ('changestate','selfstate') and v.isdigit() and int(v) in domain:
         b=_bop25_gate(b,'IsHelper || GameTime >= Map(bop_domain_until)');mark('domainEntry')

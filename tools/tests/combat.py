@@ -24,6 +24,59 @@ class CombatTests(unittest.TestCase):
         result = compiler['FighterRoutes'](key, [self.script], profile or {}, bop).compile()
         return result, self.script.read_bytes().decode('latin1')
 
+    def test_orihime_heal_requires_matching_summon(self):
+        patch = bop['bopbleach_controller']
+        report = {}
+        for state, helper, tick in ((27300, 27360, 220), (31100, 31101, 30)):
+            summon = f'type = Helper\ntrigger1 = time = {tick}\nID = {helper}\nstateno = {helper}\n'
+            fixed = patch('ichigo', state, 'state', summon, report)
+            self.assertTrue(fixed.startswith(summon))
+            self.assertEqual(fixed.count('type = LifeAdd'), 1)
+            self.assertIn(f'Time = {tick + 1} && NumHelper({helper}) > 0', fixed)
+            self.assertIn('!IsHelper && RoundState = 2 && Alive && Life < LifeMax', fixed)
+            self.assertIn('persistent = 0', fixed)
+            self.assertEqual(patch('ichigo', state + 1, 'state', summon, report), summon)
+            self.assertEqual(patch('ichigo_fullbring_bankai', state, 'state', summon, report), summon)
+            for changed in (summon.replace('ID = ', 'ID = 1'), summon.replace('time = ', 'time > ')):
+                self.assertEqual(patch('ichigo', state, 'state', changed, report), changed)
+        self.assertEqual(report['orihimeHeals'], [27300, 31100])
+
+    def test_gojo_capture_uses_active_field_and_victim_cooldown(self):
+        patch = bop['bop_crossover_controller']
+        for state, helper in ((3007, 3004), (3062, 3060)):
+            fixed = patch('gojo', state, 'statedef', '', 'type = U\n', {})
+            self.assertIn(f'enemy, Helper({helper}), StateNo = {helper}', fixed)
+            self.assertIn('GameTime >= Map(bop_void_next)', fixed)
+            self.assertIn('value = GameTime + 45', fixed)
+            self.assertIn('kill = 0', fixed)
+            release = f'type = SelfState\ntriggerall = !ishelper\ntrigger1 = enemy,numhelper({helper}) = 0\nvalue = 0\n'
+            out = patch('gojo', state, 'state', '', release, {})
+            self.assertIn(f'trigger2 = enemy, Helper({helper}), StateNo != {helper}', out)
+            self.assertEqual(patch('gojo', state + 1, 'state', '', release, {}), release)
+
+    def test_paired_impact_requires_live_attack(self):
+        for key, victim, owner, damage in (('boruto_sage', 3093, 3009, 450),
+                                            ('jiren', 3012, 3003, 90),
+                                            ('tsunade_babydesu', 3102, 3005, 500)):
+            script = f'[Statedef {victim}]\n[State 0]\ntype = LifeAdd\ntrigger1 = Time = 170\nvalue = -{damage}\n'
+            _, fixed = self.compile_routes(key, script)
+            self.assertEqual(fixed, script.replace('trigger1', f'triggerall = StateOwner, StateNo = {owner}\ntrigger1'))
+            self.assertEqual(self.compile_routes(key, fixed)[1], fixed)
+            self.assertEqual(self.compile_routes('genos', script)[1], script)
+            heal = script.replace('value = -', 'value = ')
+            self.assertEqual(self.compile_routes(key, heal)[1], heal)
+
+    def test_renji_finisher_returns_ownership(self):
+        patch = bop['bopbleach_controller']
+        exit_ = 'type = ChangeState\ntrigger1 = time = 200\nvalue = 5150\n'
+        fixed = patch('renji', 3021, 'state', exit_, {})
+        self.assertIn('triggerall = StateOwner, StateNo = 3001', fixed)
+        self.assertIn('value = -floor(LifeMax / 3.0)', fixed)
+        self.assertIn('type = SelfState', fixed)
+        self.assertIn('ifelse(Alive, 5050, 5150)', fixed)
+        self.assertEqual(patch('renji', 3020, 'state', exit_, {}), exit_)
+        self.assertEqual(patch('ulquiorra_petamynx', 3021, 'state', exit_, {}), exit_)
+
     def test_scaled_life_preserves_pose_timing(self):
         script = """[Statedef -3]
 [State -3, change]
