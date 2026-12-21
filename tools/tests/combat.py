@@ -412,9 +412,49 @@ stateno = 460
         self.check_motion_coverage('bleach', keys,
                                    'c6a6a08326c0d90a2d58c63d0a3159f05dc3379c7a429dc9e52da9e6ad02f277')
 
+    def test_dragon_ball_motion_coverage(self):
+        keys = bop['BOP_DRAGON_KEYS']
+        self.assertEqual(len(keys), 30)
+        self.assertLessEqual(bop['BOP_DB_KEYS'], keys)
+        self.check_motion_coverage('dragon-ball', keys,
+                                   'f098832f00fb9eaecb7b213f14ef02b7033247ec76c7deabdf2012a1d3d479d9')
+
+    def test_dragon_ball_routes(self):
+        repair = bop['bop_repair_controller']
+        field = bop['_bop25_field']
+        for key, routes in bop['BOP_REPAIR_ROUTES'].items():
+            if key not in bop['BOP_DRAGON_KEYS']:
+                continue
+            for (state, old), new in routes.items():
+                body = f'type = ChangeState\ntrigger1 = MoveContact\nvalue = {old}\n'
+                fixed = repair(key, state, body, {new})
+                self.assertEqual(field(fixed, 'value'), str(new))
+                self.assertEqual(field(fixed, 'trigger1'), 'MoveContact')
+                self.assertEqual(repair(key, state, body, {old, new}), body)
+
+    def test_dragon_ball_missing_specials(self):
+        specials = bop['bop_buu_specials']
+        actions = {605, 1000, 1650, 1660, 1800, 1850}
+        self.assertEqual(set(dict(specials(set(), actions))), {1600, 1700, 1800})
+        self.assertEqual(set(dict(specials({1700}, actions - {1850}))), {1600})
+        self.assertFalse(dict(specials(set(), set())))
+
+    def test_vegito_aerial_combo(self):
+        fix = bop['bop_vegito_actions']
+        air = ('; C - 1\n[Begin Action 12650]\n12200,581, 0,0, 3\n'
+               '; A + B (Aire) - Combo\n[Begin Action 12650]\n12200,518, 0,0, 3\n')
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'vegito.air'
+            path.write_text(air)
+            corrected = fix(path, air)
+            self.assertIn('[Begin Action 12650]\n12200,581', corrected)
+            self.assertIn('[Begin Action 12670]\n12200,518', corrected)
+            self.assertEqual(fix(path, corrected), corrected)
+            self.assertEqual(path.read_text(), corrected)
+
     def test_art_preserves_input_profiles(self):
         use = bop['bop_uses_short_rolls']
-        for key in bop['BOP_BLEACH_KEYS'] | {'luffy'}:
+        for key in bop['BOP_BLEACH_KEYS'] | bop['BOP_DRAGON_KEYS'] | {'luffy'}:
             self.assertFalse(use(key), key)
         for key in ('naruto', 'zoro'):
             self.assertTrue(use(key), key)

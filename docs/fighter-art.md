@@ -20,6 +20,25 @@ The compiler rescales the fighter and literal attachment points together, then c
 
 Enhanced lighting adds warm highlights and cool shadows along internal contours. Illustrated poses sample both sides of the light direction, with a sampling distance that follows zoom. Native poses reuse the existing contour samples. The compiler trims small invisible export margins from the packed texture coordinates before the match. It leaves the source rectangle, sprite ID and animation timing intact. No extra artwork downloads or rendering passes are required.
 
+## Dragon Ball combat artwork in 7.7.0
+
+The [30 Dragon Ball packs](dragon-ball-motion.csv) contain **10,898 new drawings**. Each illustration uses a pose from the corresponding fighter’s sprite archive. The engine looks up the drawing by sprite group and number, so a held frame or a shared pose uses the same image every time. Timing, the source canvas, attachment points and collision data still come from the fighter. This includes airborne attacks, hit reactions, throws and form changes.
+
+The [roster comparison](dragon-ball-motion.webp) shows a source stance, the illustrated stance and a sample from the packed combat textures for each fighter. The numbers identify the last sample. The [second sheet](dragon-ball-forms.webp) shows different forms and samples from individual attacks, including Vegito’s repaired aerial combo. Both sheets show the textures before stage lighting and real-time palette changes.
+
+![Dragon Ball roster with original and illustrated poses](dragon-ball-motion.webp)
+
+![Dragon Ball form and attack samples](dragon-ball-forms.webp)
+
+### How to read the inventory
+
+* The original animation files contain 11,536 nonempty actions and reference 47,435 distinct sprite IDs, counted separately per fighter. Of the 12,375 IDs bound to illustrations, 861 are extra reactions outside the fighter’s own actions that can be requested during throws.
+* In the source inventory, 7,599 actions use at least one new drawing and 7,572 use illustrated IDs throughout. The 35,081 native IDs include standalone projectiles, lighting, particles, portraits, disintegration fragments and other effects. The renderer keeps alternate palette mappings on the original indexed sprites when a color change carries gameplay information. This can include forms such as Goku DBS’s Ultra Instinct and Gogeta’s recolors. Android 17 uses his published default outfit for the new art.
+* The [source gaps](dragon-ball-motion-gaps.csv) list 840 references with no corresponding sprite in the archive. In 287 source actions every referenced sprite is absent. Goku DBS accounts for 784 IDs and 279 of these actions. These figures include unused actions and effect controllers. They do not count missing player moves. The inventory uses the original files so the duplicate headers in Vegito’s source remain comparable to earlier audits.
+* The 159 WebP pages total 139.5 MiB. Individual sets range from 0.8 to 11.6 MiB. Only the selected packs are prepared for a match. The GPU pose cache has a 24 MiB limit shared across fighters. Decoded artwork and other game resources use additional memory.
+
+The [combat audit](match-audit.md#dragon-ball-combat-checks-in-770) describes which paths were exercised and which still need playtesting.
+
 ## Bleach combat artwork in 7.6.0
 
 The [43 combat packs](bleach-motion.csv) contain **7,628 new drawings** mapped to 8,899 sprite IDs. The illustrations were generated from each fighter’s original poses. Alternate versions use their own source archives. Repeated frames keep their original timing, and linked IDs can share one drawing. The artwork loads through the in-match **Enhanced sprites** setting.

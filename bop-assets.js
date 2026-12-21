@@ -1,5 +1,5 @@
 // Shared by the loader, Cup saves, diagnostic exports and analysis UI.
-const COMBAT_REV='7.6.0';
+const COMBAT_REV='7.7.0';
 /* Arena dialogs and accessible option picker. */
 (()=>{'use strict';let active=null;const theme=document.createElement('link');
 theme.rel='stylesheet';theme.href='bop-ui/glacier/arena.css';document.head.append(theme);
@@ -740,7 +740,7 @@ window.BOP33SafeMode=false;
 try{checkpoint=JSON.parse(localStorage.getItem(CUP_SAVE)||'null');const d=JSON.parse(localStorage.getItem(FLIGHT_SAVE)||'null');if(Array.isArray(d?.attempts)){flightLog=d.attempts.slice(-24);}const previous=JSON.parse(localStorage.getItem(FLIGHT_ACTIVE)||'null')||d?.active;if(previous){flightLog.push({...previous,status:'unclosed-after-restart',ended:Date.now()});flightLog=flightLog.slice(-24);flightArchiveDirty=true;}}catch{}
 function persistCheckpoint(){try{if(checkpoint)localStorage.setItem(CUP_SAVE,JSON.stringify(checkpoint));else localStorage.removeItem(CUP_SAVE);}catch{flightStorageWarning='Device storage unavailable. Recovery may not survive a reload.';}}
 function clearCheckpoint(){checkpoint=null;resumePending=null;persistCheckpoint();}
-function validCheckpoint(cp){return !!cp&&['4.2.0','4.2.1','4.2.2','4.2.3','5.0.0','6.0.0','6.1.0','7.0.0','7.1.0','7.2.0','7.3.0','7.4.0','7.4.1','7.5.0','7.5.1',COMBAT_REV].includes(cp.version)&&Array.isArray(cp.seeds)&&cp.seeds.length>=2&&cp.seeds.length<=roster.size&&new Set(cp.seeds).size===cp.seeds.length&&cp.seeds.every(id=>Number.isInteger(id)&&roster.has(id)&&cp.keys?.[id]===(portraitKeys.get(id)||name(id)))&&[1,2,3].includes(cp.wins)&&Number.isInteger(cp.seconds)&&cp.seconds>=30&&cp.seconds<=240&&Array.isArray(cp.results)&&cp.results.length<cp.seeds.length&&cp.results.every(r=>Array.isArray(r)&&r.length===6&&r.every(Number.isInteger));}
+function validCheckpoint(cp){return !!cp&&['4.2.0','4.2.1','4.2.2','4.2.3','5.0.0','6.0.0','6.1.0','7.0.0','7.1.0','7.2.0','7.3.0','7.4.0','7.4.1','7.5.0','7.5.1','7.6.0',COMBAT_REV].includes(cp.version)&&Array.isArray(cp.seeds)&&cp.seeds.length>=2&&cp.seeds.length<=roster.size&&new Set(cp.seeds).size===cp.seeds.length&&cp.seeds.every(id=>Number.isInteger(id)&&roster.has(id)&&cp.keys?.[id]===(portraitKeys.get(id)||name(id)))&&[1,2,3].includes(cp.wins)&&Number.isInteger(cp.seconds)&&cp.seconds>=30&&cp.seconds<=240&&Array.isArray(cp.results)&&cp.results.length<cp.seeds.length&&cp.results.every(r=>Array.isArray(r)&&r.length===6&&r.every(Number.isInteger));}
 // A retired fighter shifts the numeric indices that follow it. Replay
 // results only when every participant still has a unique stable key.
 function remapCup(cp){

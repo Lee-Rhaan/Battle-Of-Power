@@ -6,7 +6,7 @@ import "testing"
 
 // Read the installed animation file so the test follows the same action IDs
 // and group/number pairs a transformation actually uses.
-func bleachAnimationTable(t *testing.T, c *Char) {
+func matchAnimationTable(t *testing.T, c *Char) {
 	t.Helper()
 	gi := c.gi()
 	def, err := LoadText(gi.def)
@@ -57,17 +57,17 @@ func TestMatchBleachForms(t *testing.T) {
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			c, _ := matchScript(t, tc.key)
-			bleachAnimationTable(t, c)
+			matchAnimationTable(t, c)
 			c.localcoord = 320
 			c.mapArray = make(map[string]float32)
 			for _, first := range tc.starts {
-				checkBleachStart(t, c, bopMotion[tc.key], first.state, first.action)
+				checkMatchStart(t, c, bopMotion[tc.key], first.state, first.action)
 			}
 		})
 	}
 }
 
-func checkBleachStart(t *testing.T, c *Char, atlas bopAtlas, state, want int32) {
+func checkMatchStart(t *testing.T, c *Char, atlas bopAtlas, state, want int32) {
 	t.Helper()
 	sb, ok := c.gi().states[state]
 	if !ok {
@@ -115,25 +115,25 @@ func TestMatchBleachRecovery(t *testing.T) {
 
 func TestMatchBleachAirDash(t *testing.T) {
 	c, _ := matchScript(t, "ichigo")
-	bleachAnimationTable(t, c)
+	matchAnimationTable(t, c)
 	c.localcoord = 320
 	c.mapArray = make(map[string]float32)
 	for _, tc := range []struct{ offset, forward, back int32 }{
 		{0, 110, 115}, {2000, 2102, 2107}, {11000, 11110, 11115}, {15000, 15110, 15115},
 	} {
 		c.varSet(11, tc.offset)
-		checkBleachStart(t, c, bopMotion["ichigo"], 62, tc.forward)
-		checkBleachStart(t, c, bopMotion["ichigo"], 72, tc.back)
+		checkMatchStart(t, c, bopMotion["ichigo"], 62, tc.forward)
+		checkMatchStart(t, c, bopMotion["ichigo"], 72, tc.back)
 	}
 }
 
 func TestMatchBleachPillars(t *testing.T) {
 	c, _ := matchScript(t, "toshiro")
-	bleachAnimationTable(t, c)
+	matchAnimationTable(t, c)
 	c.localcoord = 320
 	c.mapArray = make(map[string]float32)
-	checkBleachStart(t, c, bopMotion["toshiro"], 13340, 13340)
-	checkBleachStart(t, c, bopMotion["toshiro"], 131600, 131800)
+	checkMatchStart(t, c, bopMotion["toshiro"], 13340, 13340)
+	checkMatchStart(t, c, bopMotion["toshiro"], 131600, 131800)
 	if c.anim.totaltime <= 50 {
 		t.Fatal("cast ended before the large ice pillar")
 	}

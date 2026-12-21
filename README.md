@@ -13,7 +13,9 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 
 ## Fighter visuals
 
-Character selection previews all 203 fighters with illustrated stances. **Enhanced sprites** is the default, including in Performance mode. The game prepares One Piece combat artwork before the intro and keeps the same set across rounds. To use the original art, choose **Settings → Cinematic director → Classic sprites**.
+Character selection previews all 203 fighters with illustrated stances. **Enhanced sprites** is the default, including in Performance mode. The game prepares the selected fighters’ combat artwork before the intro and keeps the same set across rounds. To use the original art, choose **Settings → Cinematic director → Classic sprites**.
+
+Version 7.7.0 adds [illustrated combat poses for all 30 Dragon Ball entries](docs/fighter-art.md#dragon-ball-combat-artwork-in-770). [Compare the roster](docs/dragon-ball-motion.webp), [see forms and attacks](docs/dragon-ball-forms.webp) or [review the move repairs and remaining source gaps](docs/match-audit.md#dragon-ball-combat-checks-in-770).
 
 Version 7.3.0 reduces the [standing height](docs/fighter-art.md#standing-height-and-lighting) of all 203 fighters from 88 to 76 game units at the same zoom. Weapons can extend above the head. Attacks and transformations keep their different shapes and sizes. Updated lighting brings out fabric folds, hair and ink lines.
 
