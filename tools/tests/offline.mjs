@@ -359,3 +359,25 @@ test('arena picks recover portrait eviction and never install unrelated maps',as
  assert.equal((await api.arenaPlan(['bop-1'])).total,6);
  assert.deepEqual(new Set(requests),new Set([url(asset),url('clouds')]));
 });
+
+test('motion sheets load verified Cloudflare bytes and survive an offline replay',async()=>{
+ const host='https://battle-of-power-assets.rhaanking.workers.dev';
+ const data='original WebP',digest=sha(data),file='hero-motion-0-'+digest.slice(0,16)+'.webp';
+ const remote=host+'/assets/'+digest+'.bin';
+ const index={...manifest,remoteAssets:{schema:1,base:host,blobs:{},motion:{[file]:{sha:digest,bytes:data.length}}}};
+ const blobs=new Map([[remote,data]]);
+ const {api,disk,requests}=await launcher(index,blobs);
+ const sheet=await api.motionSheet(file);
+ assert.equal(sheet.type,'image/webp');
+ assert.equal(await sheet.text(),data);
+ assert.deepEqual(requests,[remote]);
+ blobs.clear();
+ assert.equal(await (await api.motionSheet(file)).text(),data);
+ assert.equal(requests.length,1);
+ disk.set(url(data),'X'+data.slice(1));
+ blobs.set(remote,'Y'+data.slice(1));
+ await assert.rejects(api.motionSheet(file),/SHA-256 mismatch/);
+ assert.equal(disk.has(url(data)),false);
+ assert.equal(await api.motionSheet('local.webp'),null);
+ assert.equal(api.active.size,0);
+});
