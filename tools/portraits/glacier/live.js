@@ -117,9 +117,12 @@ function decodeMotion(blob,signal){
 async function loadMotion(page,file){
  try{
   const {signal}=page.controller;
-  const response=await fetch('bop-ui/cels/'+file,{signal});
-  if(!response.ok)return;
-  const blob=await response.blob();
+  let blob=await window.BOPAssets?.motionSheet?.(file,signal);
+  if(!blob){
+   const response=await fetch('bop-ui/cels/'+file,{signal});
+   if(!response.ok)return;
+   blob=await response.blob();
+  }
   const packed=await decodeMotion(blob,signal);
   if(signal.aborted)return;
   if(packed){

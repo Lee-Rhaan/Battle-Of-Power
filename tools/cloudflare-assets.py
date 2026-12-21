@@ -12,6 +12,8 @@ HEX=re.compile(r'[a-f0-9]{64}\Z')
 CHUNK=16*1024**2
 THRESHOLD=64*1024
 REPORT_NAME='report.json'
+CELS = Path('bop-ui/cels')
+MOTION_NAME = re.compile(r'[a-z0-9_-]+-motion-[0-9]+-([a-f0-9]{16})\.webp')
 
 def digest(b): return hashlib.sha256(b).hexdigest()
 def valid(h):
@@ -50,6 +52,17 @@ def fetch(url, cors=False):
 def writejson(p,x): p.write_text(json.dumps(x,separators=(',',':')),encoding='utf-8')
 def readjson(p): return json.loads(p.read_text())
 def manifest(site): return site/'native/bop-manifest.json'
+def motion_parts(remote):
+    # These names are used to prune and restore files. Never trust paths from
+    # a manifest, including the previous live build used for retention.
+    for name, page in remote.get('motion', {}).items():
+        match = MOTION_NAME.fullmatch(name)
+        h = valid(page['sha'])
+        if not match or not h.startswith(match[1]) or not valid_chunk_size(page['bytes']):
+            raise ValueError('Invalid motion page: '+name)
+        yield name, h, page['bytes']
+
+
 def remote_parts(remote):
     if remote.get('schema')!=1 or remote.get('base')!=HOST or not isinstance(remote.get('blobs'),dict): raise ValueError('Unexpected remote routing configuration')
     out={}
@@ -61,6 +74,10 @@ def remote_parts(remote):
             ph=valid(p['sha']); size=p['bytes']
             if type(size)!=int or not 0<size<=CHUNK or (ph in out and out[ph]!=size): raise ValueError('Invalid chunk')
             out[ph]=size
+    for _, h, size in motion_parts(remote):
+        if h in out and out[h] != size:
+            raise ValueError('Conflicting motion page size')
+        out[h] = size
     return out
 
 def valid_chunk_size(n):
@@ -71,6 +88,30 @@ def link_blob(source, target):
     # Immutable blobs can be shared across staging directories on one volume.
     try: os.link(source,target)
     except OSError: shutil.copyfile(source,target)
+
+def stage_motion(folder, dest):
+    catalog = folder / 'motion.json'
+    if not catalog.is_file():
+        return {}
+    pages = {}
+    for names in readjson(catalog).values():
+        for name in names:
+            match = MOTION_NAME.fullmatch(name)
+            if not match:
+                raise ValueError('Unexpected motion filename: '+name)
+            source = folder / name
+            size = source.stat().st_size
+            if not valid_chunk_size(size):
+                raise ValueError('Unsupported motion page size: '+name)
+            h = digest(source.read_bytes())
+            if not h.startswith(match[1]):
+                raise ValueError('Motion page integrity: '+name)
+            target = dest / (h+'.bin')
+            if not target.exists():
+                link_blob(source, target)
+            pages[name] = {'sha': h, 'bytes': size}
+    return pages
+
 
 def prepare(site,stage,previous=None):
     m=readjson(manifest(site)); assert m['version']==2 and 'buildId' not in m,'Expected unfinalized native manifest'
@@ -98,7 +139,9 @@ def prepare(site,stage,previous=None):
                 else: p.write_bytes(part)
             parts.append({'sha':ph,'bytes':len(part)})
         routes[h]={'bytes':n,'parts':parts}
-    remote={'schema':1,'base':HOST,'blobs':routes}; current=remote_parts(remote)
+    motion = stage_motion(site/'native'/CELS, dest)
+    remote={'schema':1,'base':HOST,'blobs':routes,'motion':motion}
+    current=remote_parts(remote)
     # Retain the actual currently published Pages release, not an abandoned upload.
     old=previous if previous is not None else json.loads(fetch(LIVE+'?migration='+str(time.time_ns())))
     if old.get('version')!=2 or not old.get('buildId'): raise ValueError('Cannot confirm previous live build')
@@ -132,7 +175,7 @@ def prepare(site,stage,previous=None):
     (public/'index.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Battle of Power assets</title><h1>Battle of Power asset service</h1><p>Static character and stage resources. Play on the original GitHub Pages site.</p></html>')
     writejson(stage/'wrangler.jsonc',{'name':'battle-of-power-assets','compatibility_date':'2026-12-09','workers_dev':True,'assets':{'directory':'./public','html_handling':'auto-trailing-slash','not_found_handling':'none'}})
     m['remoteAssets']=remote; writejson(manifest(site),m)
-    writejson(stage/REPORT_NAME,{'currentBytes':sum(selected.values()),'currentBlobs':len(selected),'currentParts':len(current),'retainedParts':len(set(combined)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values()),'reusedDeployment':int(reuse)})
+    writejson(stage/REPORT_NAME,{'currentBytes':sum(current.values()),'currentBlobs':len(selected),'motionPages':len(motion),'currentParts':len(current),'retainedParts':len(set(combined)-set(current)),'deployedParts':len(combined),'deployedBytes':sum(combined.values()),'reusedDeployment':int(reuse)})
     print('Cloudflare asset plan:',readjson(stage/REPORT_NAME))
 
 def retain(site,stage):
@@ -158,11 +201,19 @@ def prune(site):
     m=readjson(manifest(site)); remote_parts(m['remoteAssets'])
     for h in m['remoteAssets']['blobs']: (site/'native/asset-blobs'/(h+'.bin')).unlink(missing_ok=True)
 
+    for name, _, _ in motion_parts(m['remoteAssets']):
+        (site/'native'/CELS/name).unlink(missing_ok=True)
+
 def restore(site,cache):
     m=readjson(manifest(site)); remote_parts(m['remoteAssets'])
     for h in m['remoteAssets']['blobs']:
         name=h+'.bin'; p=site/'native/asset-blobs'/name
         if not p.exists(): link_blob(cache/'asset-blobs'/name,p)
+
+    for name, _, _ in motion_parts(m['remoteAssets']):
+        path = site/'native'/CELS/name
+        if not path.exists():
+            link_blob(cache/CELS/name, path)
 
 def verify(site,stage):
     index=readjson(stage/'public/manifest.json')
@@ -221,7 +272,13 @@ def verify_loader(site):
             page.route(prefix+'**',route);requests=[]
             page.on('request',lambda r:requests.append(r.url) if r.url.startswith(HOST+'/assets/') else None)
             page.goto(prefix+'__cloudflare_probe__.html')
-            js="""async paths=>{const a=BOPAssets,m=await a.manifest();for(const path of paths){const e=m.entries.find(x=>x.path===path);const b=await a.readDecoded(e,path);if(b.length!==e.raw)throw Error('Wrong decoded size '+path);a.done(path);}return a.diagnostics().counters.network;}"""
+            js="""async paths=>{const a=BOPAssets,m=await a.manifest();for(const path of paths){const e=m.entries.find(x=>x.path===path);const b=await a.readDecoded(e,path);if(b.length!==e.raw)throw Error('Wrong decoded size '+path);a.done(path);}
+            const file=Object.keys(m.remoteAssets.motion||{})[0];
+            if(file){
+                const image=await createImageBitmap(await a.motionSheet(file));
+                image.close();
+            }
+            return a.diagnostics().counters.network;}"""
             assert page.evaluate(js,paths)>0 and requests,'Production loader did not download remote assets'
             requests.clear();page.reload();assert page.evaluate(js,paths)==0 and not requests,'Persistent cache was not reused'
             print('Production browser loader and persistent cache passed:',len(chosen),'fighters sampled')
