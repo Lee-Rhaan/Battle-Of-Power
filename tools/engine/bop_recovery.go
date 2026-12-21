@@ -115,3 +115,8 @@ func (e *Explod) bopOrphaned(parent *Char) bool {
 		(e.removetime == -1 || e.removetime == -2 && e.anim != nil && e.anim.totaltime < 0) &&
 		bopRecoveryOwner(e.playerno)
 }
+
+func bopStateExists(pn int, no int32) bool {
+	_, exists := sys.cgi[pn].states[no]
+	return exists
+}

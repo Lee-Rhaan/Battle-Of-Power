@@ -18,6 +18,147 @@ class CombatTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.script = self.root / "moves.cns"
 
+    def compile_routes(self, key, script, profile=None):
+        compiler = runpy.run_path(str(Path(bop['__file__']).with_name('combat_routes.py')))
+        self.script.write_bytes(script.encode('latin1'))
+        result = compiler['FighterRoutes'](key, [self.script], profile or {}, bop).compile()
+        return result, self.script.read_bytes().decode('latin1')
+
+    def test_neutral_openings_preserve_command_groups(self):
+        original = """[Statedef -1]
+[State -1, uppercut]
+type = ChangeState
+triggerall = !AILevel
+triggerall = Power >= 700
+triggerall = command = "uppercut"
+trigger1 = Var(2) = 1
+trigger1 = Ctrl
+trigger2 = Var(2) = 3
+trigger2 = NumHelper(901) = 0
+trigger2 = Ctrl
+trigger3 = MoveContact && StateNo = 240
+value = 310
+ctrl = 0
+[Statedef -2]
+[Statedef 310]
+poweradd = -800
+[State 310, hit]
+type = HitDef
+trigger1 = Time = 3
+attr = S, SA
+[State 310, native combo]
+type = ChangeState
+trigger1 = MoveHit
+value = 310
+"""
+        report, out = self.compile_routes('test', original)
+        self.assertEqual(report['alternatives'], [310])
+        self.assertIn('!AILevel || IsHelper || !Ctrl || MoveType != I', out)
+        self.assertIn('Map(bop33_safe) > 0', out)
+        self.assertEqual(out.split('[Statedef 310]')[1], original.split('[Statedef 310]')[1])
+        self.assertEqual(out.count('command = "uppercut"'), 1)
+        probe = out.split('BOP8 compare 310]')[1].split('BOP8 use')[0]
+        for text in ('Power >= 800', 'trigger1 = Var(2) = 1', 'trigger2 = Var(2) = 3',
+                     'trigger2 = NumHelper(901) = 0', 'P2BodyDist X', 'Map(bop8_previous)'):
+            self.assertIn(text, probe)
+        self.assertNotIn('MoveContact', probe)
+        self.assertNotIn('command', probe)
+
+    def test_refuse_ambiguous_cpu_entry(self):
+        for gate in ('command = "x" || Power > 500', 'command = "debug"',
+                     'command = "x" && (Var(5) := 1)', 'command = "x" && MoveHit'):
+            report, out = self.compile_routes('test', f"""[Statedef -1]
+[State -1, special]
+type = ChangeState
+triggerall = {gate}
+trigger1 = Ctrl
+value = 300
+[Statedef -2]
+[Statedef 300]
+[State 300]
+type = HitDef
+trigger1 = 1
+attr = S, NA
+""")
+            self.assertEqual(report['alternatives'], [])
+            self.assertNotIn('BOP8 compare', out)
+
+    def test_missing_state_redirect_is_pack_local(self):
+        script = """[Statedef -1]
+[State -1, step]
+type = ChangeState
+trigger1 = Ctrl
+value = 300
+[Statedef 30099]
+"""
+        self.assertIn('value = 30099', self.compile_routes('sagat', script)[1])
+        self.assertEqual(self.compile_routes('other', script)[1], script)
+        complete = script + '[Statedef 300]\n'
+        self.assertEqual(self.compile_routes('sagat', complete)[1], complete)
+
+    def test_adult_toshiro_requires_bankai_and_full_price(self):
+        body = """type = ChangeState
+triggerall = !var(2)=2
+triggerall = power >= 1500
+trigger1 = ctrl
+value = 190000
+"""
+        fixed = bop['bop_repair_controller']('toshiro', -2, body, {190000})
+        self.assertIn('Var(2) = 1', fixed)
+        self.assertIn('Power >= 2000', fixed)
+        self.assertEqual(body, bop['bop_repair_controller']('toshiro', -1, body, {190000}))
+
+    def test_neji_hit_sounds_keep_their_form_gate(self):
+        for comparison in ('!=', '='):
+            script = ('[Statedef 5010]\n[State 0, PlaySnd]\ntype = PlaySnd\n'
+                      f'trigger1 var(0) {comparison} 55\ntrigger1 = time = 1\nvalue = 5000,1\n')
+            _, out = self.compile_routes('neji_gabrieldra', script)
+            self.assertIn(f'trigger1 = var(0) {comparison} 55', out)
+            self.assertIn('trigger1 = time = 1', out)
+
+    def test_transformation_meter_probe_is_advisory(self):
+        profile = {'form': [800]}
+        script = """[Statedef -2]
+[State -2, BOP40 eligible form 800]
+type = MapSet
+triggerall = Power >= 1000-Var(2)*500
+triggerall = Var(2) < 2
+trigger1 = Ctrl
+map = "bop40_eligible_800"
+value = (GameTime + 1)
+[Statedef 800]
+"""
+        report, out = self.compile_routes('goku_dbs', script, profile)
+        self.assertEqual(report['discounts'], {800: 500})
+        self.assertEqual(profile['objectiveCosts'], {800: 1000})
+        self.assertEqual(out.count('Power >= 1000-Var(2)*500'), 1)
+        self.assertEqual(out.count('Var(2) < 2'), 2)
+        self.assertIn('value = Map(bop40_clock)', out)
+        ambiguous = script.replace('*500', '*500 || Var(3) = 1')
+        self.assertEqual(self.compile_routes('goku_dbs', ambiguous)[1], ambiguous)
+
+    def test_awakening_keeps_native_windup(self):
+        body = """
+type = ChangeState
+triggerall = Var(2) = 0
+triggerall = Life < LifeMax / 2
+triggerall = Power = 3000
+triggerall = command = "s"
+trigger1 = StateType != A
+trigger1 = Ctrl
+value = 550
+"""
+        profile = dict(form=[], commandFallback=[], catalog=[], expansionTuned=True)
+        routes = bop['bop8_forms']('konan_frak20', {550, 552}, {550: [(None, '', body)]}, profile)
+        out, count = bop['bop40_rank_block']('[Statedef -2]\n' + ''.join(routes), profile)
+        self.assertEqual(count, 1)
+        self.assertIn('BOP40 execute form 550', out)
+        self.assertIn('BOP40 ready form 550', out)
+        self.assertIn('Life < LifeMax / 2', out)
+        self.assertIn('Var(2) = 0', out)
+        self.assertIn('Power = 3000', out)
+        self.assertNotIn('value = 552', out)
+
     def test_fighter_art_lz5(self):
         decode = bop['fighter_art']()['lz5_pixels']
         # Four short copies, including a recycled two-byte distance.
