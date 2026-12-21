@@ -1,0 +1,25 @@
+Fighter,Opponent,Ticks,End HP,Opponent HP,Longest borrowed state sequence,Distinct,entries,rapid,special,super,charge,counter,form,Starts,Repeats,Distinct specials and supers,Most frequent technique state,Uses
+whitebeard,kaido,9864,2095,0,33,23,100,1,14,10,14,0,0,20,3,10,33200,6
+kaido,whitebeard,9864,0,2095,188,23,48,0,2,0,6,0,2,25,6,1,4255,2
+genos,master_roshi_definitive,14159,1095,0,75,29,355,0,6,24,4,0,0,166,4,6,1200,18
+master_roshi_definitive,genos,14159,0,1095,40,16,145,3,59,1,14,0,0,82,13,5,300,25
+ichigo,gojo,12192,2084,0,348,46,103,0,41,1,11,0,1,59,2,15,15200,8
+gojo,ichigo,12192,0,2084,114,41,77,0,25,13,15,8,2,46,2,16,255,12
+sanji,jinbei_pintax,13249,2537,0,53,40,172,0,10,1,7,6,1,44,6,9,12500,2
+jinbei_pintax,sanji,13249,0,2537,194,22,126,0,24,0,10,0,0,71,10,8,1300,15
+luffy,mihawk,14400,3216,792,0,68,137,1,16,6,9,3,2,64,1,17,70437,4
+mihawk,luffy,14400,792,3216,285,23,111,0,13,8,10,0,1,68,5,7,99670,7
+rayleigh,ace,14400,1315,2365,187,22,96,0,13,5,4,0,0,53,5,6,1600,5
+ace,rayleigh,14400,2365,1315,0,25,137,0,19,14,14,0,0,87,1,7,3000,7
+gaara_g6,naruto,14400,3695,128,10,35,108,0,10,16,25,0,1,48,3,12,3410,6
+naruto,gaara_g6,14400,128,3695,197,53,103,0,23,5,13,0,4,54,5,16,670,10
+sakura_damaylor,raikage_a_konn12,13413,0,3679,114,19,53,0,3,7,7,0,0,26,7,6,1500,3
+raikage_a_konn12,sakura_damaylor,13413,3679,0,0,28,135,0,40,1,24,0,1,63,1,7,1500,11
+piccolo_planeptune,vegeta,11879,0,3224,150,34,101,0,13,3,12,0,0,44,3,7,400,6
+vegeta,piccolo_planeptune,11879,3224,0,35,56,102,0,29,11,17,0,4,44,1,19,400,12
+sengoku,ichigo_mugetsu,10295,0,3189,29,18,72,0,5,13,11,0,0,32,3,5,210,10
+ichigo_mugetsu,sengoku,10295,3189,0,0,17,101,0,41,0,25,0,0,65,4,9,620,17
+grimmjow_petamynx,kratos,14400,1009,3245,318,38,99,1,12,3,12,0,0,52,4,9,460,3
+kratos,grimmjow_petamynx,14400,3245,1009,164,57,143,0,42,24,9,0,0,82,3,28,1200,6
+sukuna_shibuya,sasuke_akatsuki_kimisei,14400,3186,688,7,64,269,0,92,4,7,5,0,79,11,24,10200,26
+sasuke_akatsuki_kimisei,sukuna_shibuya,14400,688,3186,763,21,85,0,1,4,18,0,0,65,8,4,1250,2

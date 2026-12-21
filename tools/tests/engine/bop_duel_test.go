@@ -356,6 +356,11 @@ func playDuel(t *testing.T, pair [2]*Char, limit int) {
 		}
 		duelFrame(&sys)
 		for j, c := range pair {
+			if i%60 == 0 || i == limit-1 || c.life <= 0 || pair[1-j].life <= 0 {
+				p := &bop29Memo[j].plan
+				v := &p.duel.stagger
+				fmt.Println("DUEL10", i, j, p.exchange.clock, p.duel.intent, v.pursuits, v.repels, v.breaks)
+			}
 			drawings[j].observe(c, i, j)
 			d := recordDuel(c, j)
 			pos := float64(d.X) + float64(d.Y)

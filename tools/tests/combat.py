@@ -117,6 +117,19 @@ value = floor(floor(pi) * (floor(e)))
             poses = {tuple(row[:2]) for row in json.loads(atlas.read_text())['frames']}
             self.assertTrue(set(entries.values()) <= poses, key)
 
+    def test_duel_openings_and_pressure(self):
+        api = runpy.run_path(str(Path(__file__).with_name('duels.py')))
+        player = api['Player']()
+        events = [(200, 0, 131072), (201, 0, 131072), (200, 1, 131072), (200, 0, 131072), (150, 0, 65536)]
+        for tick, (state, owner, move) in enumerate(events):
+            player.record(f'AT {tick} 0 {state} 1 0 4000 0 [0 0 0] false {move}  0 {owner}'.split(' '))
+        self.assertEqual([player.counts[k] for k in ('starts', 'repeats', 'blocks')], [2, 1, 1])
+        pairs = list(api['schedule'](False, pairs_only=True))
+        self.assertEqual(len(pairs), 102)
+        self.assertEqual({k for a, b, _ in pairs for k in (a, b)}, set(api['roster']()))
+        for a, b in api['PRESSURE']:
+            self.assertTrue({a, b} <= set(api['roster']()))
+
     def test_draw_trace_counts_ticks_by_cause(self):
         player = runpy.run_path(str(Path(__file__).with_name('duels.py')))['Player']()
         for row in ('DRAW 0 0 0 0 0 0 0 false', 'DRAW 10 0 1000 6 -1 -1 0 false',
@@ -201,7 +214,9 @@ triggerall = Time = 280
         self.assertIn('crun == c && r < 0 && bopDeferOpener', commands.read_text())
         self.assertIn('crun == c && bopDeferOpener', commands.read_text())
         self.assertIn('bopFootwork(char, &buttons)', inputs.read_text())
-        self.assertTrue((self.root / 'bop_exchange.go').is_file())
+        for script in ('bop_exchange.go', 'bop_duel.go', 'bop_momentum.go'):
+            self.assertTrue((self.root / script).is_file())
+        self.assertEqual(bop['BOP29_GO'].count('bopResolveDuels(s)'), 1)
 
     def test_ground_motion_ignores_roster_scale(self):
         for axis in 'xy':

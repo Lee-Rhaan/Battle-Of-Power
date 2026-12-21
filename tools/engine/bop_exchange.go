@@ -90,7 +90,7 @@ func bopCPUPlan(c *Char) *bopStrategy {
 
 func (p *bopStrategy) shouldWait(n int32) bool {
 	x := &p.exchange
-	if x.response > 0 || x.repeat(n) {
+	if x.response > 0 || x.repeat(n) || p.duel.opening.recovering(n, x.clock) {
 		return true
 	}
 	// A failed, direct close attack shouldn't outrank walking into range.
@@ -106,15 +106,35 @@ func (p *bopStrategy) shouldWait(n int32) bool {
 	return false
 }
 
+// The Shukaku stance has its own neutral controls in -3. Its standing,
+// forward and backward states deliberately leave the engine Ctrl flag off.
+// Do not relax the control check for other form states or internal chains.
+func bopShukakuNeutral(c *Char) bool {
+	switch c.ss.no {
+	case 3401, 3420, 3421:
+		return bop30Key(c) == "gaara_g6" && c.ss.moveType == MT_I
+	}
+	return false
+}
+
 // Called after the controller has evaluated its exact destination, before
 // any animation, ctrl or state changes. Returning false to the interpreter
 // lets the next legal command compete in the same pass.
 func bopDeferOpener(c *Char, n int32) bool {
-	if c.minus < -3 || c.minus > -1 || n <= 0 || c.ss.moveType != MT_I {
+	if c.minus < -3 || c.minus > -1 || n <= 0 {
 		return false
 	}
 	p := bopCPUPlan(c)
 	if p == nil {
+		return false
+	}
+	// Some packs dispatch an independent technique from a negative
+	// controller while the previous normal is still in startup. Ctrl and
+	// neutral-only rest gates do not cover this input path.
+	if p.finisher.deferCancel(c, n, p.exchange.clock) {
+		return true
+	}
+	if c.ss.moveType != MT_I {
 		return false
 	}
 	kind := bop29Profile(c.gi().def, n)
@@ -124,17 +144,25 @@ func bopDeferOpener(c *Char, n int32) bool {
 	}
 	// A later negative controller can otherwise replace the first choice
 	// before its StateDef runs (and before it pays meter).
+	return p.deferChoice(c, kind, n, attack)
+}
+
+func (p *bopStrategy) deferChoice(c *Char, kind string, n int32, attack bool) bool {
 	if c.stchtmp && p.commitTick == sys.matchTime && p.committed == c.ss.no {
 		return true
 	}
 	if !c.ctrl() {
 		// Native dash cancels can restart pressure before the opponent stands.
-		return attack && p.exchange.response > 0 && (c.ss.no == 100 || c.ss.no == 60 || c.ss.no == 21)
+		dash := c.ss.no >= 100 && c.ss.no <= 110 || c.ss.no == 60 || c.ss.no == 21
+		return attack && (dash || bopShukakuNeutral(c)) && (p.exchange.response > 0 || p.duel.opening.recovering(n, p.exchange.clock))
+	}
+	if p.duel.hold(p, kind, n, attack) {
+		return true
 	}
 	if kind == "charge" && (p.exchange.threat > 0 || p.exchange.distance < 65) {
 		return true
 	}
-	if attack {
+	if attack && kind != "counter" && kind != "form" && kind != "mobility" {
 		if p.shouldWait(n) {
 			return true
 		}
@@ -147,22 +175,33 @@ func bopDeferOpener(c *Char, n int32) bool {
 // Only replace the randomly held direction. Button inputs, player commands,
 // charge releases, air control and the fighter's own AI are left intact.
 func bopFootwork(c *Char, buttons *[14]bool) {
-	if !c.ctrl() || c.ss.moveType != MT_I || c.ss.stateType != ST_S ||
-		c.inGuardState() || c.hitPause() || c.pauseBool {
+	if (!c.ctrl() || c.ss.moveType != MT_I) && !c.inGuardState() || (c.ss.stateType != ST_S && c.ss.stateType != ST_C) ||
+		c.hitPause() || c.pauseBool {
 		return
 	}
 	p := bopCPUPlan(c)
 	if p == nil {
 		return
 	}
-	x := &p.exchange
-	roll := p.mix(17, x.clock)
-	dir := x.direction(roll)
+	dir := p.footworkDirection(c)
 	if dir == 0 {
 		return
 	}
 	right := c.facing*float32(dir) > 0
-	buttons[0], buttons[1], buttons[2], buttons[3] = false, false, !right, right
+	buttons[0], buttons[1], buttons[2], buttons[3] = false, p.duel.intent == bopCover && p.duel.guardLow, !right, right
+}
+
+func (p *bopStrategy) footworkDirection(c *Char) int {
+	if p.duel.intent != bopNeutral && (!c.inGuardState() || p.duel.intent == bopCover) {
+		if dir := p.duel.direction(); dir != 0 {
+			return dir
+		}
+	}
+	if c.inGuardState() || c.ss.stateType != ST_S {
+		return 0
+	}
+	x := &p.exchange
+	return x.direction(p.mix(17, x.clock))
 }
 
 func (x *bopExchange) direction(roll int32) int {
@@ -179,4 +218,43 @@ func (x *bopExchange) direction(roll int32) int {
 		return -1
 	}
 	return 0
+}
+
+// Keep the most recent substantial technique across normal attacks, helper
+// spawns and opponent turns. An intervening technique rotates the choice.
+type bopFinisher struct {
+	state, last, run int32
+	active           bool
+}
+
+func (f *bopFinisher) observe(n int32, kind string, t int32) {
+	if kind != "super" && (kind != "special" || n < 1000) {
+		f.active = false
+		return
+	}
+	if !f.active || f.state != n {
+		f.run = bopSequence(n == f.state && t-f.last < 720, f.run)
+	}
+	f.active, f.state, f.last = true, n, t
+}
+
+func (f *bopFinisher) deferCancel(c *Char, n, t int32) bool {
+	// The walk takes 1000 on entry. Its two AI commands check 500 and
+	// omit Ctrl, so they can continually drain a half bar during a string.
+	walk := n == 33200 && bop30Key(c) == "whitebeard"
+	if walk && (c.getPower() < 1000 || c.ss.moveType == MT_H) {
+		return true
+	}
+	if f.state != n || f.active {
+		return false
+	}
+	if walk {
+		return t-f.last < 600
+	}
+	// Keep real hit confirms and guard cancels. The normal script still
+	// decides if, when and how an alternative move can start.
+	if c.ss.moveType != MT_A || c.moveContact() != 0 {
+		return false
+	}
+	return t-f.last < min(540, 180*f.run)
 }

@@ -29,6 +29,9 @@ func TestMatchBorrowedReaction(t *testing.T) {
 	draw(mapped)
 	archive.sprites[[2]uint16{5032, 20}] = exact
 	draw(exact)
+	pose.frames[0].Group, pose.frames[0].Number = 5120, 0
+	air.anims[5120] = air.anims[5030]
+	draw(mapped)
 	for _, group := range []int32{-1, 16383, 3000} {
 		pose.frames[0].Group = group
 		draw(nil)

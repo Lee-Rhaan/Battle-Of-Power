@@ -118,25 +118,32 @@ x = ifelse(command = "holdfwd", 2.6, ifelse(command = "holdback", -1.9, 0))
 [State 13601, Brace]
 type = ChangeState
 trigger1 = !AILevel && command = "y"
-trigger2 = AILevel && P2MoveType = A && P2BodyDist X < 100 && random < 220
+trigger2 = AILevel && PrevStateNo != 13605 && P2MoveType = A && P2BodyDist X < 100 && random < 220
 value = 13605
 
 [State 13601, Belly check]
 type = ChangeState
 trigger1 = !AILevel && command = "a"
 trigger2 = AILevel && time >= 5 && P2BodyDist X < 90
+trigger2 = PrevStateNo != 13602 && P2StateType != L
 value = 13602
 
 [State 13601, Rolling charge]
 type = ChangeState
 trigger1 = !AILevel && command = "b"
 trigger2 = AILevel && time >= 10 && P2BodyDist X >= 220
+trigger2 = PrevStateNo != 13608 || time >= 25
+trigger3 = AILevel && time >= 12 && PrevStateNo = 13604 && P2BodyDist X = [90,220)
 value = 13603
 
 [State 13601, Cannonball]
 type = ChangeState
 trigger1 = !AILevel && command = "c"
 trigger2 = AILevel && time >= 8 && P2BodyDist X = [90,220)
+trigger2 = PrevStateNo != 13604
+; Follow a close belly check with the longer windup instead of looping
+; the check every time TankMan returns to his idle stance.
+trigger3 = AILevel && time >= 8 && PrevStateNo = 13602 && P2BodyDist X < 90
 value = 13604
 
 [Statedef 13602]

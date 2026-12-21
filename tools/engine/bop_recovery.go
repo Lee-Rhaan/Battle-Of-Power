@@ -242,7 +242,9 @@ func (a *Animation) bopReactionSprite(group, number int32) *Sprite {
 	if group == 5 && number == 97 && len(a.frames) == 1 && a.frames[0].Yoffset == 17 {
 		group = 5030
 	}
-	if group < 5000 || group > 5089 && group != 5100 && group != 5200 {
+	// Grimmjow's tumbling victim action requests 5120,0 with a 270
+	// degree rotation. Look up the victim's own get-up drawing first.
+	if group < 5000 || group > 5089 && group != 5100 && group != 5120 && group != 5200 {
 		// Custom transformations can deliberately supply a helper instead.
 		return nil
 	}

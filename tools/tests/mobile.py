@@ -269,6 +269,12 @@ def check_menu(page):
     page.evaluate("BOP29Event('super','',1,3000)")
     assert page.locator('.cinema-flash.cut-in strong').text_content() == 'Pain'
     page.evaluate("BOP29Event('clash','',1,0)")
+    # Consecutive calls share a 360 ms HUD cooldown. A pursuit has a
+    # movement trail only and must not replace either fighter's call.
+    for kind, side, cost, title in [('pushBlock', 1, 250, 'Push block'), ('breakAway', 2, 500, 'Breakaway')]:
+        page.wait_for_timeout(400)
+        page.evaluate("([k,s,v]) => {BOP29Event(k,'',s,v);BOP29Event('pursuit','',s,0)}", [kind, side, cost])
+        assert page.locator('.live-call').nth(side - 1).text_content() == title
     assert page.locator('.live-count').all_text_contents() == ['2', '1']
     assert page.locator('.live-hits').first.inner_text() == '3 HITS'
     assert page.evaluate("liveData[2]=9;liveData[23]=145;liveData[31]=2;drawScore()")
