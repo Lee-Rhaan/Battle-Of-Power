@@ -24,6 +24,193 @@ class CombatTests(unittest.TestCase):
         result = compiler['FighterRoutes'](key, [self.script], profile or {}, bop).compile()
         return result, self.script.read_bytes().decode('latin1')
 
+    def test_scaled_life_preserves_pose_timing(self):
+        script = """[Statedef -3]
+[State -3, change]
+type = changeanim
+triggerall = !ishelper
+trigger1 = sysfvar(4) = 0
+trigger2 = (floor((floor(pi) + 248.5 * floor(e))/0.5)) != const(data.life)
+trigger2 = animelemtime(animelemno(0) +1) < 0
+trigger3 = const(data.power) != 3000
+value = floor(floor(pi) * (floor(e)))
+"""
+        expected = script.splitlines(keepends=True)
+        expected[5] = 'trigger2 = 4000 != Const(Data.Life)\n'
+        for key in ('genos', 'neji_babydesu'):
+            _, fixed = self.compile_routes(key, script)
+            self.assertEqual(fixed, ''.join(expected))
+            self.assertEqual(self.compile_routes(key, fixed)[1], fixed)
+            helper = script.replace('!ishelper', 'ishelper')
+            self.assertEqual(self.compile_routes(key, helper)[1], helper)
+            different = script.replace('floor(floor(pi) * (floor(e)))', '6')
+            self.assertEqual(self.compile_routes(key, different)[1], different)
+        self.assertEqual(self.compile_routes('neji_gabrieldra', script)[1], script)
+
+    def test_missing_pose_preserves_frame(self):
+        compiler = runpy.run_path(str(Path(bop['__file__']).with_name('combat_routes.py')))
+        repair = compiler['repair_poses']
+        frame = '  1, 82, -7, 13, 175, H, A ; hold\r\n'
+        script = '[Begin Action 3001]\r\nClsn1: 0\r\n-1,82,0,0,40\r\n' + frame + '[Begin Action 10]\r\n' + frame
+        sizes = {(2, 82): (45, 98)}
+        fixed = repair('aizen', script, sizes)
+        self.assertEqual(fixed, script.replace('1, 82', '2, 82', 1))
+        self.assertEqual(repair('aizen', fixed, sizes), fixed)
+        self.assertEqual(repair('aizen', script, {}), script)
+        self.assertEqual(repair('aizen', script, {**sizes, (1, 82): (40, 90)}), script)
+        self.assertEqual(repair('aizen_mounir', script, sizes), script)
+        for key, entries in compiler['POSE_REPAIRS'].items():
+            atlas = Path(bop['__file__']).parent / 'engine/motion' / key / 'atlas.json'
+            poses = {tuple(row[:2]) for row in json.loads(atlas.read_text())['frames']}
+            self.assertTrue(set(entries.values()) <= poses, key)
+
+    def test_draw_trace_counts_ticks_by_cause(self):
+        player = runpy.run_path(str(Path(__file__).with_name('duels.py')))['Player']()
+        for row in ('DRAW 0 0 0 0 0 0 0 false', 'DRAW 10 0 1000 6 -1 -1 0 false',
+                    'DRAW 24 0 1000 1000 -2 -2 0 false', 'DRAW 25 0 5000 1205 -2 -2 1 false',
+                    'DRAW 30 0 5000 1205 -1 -1 1 true'):
+            player.draw(row.split())
+        player.finish_drawing(38)
+        self.assertEqual(player.poses, {(0, 0)})
+        self.assertEqual(player.counts, dict(unexpected6=14, blank=14, unresolved=1, borrowed=5, hidden=8))
+
+    def test_only_matching_frog_helper_covers_borrowed_image(self):
+        player = runpy.run_path(str(Path(__file__).with_name('duels.py')))['Player']()
+        for i, opponent in enumerate(('jiraiya', 'guy', 'jiraiya')):
+            player.draw(f'DRAW {i} 1 1685 16384 -2 -2 0 false'.split())
+            helper = 1610 if i < 2 else 16001
+            player.layer(f'LAYER {i} 1 {helper} 16312 16312 0'.split(), opponent)
+        player.finish_drawing(3)
+        self.assertEqual(player.counts, dict(borrowed=3, replacement=1))
+
+    def test_live_damage_repairs(self):
+        cases = [('zoro_wano', 623, 'HitDef', '85, 40', '26, 8'),
+                 ('zoro_wano', 643, 'HitDef', '85, 40', '26, 8'),
+                 ('abyss_rugal', 36001, 'Projectile', '42, 26', '11, 4')]
+        for key, state, action, damage, expected in cases:
+            script = f"""[Statedef {state}]
+[State 0, Continuous]
+type = {action}
+trigger1 = time%7=0
+projhits = 100
+damage = {damage}
+[State 0, Final]
+type = HitDef
+trigger1 = time>=241
+damage = 17, 10
+"""
+            result, fixed = self.compile_routes(key, script)
+            self.assertEqual(result['repairs'], 1)
+            self.assertIn('damage = ' + expected, fixed)
+            self.assertIn('damage = 17, 10', fixed)
+            self.assertEqual(self.compile_routes('genos', script)[1], script)
+            self.assertEqual(self.compile_routes(key, fixed)[1], fixed)
+
+    def test_shunsui_contact_cancel(self):
+        for state in (210, 300):
+            script = f"""[Statedef {state}]
+[State 0, Slash]
+type = ChangeState
+triggerall = movecontact
+trigger1 = ailevel
+trigger2 = roundstate = 2 && ailevel > 0 && random < 200
+trigger2 = p2bodydist x < 39
+value = 200
+"""
+            _, fixed = self.compile_routes('shunsui', script)
+            self.assertEqual(fixed, script.replace('trigger1 = ailevel', 'trigger1 = 0'))
+            human = script.replace('trigger1 = ailevel', 'trigger1 = !ailevel')
+            self.assertEqual(self.compile_routes('shunsui', human)[1], human)
+
+    def test_finishing_damage_once(self):
+        script = """[Statedef 3001]
+[State 0, Finish]
+type = TargetLifeAdd
+triggerall = NumTarget && !target,ishelper
+triggerall = time >= 280
+trigger1 = TIME%2
+value = -420
+triggerall = Time = 280
+"""
+        _, fixed = self.compile_routes('ichigo_fullbring_bankai', script)
+        self.assertIn('trigger1 = Time = 280', fixed)
+        self.assertIn('persistent = 0', fixed)
+        self.assertIn('triggerall = NumTarget && !target,ishelper', fixed)
+        normal = script.replace('-420', '-6')
+        self.assertEqual(self.compile_routes('ichigo_fullbring_bankai', normal)[1], normal)
+
+    def test_command_hook_anchors(self):
+        commands = self.root / 'bytecode.go'
+        commands.write_text('crun.changeState(v, a, ctrl, ffx)\ncrun.selfState(v, a, r, ctrl, ffx)')
+        inputs = self.root / 'input.go'
+        inputs.write_text('buttons = sys.aiInput[idx].Buttons()')
+        bop['patch_exchange'](self.root)
+        self.assertIn('crun == c && r < 0 && bopDeferOpener', commands.read_text())
+        self.assertIn('crun == c && bopDeferOpener', commands.read_text())
+        self.assertIn('bopFootwork(char, &buttons)', inputs.read_text())
+        self.assertTrue((self.root / 'bop_exchange.go').is_file())
+
+    def test_ground_motion_ignores_roster_scale(self):
+        for axis in 'xy':
+            script = f"""[Statedef -2]
+[State 0, VelSet]
+type = VelSet
+trigger1 = const (size.{axis}scale) != 1
+trigger1 = 1
+{axis} = 30-random%60
+"""
+            _, fixed = self.compile_routes('minato_armor_broken', script)
+            self.assertIn('triggerall = 0', fixed)
+            self.assertEqual(self.compile_routes('minato_armor_broken', fixed)[1], fixed)
+            original = script.replace('30-random%60', '2')
+            self.assertEqual(self.compile_routes('minato_armor_broken', original)[1], original)
+
+    def test_sand_wave_has_an_exit_when_interrupted(self):
+        script = """[Statedef 1202]
+[State 0, Sand Wave]
+type = ChangeState
+trigger1 = time = 200 && numhelper(1211) = 1
+value = 1206
+ctrl = 1
+"""
+        _, fixed = self.compile_routes('gaara_kimisei', script)
+        self.assertIn('trigger1 = Time >= 200', fixed)
+        self.assertIn('value = IfElse(NumHelper(1211) > 0, 1206, 0)', fixed)
+        self.assertIn('ctrl = 1', fixed)
+
+    def test_orochi_ordinary_guard_flags(self):
+        script = """[Statedef 300]
+[State 0, Column]
+type = Projectile
+trigger1 = Time = 1
+;guardflag = MA
+damage = 5, 3
+"""
+        _, fixed = self.compile_routes('orochi_bluerose', script)
+        self.assertEqual(fixed, script.replace(';guardflag', 'guardflag'))
+        throw = script.replace('Statedef 300', 'Statedef 1300')
+        self.assertEqual(self.compile_routes('orochi_bluerose', throw)[1], throw)
+
+    def test_miss_only_recovery(self):
+        cases = [('goku_dbs', 25602, 30, 50), ('as_nodt', 3602, 15, 0)]
+        for key, state, tick, recovery in cases:
+            hit = f"""[Statedef {state}]
+[State 0, On hit]
+type = ChangeState
+trigger1 = MoveHit && Time = {tick}
+value = {state+1}
+"""
+            miss = f"""[State 0, Miss]
+type = ChangeState
+trigger1 = time = {tick}
+value = {state}
+"""
+            _, fixed = self.compile_routes(key, hit + miss)
+            self.assertTrue(fixed.startswith(hit))
+            self.assertIn('triggerall = !MoveHit', fixed)
+            self.assertIn(f'value = {recovery}\n', fixed)
+            self.assertIn('ctrl = 1', fixed)
+
     def test_neutral_openings_preserve_command_groups(self):
         original = """[Statedef -1]
 [State -1, uppercut]

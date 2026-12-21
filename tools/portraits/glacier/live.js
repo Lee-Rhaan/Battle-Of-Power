@@ -108,11 +108,107 @@ function packMotion(blob,signal){
   try{worker.postMessage(blob);}catch{cancel();}
  });
 }
-function decodeMotion(blob,signal){
- const result=queue.then(()=>signal.aborted?null:packMotion(blob,signal)).catch(()=>null);
+// The same 74 rectangles serve 138 sprite IDs. Keep registration tied to
+// these exact exports. Coordinates refer to the original page before cropping.
+// Each tuple gives crown x/y, signed width, rotation and optional occlusion
+// line in the stance sheet (shorter behind raised arms, longer over the chest).
+const roshiPages=[
+ 'master_roshi_definitive-motion-0-a6ed2a5d56620fd2.webp',
+ 'master_roshi_definitive-motion-1-7ea84726f477928e.webp'
+];
+const roshiAnchors=[
+ [
+  [125,4,57,6,139],[388,4,57,2,139],[562,4,57,-4],[824,11,44,-6],
+  [1072,4,57,2],[1309,4,57,0],[1541,4,57,0],[1717,4,57,0],
+  [159,270,57,0],[389,270,57,0],[599,273,55,-8],[778,270,57,0],
+  [992,270,69,0],[1223,312,57,9],[1465,273,67,10],[1721,270,67,5],
+  [142,539,62,0],[397,539,57,0],[633,536,64,-7],[906,536,71,0],
+  [1143,536,60,0],[1357,601,46,0],[1582,608,46,0],[1784,539,53,0],
+  [151,802,62,0],[418,805,-55,7,116],[615,802,53,0],[754,802,53,0],
+  [951,802,67,-6],[1221,805,80,-6,164],[1396,805,53,0,164],[1570,805,55,0,164],
+  [1738,805,53,0,164],[100,1071,55,0,164],[279,1317,44,177],[498,1080,57,18],
+  [833,1069,67,0],[1078,1069,62,0],[1305,1069,55,-3],[1589,1069,62,0],
+  [133,1335,57,0],[401,1335,57,0],[667,1335,57,0],[933,1335,57,0],
+  [1202,1335,57,0],[1479,1335,57,0],[23,1688,44,-81],[394,1591,48,0,102],
+  [658,1591,48,0,102],[924,1591,46,0],[1307,1702,-41,84],[1458,1592,46,0,102]
+ ],
+ [
+  [138,6,53,0],[401,5,55,0],[670,5,55,0],[828,162,51,-72],
+  [1195,5,53,10],[1472,5,53,0],[25,356,41,-96],[372,281,42,0,112],
+  [557,334,37,-85],[924,245,46,0,100],[1250,257,55,0],[1460,244,46,0,164],
+  [122,461,46,0,106],[376,469,40,0,106],[641,461,46,0],[890,499,36,0,103],
+  [1167,460,41,0,106],[1536,477,52,13],[108,663,41,0],[487,678,50,15],
+  [622,662,37,0,120],[25,892,39,-82]
+ ]
+];
+function drawRoshi(image,page,ref){
+ const canvas=document.createElement('canvas');
+ canvas.width=image.width;canvas.height=image.height;
+ const ctx=canvas.getContext('2d');
+ ctx.imageSmoothingQuality='high';
+ ctx.drawImage(image,0,0);
+ const face=new Path2D('M101 76 Q99 47 123 46 Q145 44 151 67 L157 66 L153 77 L160 76 L157 90 L148 94 Q163 95 165 111 L155 108 Q165 124 155 145 Q125 139 122 113 L115 126 Q100 119 96 102 L104 95 Q96 87 101 76 Z');
+ const chest=new Path2D(face);
+ chest.moveTo(107,106);
+ chest.bezierCurveTo(135,119,151,106,154,123);
+ chest.bezierCurveTo(153,145,144,161,122,161);
+ chest.bezierCurveTo(111,159,96,134,107,106);
+ chest.closePath();
+ for(const [x,y,width,angle,cut=146] of roshiAnchors[page]){
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.rotate(angle*Math.PI/180);
+  ctx.scale(width/57,Math.abs(width)/71);
+  ctx.translate(-127,-45);
+  ctx.clip(cut>146?chest:face);
+  ctx.drawImage(ref,96,45,71,cut-45,96,45,71,cut-45);
+  ctx.restore();
+ }
+ return canvas;
+}
+
+async function motionImage(blob){
+ const image=new Image();
+ image.src=URL.createObjectURL(blob);
+ try{await image.decode();}finally{URL.revokeObjectURL(image.src);}
+ return image;
+}
+async function motionLayer(blob,file,signal){
+ const index=roshiPages.indexOf(file);
+ if(index<0)return null;
+ try{
+  const url='bop-ui/cels/master_roshi_definitive-0-6bd24e9fa9bf21f9.webp';
+  const response=await fetch(url,{signal});
+  if(!response.ok)return null;
+  const [image,face]=await Promise.all([motionImage(blob),motionImage(await response.blob())]);
+  if(!signal.aborted)return drawRoshi(image,index,face);
+ }catch{
+  // Older offline installs may only have the base pages.
+ }
+ return null;
+}
+async function packLayer(blob,layer,signal){
+ if(signal.aborted)return null;
+ if(!layer)return packMotion(blob,signal);
+ const bitmap=await createImageBitmap(layer);
+ try{return signal.aborted?null:await packMotion(bitmap,signal);}
+ finally{bitmap.close();}
+}
+function decodeMotion(blob,layer,signal){
+ const result=queue.then(()=>packLayer(blob,layer,signal)).catch(()=>null);
  // The queue must not retain the last decoded sheet after a match.
  queue=result.then(()=>undefined);
  return result;
+}
+function canvasPage(page,image){
+ page.naturalWidth=image.width;
+ page.naturalHeight=image.height;
+ page.pixels=(x,y,w,h)=>{
+  const canvas=document.createElement('canvas');
+  canvas.width=w;canvas.height=h;
+  canvas.getContext('2d').drawImage(image,x,y,w,h,0,0,w,h);
+  return canvas;
+ };
 }
 async function loadMotion(page,file){
  try{
@@ -123,7 +219,8 @@ async function loadMotion(page,file){
    if(!response.ok)return;
    blob=await response.blob();
   }
-  const packed=await decodeMotion(blob,signal);
+  const layer=await motionLayer(blob,file,signal);
+  const packed=await decodeMotion(blob,layer,signal);
   if(signal.aborted)return;
   if(packed){
    page.pixels=(x,y,w,h)=>motionPixels(packed,x,y,w,h);
@@ -131,17 +228,7 @@ async function loadMotion(page,file){
    page.naturalHeight=packed.height;
   }else{
    // Older browsers without worker canvas support still upload only a pose.
-   const image=new Image();
-   image.src=URL.createObjectURL(blob);
-   try{await image.decode();}finally{URL.revokeObjectURL(image.src);}
-   page.naturalWidth=image.naturalWidth;
-   page.naturalHeight=image.naturalHeight;
-   page.pixels=(x,y,w,h)=>{
-    const canvas=document.createElement('canvas');
-    canvas.width=w;canvas.height=h;
-    canvas.getContext('2d').drawImage(image,x,y,w,h,0,0,w,h);
-    return canvas;
-   };
+   canvasPage(page,layer||await motionImage(blob));
   }
   page.complete=true;
  }catch{

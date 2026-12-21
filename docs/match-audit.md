@@ -4,6 +4,83 @@
 
 Version 7.8.0 updates the two atlas columns for the [last 30 packs](remaining-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
 
+## Continuous CPU fights in 9.0.0
+
+The [per-fighter comparison](combat-9.csv) covers 305 identical matchup and seed combinations per version. The [longer round results](combat-9-rounds.csv) cover another 102 pairings on v9. Every pack played on both sides in the comparison and at least one longer round. One pack plays twice in each odd-sized pairing pass.
+
+### What changed in a fight
+
+* The CPU measures range in its own coordinate system. At long range it can advance on a charge or prioritize an eligible projectile. It can back away from a sustained threat and give ground after a long juggle. The input adjustment changes standing movement only. Human commands, attack buttons and air movement keep their original input paths.
+* Native CPU commands can choose destinations at runtime. The engine remembers the last four accepted starts, defers an immediate repeat for 36 active ticks and can try another legal command in the same pass. It also avoids repeating a direct miss at the same range. A CPU that has kept a defender in hit or down states for 70 ticks gives them a short opportunity to respond. An answering attack reopens play.
+* A long throw used to lose its target after 720 active ticks, even during a scripted hit sequence. The new check matches the attacker, target, state ownership and active move against reviewed sequences for 20 packs. Normal captures keep their previous limit. Recovery for abandoned targets and extreme positions remains active. An independent 1,700-tick ceiling covers even a broken matched sequence. Both Itachi variants have a scripted release at 1,600.
+* The compiler corrects combat controllers in nine packs and the health checks that hide Genos and Neji. Changes to damage, guard flags, position and miss recovery apply to human players as well. No extra attacks are granted and no form requirements are bypassed.
+
+### Observed behavior
+
+| Measure across the same 305 matchups | v8 | v9 |
+| --- | ---: | ---: |
+| Attack state entries | 21,452 | 19,484 |
+| Returns to the same attack state within 30 ticks | 457 | 101 |
+| Rapid returns per 100 attack entries | 2.13 | 0.52 |
+| Distinct attack states summed across fighters | 5,486 | 5,470 |
+| Special entries | 4,725 | 4,341 |
+| Super entries | 1,235 | 1,170 |
+| Counter entries | 176 | 232 |
+| Charge entries | 2,846 | 3,105 |
+| Form entries | 208 | 236 |
+| Fighters entering a form state | 55 | 64 |
+| Fighters entering a special or super | 203 | 203 |
+
+The biggest improvement was fewer short repeat loops. Genos went from 206 rapid returns to 0, Shunsui from 69 to 7 and Whitebeard from 6 to 0. Shunsui had two branches that skipped the distance and probability checks for returning to slash 200. The comparison also shows fewer total attacks, specials and supers. Some fighters used fewer distinct states.
+
+The longer pass covered 1,264,316 simulation ticks. Of 102 pairings, 51 ended with one fighter at zero HP, one with both at zero, and 50 reached the 14,400-tick limit. The longer pass and targeted replays exposed issues that short checks missed.
+
+* **Minato (Armor Broken) against Rayleigh.** With a non-unit roster scale, two controllers assigned random velocities on both axes. The same matchup went from 349 samples of idle, walk or crouch control more than 25 units from the floor to zero. Neither attack motion nor sprite scale needed changing.
+* **Luffy against Frieza.** The Gear 5 sequence released Frieza from state 73013 before the next impact. The replay reached 73016 and 73019. Itachi (Salah) against Chopper reached the intended release instead of letting Chopper fight during the second half. Master Roshi, Boruto, Sagat and other long captures use the same ownership checks. Tsunade's brief underground movement is allowed only during her paired attack.
+* **Sengoku against Orochi.** Reinstating the original commented-out guard flags on 24 ordinary hit and projectile controllers gave Sengoku a chance to fight back. He entered 27 attack states instead of two and still lost. Orochi keeps his armour and throws.
+* **Other move repairs.** Wano Zoro's multi-cut helpers and Abyss Rugal's 100-hit beam each inflicted excessive damage per contact. Their timing and hit counts stay intact. Fullbring Bankai Ichigo's 420-point finisher required an odd tick and tick 280 simultaneously. It now applies once. Gaara (Kimisei) can exit a sand wave if the required helper disappears. Goku DBS and Äs Nödt recover on a miss and keep their original successful branches.
+
+### Fighter visibility and hit reactions
+
+The first comparison counted attack states even when the fighter vanished mid-move. The follow-up checks the sprite requested on each simulation tick against 354,909 entries in the installed archives. [Visibility by fighter](visibility-9.csv) covers all 203 packs. The harness records hit-pause backups, explicit invisibility, blank AIR elements and missing sprites separately. A missing root drawing needs investigation because a helper can also draw the character.
+
+Across 305 pairings and 2,191,564 fighter ticks, the final visibility pass found zero unresolved own sprites and no unexpected empty action 6. The 890 unresolved borrowed ticks all had a matching Jiraiya transformation helper. The CSV also records 37,011 authored blank ticks and 6,314 explicit hiding ticks. These include moves such as teleports and are outside the automatic failure rule. Each fighter counts once per tick, including hit pauses.
+
+* Genos and Neji (BabyDesu) compared the game's normalized health with their original 1,000 HP. Both switched to an empty action when the comparison failed. Across three seeded fights each, Genos spent 4,869 of 10,800 ticks in the empty action and Neji spent 6,296. The same pairings after the correction recorded zero for both. Their timing checks and effects still use the original rules.
+* A throw can play the attacker's animation with the defender's sprite archive. If a required hit sprite is absent, the engine now looks up a compatible hit drawing in the defender's own actions. Only the displayed image changes. This addresses gaps in sequences such as Hashirama against Nagato and Sagat against Crocodile. Existing sprites, offsets, collision boxes and the attacker's element clock remain intact.
+* The installer corrects 19 absent frame references across ten packs when the replacement exists and the original is missing. These use compatible existing drawings. Akuma's kick also lost the first tick after 73 zero-duration elements. Priming its first image eliminated five single-tick gaps across three fights.
+* Jiraiya's frog technique uses a separate drawing helper. The trace checks the matching helper on each tick that lacks a target sprite. The move previously hit the engine's 720-tick recovery limit. The verified target now reaches the scripted release at helper tick 900. Lost targets and the absolute capture ceiling still have recovery checks.
+* [Master Roshi before and after](roshi-poses.png) shows 12 poses sampled from the browser loader. The enhanced renderer places the face from his existing stance sheet over 74 distinct poses used by 138 sprite IDs. The registration is specific to these two motion pages. It runs during preload. The mobile tests check each pose in both the worker and canvas paths. A missing reference image leaves the original page usable.
+
+The artwork scan checked 54,001 distinct rectangles on 1,091 motion pages. Each had at least 0.5% of its pixels above the renderer's alpha threshold. This detects empty or nearly invisible regions. Assessing the likeness of a face still requires visual review.
+
+The version comparison and longer-round figures above use the original round fixture, including focused replays. That fixture left the winner field at player one during active play, so scripts testing Win or Lose could take a post-round branch early. The visibility pass initializes the field to “no winner” as the game does. In particular this lets Jiraiya's transformation run. Use the same fixture for both sides of a new comparison. Results can differ from the historical tables.
+
+### What the traces establish
+
+The headless test loads both fighters' installed commands, scripts, AIR timings and collision boxes. It advances the engine's character and projectile updates, collision checks, hit pause, helpers, meter, recovery and camera bounds. It uses the illustrated stage geometry at 1280 × 720, AI level 8, and a new WASM instance per matchup. It stops at the first zero HP or the tick budget. Supers can freeze the round timer, so a budget expiry need not be a game timeout.
+
+For this audit the local engine used reconstructed decision tables from installed routes and available profiles. The baseline script and AIR files were verified against the deployed v8 checksums. The comparison uses the same reconstruction on both sides. Focused reruns replace affected traces after fixes. A clean production build can produce different choices. Textureless sprites, silent audio, simplified intro and timer handling mean these traces cannot establish rendering quality, audio sync, mobile performance or tournament behavior.
+
+The comparison counts a new owned state on entry or on return from an opponent's state. Attack entries include attack move types and classified specials and supers. Rapid returns can include intended combos. Repeated hit ticks in one unchanged state count once. Categories come from the engine's move profiles. An entry alone does not establish a successful hit, completed transformation or coverage of every ability. The longer table reports the longest consecutive sequence controlled by an opponent, including pauses.
+
+Five fighters saw no opponent health loss in a short sample, up from four on v8. Sasuke FMS was also shut out by Zangetsu Kuro v2 in the longer run. All six matchups had opponent health loss on a different seed with a 7,200-tick budget. Gaara G6 against Sai G6, Orochi against Sengoku and Hashirama against Goku DBS still deserve balance testing. Health loss can include self-damage. Legacy controller warnings remain in the installed packs.
+
+### Repeat the audit
+
+Compile the test binary as described under [Regression checks](#regression-checks). Run from the repository root with the prepared engine's common data under its data directory. Use a fresh output directory per pass. The runner indexes sprite IDs and dimensions, creates temporary definitions without media references and leaves installed scripts unchanged. The visibility check flags blank action 6 outside its own state and unresolved draws lacking a recognized replacement. Intentional blank elements and explicit invisibility remain available for review in the CSV.
+
+```sh
+runner="$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
+python3 tools/tests/duels.py run "$BUILD/engine" "$BUILD/content/chars" "$runner" "$BUILD/engine/match-tests.wasm" v9-traces
+python3 tools/tests/duels.py run "$BUILD/engine" "$BUILD/content/chars" "$runner" "$BUILD/engine/match-tests.wasm" v9-long --extended
+python3 tools/tests/duels.py rounds v9-long rounds.csv
+python3 tools/tests/duels.py visibility v9-traces visibility.csv --check
+python3 tools/tests/duels.py compare v8-traces v9-traces comparison.csv
+```
+
+For the baseline, copy only `bop_duel_test.go` into the prepared v8 engine, compile against its original code and repeat the first command with that build and `v8-traces`. The comparison uses shuffle seed 89, the split roster with seed 0, and a one-position rotation with seed 74. Each comparison duel runs up to 3,600 ticks. The extended pass uses shuffle seed 220 and simulation seed 319. The local audit reused the compiled WASM module across fresh instances for speed.
+
 ## Combat checks in 8.0.0
 
 [The combat table](combat-8.csv) gives separate results for all 203 playable packs. This release changes CPU decisions and repairs native controllers. The build still uses the existing sprite sheets, action timing, authored attacks and collision boxes.

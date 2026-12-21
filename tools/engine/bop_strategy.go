@@ -14,6 +14,8 @@ type bopAttempt struct {
 }
 
 type bopStrategy struct {
+	exchange                            bopExchange
+	committed, commitTick               int32
 	enemy, lastTick, form               int32
 	active                              bool
 	history                             [8]bopAttempt
@@ -136,6 +138,14 @@ func (p *bopStrategy) bias(n int32, kind int, tick int32) int32 {
 		}
 	case 1, 5:
 		score += p.score(n, tick)
+		// Weigh legal ranged punishers while an opponent charges. Avoid
+		// selecting a move which the neutral tempo gate would decline.
+		if p.exchange.charging && p.band == 2 && p.moves[n].projectile {
+			score += 225
+		}
+		if p.exchange.repeat(n) {
+			score -= 320
+		}
 		if p.form > 0 && p.opening {
 			score += 85
 		}
@@ -154,7 +164,8 @@ func bopStrategyTick(c *Char, m *bop29Memory, e *Char, tick int32, own, paused b
 	}
 	p.lastTick = tick
 	p.form = m.bop41Form
-	p.band = bopDistance(Abs(e.pos[0]*e.localscl - c.pos[0]*c.localscl))
+	p.exchange.sample(c, e)
+	p.band = bopDistance(p.exchange.distance)
 	p.airborne = e.ss.stateType == ST_A
 	p.guarding = e.inGuardState()
 	p.danger = e.ss.moveType == MT_A && p.band < 2

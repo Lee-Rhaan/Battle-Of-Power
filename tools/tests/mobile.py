@@ -1,4 +1,5 @@
 """Exercise the shipped menus in touch Chromium without loading the WASM engine."""
+import hashlib
 import json
 import os
 import runpy
@@ -597,6 +598,65 @@ def check_motion_progress(page):
     }""")
 
 
+def check_roshi_layers(page):
+    # Compare the live packed pixels for every shared pose with the original
+    # page. A changed export must not silently leave an unregistered pose.
+    key = 'master_roshi_definitive'
+    folder = ROOT / 'tools/engine/motion' / key
+    atlas = json.loads((folder / 'atlas.json').read_text())
+    files = {}
+    for index in range(len(atlas['pages'])):
+        source = folder / f'{index}.webp'
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()[:16]
+        name = f'{key}-motion-{index}-{digest}.webp'
+        files[name] = source
+        page.route('**/cels/'+name, lambda route: route.fulfill(path=files[Path(route.request.url).name]))
+    ref = ROOT / 'tools/engine/cels' / f'{key}-0.webp'
+    digest = hashlib.sha256(ref.read_bytes()).hexdigest()[:16]
+    page.route(f'**/cels/{key}-0-{digest}.webp', lambda route: route.fulfill(path=ref))
+    rects = sorted({tuple(frame[8:]) for frame in atlas['frames']})
+    assert len(rects) == 74
+    script = """async ([files,rects,fallback]) => {
+        const original = BOPAssets.motionSheet, bitmap=window.createImageBitmap;
+        try {
+            if(fallback)window.createImageBitmap=undefined;
+            BOPAssets.motionSheet = async () => null;
+            await BOPLive.prepareMotion(files);
+            const missed=[];
+            for(const [i,file] of files.entries()){
+                const sheet=BOPMotionImage(file);
+                const source=new Image();
+                source.src='bop-ui/cels/'+file;
+                await source.decode();
+                const canvas=document.createElement('canvas');
+                canvas.width=source.width;
+                canvas.height=source.height;
+                const ctx=canvas.getContext('2d',{willReadFrequently:true});
+                ctx.drawImage(source,0,0);
+                for(const [index,x,y,w,h] of rects){
+                    if(index!==i)continue;
+                    const before=ctx.getImageData(x,y,w,h).data;
+                    const crop=sheet.pixels(x,y,w,h);
+                    const after=fallback?crop.getContext('2d').getImageData(0,0,w,h).data:crop;
+                    if(after.length!==before.length)throw new Error('wrong decode path');
+                    let changed=0;
+                    for(let j=0;j<before.length;j+=4){
+                        if(Math.abs(before[j]-after[j])>35)changed++;
+                    }
+                    if(changed<100||changed>w*h/4)missed.push([file,x,y,changed]);
+                }
+            }
+            return missed;
+        }finally{
+            BOPAssets.motionSheet=original;
+            window.createImageBitmap=bitmap;
+        }
+    }"""
+    for fallback in (False, True):
+        missing = page.evaluate(script, [list(files), rects, fallback])
+        assert not missing, missing
+
+
 def check_motion_loading(page):
     # A direct match can bypass the picker entirely. A discarded selection
     # must never evict the confirmed set, even with a delayed catalog.
@@ -658,6 +718,7 @@ def main():
         check_motion_recovery(page)
         check_motion_progress(page)
         check_menu(page)
+        check_roshi_layers(page)
         check_motion_loading(page)
         assert page.evaluate('''async () => {
             const page=BOPMotionImage('pain-0.webp');
