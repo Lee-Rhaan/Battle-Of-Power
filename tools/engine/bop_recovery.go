@@ -238,6 +238,10 @@ func bopStateExists(pn int, no int32) bool {
 // The defender may store the required hit pose in a completely different
 // sprite group. Resolve just the image, without changing either AIR table.
 func (a *Animation) bopReactionSprite(group, number int32) *Sprite {
+	// Crocodile's throw 1306 uses five local group-5 hit poses.
+	if group == 5 && a.bopSandThrow() {
+		group = 5030
+	}
 	// Oetsu's victim action 670 uses his local airborne hit id.
 	if group == 5 && number == 97 && len(a.frames) == 1 && a.frames[0].Yoffset == 17 {
 		group = 5030
@@ -290,4 +294,17 @@ func (a *Animation) bopSpinStart() {
 	if a.frames[73].Time > 0 {
 		a.spr = a.bopFirstPose(a)
 	}
+}
+
+func (a *Animation) bopSandThrow() bool {
+	if len(a.frames) != 5 {
+		return false
+	}
+	for i, n := range [...]int32{0, 6, 15, 3, 5} {
+		f := a.frames[i]
+		if f.Group != 5 || f.Number != n || f.Time != [5]int32{2, 6, 6, 6, -1}[i] {
+			return false
+		}
+	}
+	return true
 }

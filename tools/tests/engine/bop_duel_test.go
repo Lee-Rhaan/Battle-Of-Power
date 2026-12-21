@@ -349,6 +349,7 @@ func playDuel(t *testing.T, pair [2]*Char, limit int) {
 	var engaged bool
 	var prev [2]duelSample
 	var drawings [2]duelDraw
+	var sample [2]duelMeasurement
 	for i := 0; i < limit; i++ {
 		if !sys.gsf(GSF_timerfreeze) {
 			sys.curRoundTime--
@@ -361,6 +362,7 @@ func playDuel(t *testing.T, pair [2]*Char, limit int) {
 				v := &p.duel.stagger
 				fmt.Println("DUEL10", i, j, p.exchange.clock, p.duel.intent, v.pursuits, v.repels, v.breaks)
 			}
+			sample[j].observe(c, pair[1-j], j, int32(i))
 			drawings[j].observe(c, i, j)
 			d := recordDuel(c, j)
 			pos := float64(d.X) + float64(d.Y)
