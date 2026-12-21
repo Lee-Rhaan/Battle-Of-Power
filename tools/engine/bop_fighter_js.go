@@ -89,7 +89,9 @@ func bopOriginalPalette(c *Char, draw *SpriteData) bool {
 	// SFF1 appends external ACT colors and remaps the base body to its
 	// default palette even for player one. Keep alternate costumes indexed.
 	gi := c.gi()
-	if gi.sff.header.Version[0] != 1 || gi.palettedata == nil {
+	// Android 17's SFF2 body points at the working palette (0,0).
+	// His drawings use the published default (1,1) just like the SFF1 packs.
+	if gi.palettedata == nil || (gi.sff.header.Version[0] != 1 && bop33Key(gi.def) != "android_17") {
 		return false
 	}
 	base := gi.sff.GetSprite(0, 0)

@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.6.0"
+GAME_VERSION = "7.7.0"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -5203,8 +5203,8 @@ def bop_command_sections(text):
 
 
 def bop_uses_short_rolls(key):
-    # Bleach keeps its existing command timing and bindings when artwork is installed.
-    if key == 'luffy' or key in BOP_BLEACH_KEYS:
+    # Preserve existing command timing and bindings when installing motion art.
+    if key == 'luffy' or key in BOP_BLEACH_KEYS or key in BOP_DRAGON_KEYS:
         return False
     return (fighter_art()['MOTION'] / key / 'atlas.json').is_file()
 
@@ -5772,6 +5772,20 @@ shikamaru_g6 shisui_salah tobi_frak20 tsunade_babydesu yamato_wood zabuza_vovan
 # Literal destinations only. Match CPU and combo branches to the installed
 # command for that form. A present destination always takes precedence.
 BOP_REPAIR_ROUTES = {
+    'janemba_knightmare': {(5900, 1): 0},  # subsequent rounds start in idle
+    # SS1 Trunks uses the same airborne B controller as base. His SS2
+    # combo has its own controller and is intentionally left alone.
+    'trunks': {(-1, 2610): 610},
+    'beerus': {**{(n, 19300): 300 for n in (19230, 19240)},
+               **{(n, 21300): 300 for n in (21220, 21230, 21240, 21250)},
+               **{(n, old): new for n in (19330, 19340) for old, new in ((19600, 600), (19620, 620))}},
+    'gohan': {(12205, 12315): 12300, (12206, 12313): 12300,
+              (12207, 12318): 12300, (12208, 12318): 12300},
+    'goku_gt_rafamugen': {**{(n, 15400): 400 for n in (15200, 15210, 15230, 15240, 15300, 15310)},
+                          **{(n, 15620): 620 for n in (15330, 15600, 15605, 15610, 15615)}},
+    'vegeta_majin_doly': {(190, 192): 191, (8470, 8471): 8474},
+    'vegeta_omni_god': {**{(n, 21300): 300 for n in (21200, 21220, 21230)},
+                        **{(n, 21400): 400 for n in (21200, 21210, 21220, 21230)}},
     'ichigo': {(-2, 470): 450, (-2, 640): 650, (60, 2450): 2400, (70, 2450): 2400,
                (62, 615): 610, (72, 615): 610, (503, 1800): 501, (2503, 21800): 506},
     'mayuri': {(-2, 220): 300},
@@ -5822,6 +5836,9 @@ BOP_HELPER_LINKS = {
     ('sasori_inseph', 1680): 1780,
 }
 BOP_HELPER_FINISH = {
+    'frieza': {(11580, 3355)},
+    'goku_dbs': {(21185, 21551)},
+    'gotenks_mikel': {(751550, 555)},
     'ichigo_fullbring_kamisei': {(29150, 1251)},
     'kimimaro_mikel': {(0, 227), (335, 227), (425, 227), (426, 227), (1820, 15001)},
     'konan_frak20': {(1505, 1004)}, 'minato': {(2416, 102)},
@@ -5833,6 +5850,10 @@ BOP_PORTRAITS = {
     'kenpachi': {1370, 1373, 3070, 3072, 3073, 3074},
 }
 BOP_HELPER_END = {
+    # Release Sun 2 on tick 69. A missed grab by Majin Vegeta has no
+    # hit transition to 1155, so retire it after it passes the camera.
+    ('jiren_full_power', 3241): 'Time > 69 && (Pos Y > 80 || FrontEdgeDist < -160 || Time >= 240)',
+    ('vegeta_majin_doly', 1115): 'FrontEdgeDist < -80 || Time >= 120',
     **{(k, n): 'Time >= 120' for k, nums in BOP_PORTRAITS.items() for n in nums},
     ('tenjiro', 8000): 'Time >= 180',  # second portrait starts at tick 72
     ('boruto_sage', 3525): 'Root, StateNo != [3500,3510]',
@@ -5841,6 +5862,14 @@ BOP_HELPER_END = {
     ('hashirama', 3011): 'Time >= 2 && (Root, Ctrl) && (Root, MoveType = I)',
 }
 
+
+BOP_DRAGON_ANIM = {
+    # The two Jiren scripts select 400 or 401 again on tick zero.
+    ('jiren', 620, 620): 400, ('jiren_full_power', 620, 620): 400,
+    ('majin_buu', 1201, 1201): 50,  # airborne escape after the smoke
+    ('vegeta', 12200, 12222): 12200,
+    ('vegito', 12675, 12675): 12655,  # SSJ aerial A+B follow-up
+}
 
 BOP_BLEACH_ANIM = {
     ('aizen', 205, 7250): 205,
@@ -5853,6 +5882,8 @@ BOP_BLEACH_ANIM = {
 
 
 def bop_repair_anim(key, n, old):
+    if key in BOP_DRAGON_KEYS:
+        return BOP_DRAGON_ANIM.get((key, n, old))
     if key in BOP_BLEACH_KEYS:
         return BOP_BLEACH_ANIM.get((key, n, old))
     if key in BOP_SUSANOO and n == old and n in (33085, 35085, 37085, 39085, 39086):
@@ -5892,6 +5923,8 @@ def bop_variant_action(key, old, fallback):
 
 
 def bop_repair_definition(key, n, body, actions):
+    if key in BOP_DRAGON_KEYS:
+        body = bop_dragon_animation(key, n, body, 'anim')
     old = _bop25_field(body, 'anim')
     if not old and ((key, n) in BOP_REPAIR_TIMERS or n in BOP_PORTRAITS.get(key, ())):
         body = _bop25_set(body, 'anim', '-2')
@@ -5926,7 +5959,7 @@ def bop_repair_exit(key, n, old, body):
     if (key, n, old) == ('nnoitra', 8100, 8001):
         # Match the victim's normal release when the attacker reaches 3507.
         return _bop25_set(_bop25_set(body, 'type', 'SelfState'), 'value', '5050')
-    if key in BOP_BLEACH_KEYS and old >= 100:
+    if old >= 100 and (key in BOP_BLEACH_KEYS or key in BOP_DRAGON_KEYS):
         # Optional alternate endings, crossover reactions and incomplete
         # cancels. Leave the native recovery controller reachable.
         return bop_optional_target(body, old)
@@ -5975,10 +6008,41 @@ def bop_repair_effect(key, n, body):
     return body
 
 
+def bop_dragon_controller(key, n, controller, body, states):
+    if controller == 'changeanim':
+        return bop_dragon_animation(key, n, body, 'value')
+    if controller == 'targetstate':
+        value = _bop25_field(body, 'value')
+        if value.isdigit() and int(value) not in states:
+            return bop_optional_target(body, int(value))
+    if (key, n, controller) == ('beerus', 37470, 'hitdef'):
+        # Preserve the hit, knockback and damage if the custom victim state
+        # is unavailable. -1 leaves the normal engine hit reaction in place.
+        if _bop25_field(body, 'p2stateno') == '1005' and 1005 not in states:
+            return _bop25_set(body, 'p2stateno', 'IfElse(SelfStateNoExist(1005),1005,-1)')
+    if (key, n, controller) == ('master_roshi_definitive', 1310, 'selfstate'):
+        if _bop25_field(body, 'value') == '5090':
+            return _bop25_set(body, 'value', 'IfElse(SelfStateNoExist(5090),5090,5050)')
+    return body
+
+
+def bop_dragon_animation(key, n, body, field):
+    anim = _bop25_field(body, field)
+    if key == 'vegeta' and n == 12200 and anim == '12201':
+        return _bop25_set(body, field, bop_variant_action(key, anim, 12200))
+    # Gotenks only supplies the Super Saiyan variants of the spirit bomb.
+    # Preserve their offsets. His base casting action also has a release at 3.
+    if key == 'gotenks_mikel' and n == 1700 and anim.replace(' ', '').lower() == '1700+var(14)':
+        return _bop25_set(body, field, bop_variant_action(key, anim, 1400))
+    return body
+
+
 def bop_repair_controller(key, n, body, states):
     controller = _bop25_field(body, 'type').lower()
     if controller == 'explod':
         return bop_repair_effect(key, n, body)
+    if key in BOP_DRAGON_KEYS:
+        body = bop_dragon_controller(key, n, controller, body, states)
     field = {'changestate': 'value', 'selfstate': 'value', 'hitoverride': 'stateno',
              'helper': 'stateno', 'hitdef': 'p2stateno'}.get(controller)
     if not field:
@@ -6004,6 +6068,9 @@ def bop_repair_controller(key, n, body, states):
 # identified helper definition and its callers. IDs stay native for NumHelper.
 # The key is (file, old number, animation, state type).
 BOP_REPAIR_SPLITS = {
+    'gotenks_mikel': {('ss1.cns', 1550, '551', 'a'): (751550, {1115})},
+    'vegeta': {('specials.cns', 1350, 'ifelse(root,var(2) = 0,550,2550)', 'a'): (751350, {1300})},
+    'vegeta_omni_god': {('vegeta.cns', 581, '5800', 's'): (750581, {1000})},
     'aizen_akashi': {('aizen.cns', 460, '9999', 's'): (750460, {-3})},
     'ginjo': {('specials.cns', 582, '7100', 's'): (750582, {1904})},
     'zangetsu_kuro_v2': {('merged.cns', 27350, '50360', 's'): (777350, {51225})},
@@ -6059,6 +6126,110 @@ def bop_repair_destinations(files):
     return states, helpers, duplicates
 
 
+# Majin Buu has three bound inputs with no corresponding CNS states. His
+# unused 1700/1750 actions also point entirely at absent sprite numbers.
+# Use his existing attack actions and their authored collision boxes.
+BOP_BUU_SPECIALS = {
+    1600: (1000, 500, {1650, 1660}, """
+[State 1600, Voice ring]
+type = Explod
+trigger1 = Time = 20
+anim = 1650
+pos = 15,-32
+removetime = -2
+removeongethit = 1
+
+[State 1600, Sonic wave]
+type = Projectile
+trigger1 = Time = 20
+projid = 1670
+projanim = 1660
+projremovetime = 10
+projhits = 1
+offset = 15,-32
+velocity = 6,0
+attr = S, SP
+hitflag = MAF
+guardflag = MA
+damage = 48,4
+pausetime = 0,7
+ground.type = High
+ground.slidetime = 10
+ground.hittime = 15
+ground.velocity = -5,-3
+air.velocity = -5,-3
+"""),
+    1700: (605, 500, set(), """
+[State 1700, Approach]
+type = VelSet
+trigger1 = Time < 5
+x = Min(7,Max(0,P2BodyDist X))
+
+[State 1700, Stop]
+type = VelSet
+trigger1 = Time = 5
+x = 0
+
+[State 1700, Evil kick]
+type = HitDef
+trigger1 = AnimElem = 3
+attr = S, SA
+hitflag = MAF
+guardflag = MA
+damage = 45,3
+pausetime = 6,8
+ground.type = High
+ground.slidetime = 8
+ground.hittime = 12
+ground.velocity = -4,-5
+air.velocity = -4,-5
+"""),
+    1800: (1800, 1500, {1850}, """
+[State 1800, Falling grenades]
+type = Projectile
+trigger1 = Time = 30 || Time = 36 || Time = 42
+projid = 1850
+projanim = 1850
+projremovetime = 28
+projhits = 1
+offset = P2Dist X + (Time - 36) * 4,-150
+velocity = 0,8
+attr = S, SP
+hitflag = MAF
+guardflag = MA
+damage = 32,3
+pausetime = 0,4
+ground.type = High
+ground.slidetime = 6
+ground.hittime = 10
+ground.velocity = -2,0
+air.velocity = -2,1
+"""),
+}
+
+
+def bop_buu_specials(states, actions):
+    for n, (anim, cost, fx, attack) in BOP_BUU_SPECIALS.items():
+        if n in states or anim not in actions or not fx <= actions:
+            continue
+        yield n, f"""
+[Statedef {n}]
+type = S
+movetype = A
+physics = S
+anim = {anim}
+poweradd = -{cost}
+ctrl = 0
+velset = 0,0
+{attack}
+[State {n}, Recover]
+type = ChangeState
+trigger1 = AnimTime = 0 || Time >= 90
+value = 0
+ctrl = 1
+"""
+
+
 def bop_repair_scripts(key, files, air):
     states, helpers, duplicates = bop_repair_destinations(files)
     calls = bop_split_helpers(key, files, states, duplicates)
@@ -6066,6 +6237,11 @@ def bop_repair_scripts(key, files, air):
 
     effects = (BOP_REPAIR_FX.get(key, set()) & actions & helpers) - states
     installed = states | effects
+    additions = []
+    if key == 'majin_buu':
+        for number, special in bop_buu_specials(states, actions):
+            installed.add(number)
+            additions.append(special)
     # The three petal layers watch their parent enter 716. Give them two
     # ticks to close without interrupting swords already in flight.
     close_petals = key == 'byakuya' and 715 in helpers and 716 not in states
@@ -6085,7 +6261,6 @@ def bop_repair_scripts(key, files, air):
         _bop25_modify(path, adjust)
     # A few ports provide the effect animation but omit its helper script.
     # Never give these graphics a new hitbox, damage or command.
-    additions = []
     for n in sorted(effects):
         additions.append(f"""
 [Statedef {n}]
@@ -6134,6 +6309,20 @@ ctrl = 1
             out.write(('\n' + '\n'.join(additions)).encode('ascii'))
 
 
+def bop_vegito_actions(path, air):
+    # The SSJ pack labels its second kick spark and A+B combo as copies
+    # of the earlier swing and C attack. Retain both original sequences.
+    for label, old, new in (('Kick - FX', 12647, 12667), ('A + B (Aire) - Combo', 12650, 12670)):
+        header = rf'(?im)^\[begin action {old}\]'
+        if len(re.findall(header, air)) != 2 or re.search(rf'(?im)^\[begin action {new}\]', air):
+            continue
+        pattern = rf'(?im)^(; {re.escape(label)}[ \t]*\r?\n)\[begin action {old}\]'
+        air = re.sub(pattern, rf'\g<1>[Begin Action {new}]', air, count=1)
+    if path.read_bytes() != air.encode('latin1'):
+        path.write_bytes(air.encode('latin1'))
+    return air
+
+
 def apply_bop28(upstream):
     report={}
     for directory in bop30_playable_dirs(upstream):
@@ -6150,7 +6339,10 @@ def apply_bop28(upstream):
         if key == 'luffy' and refs['cmd'].casefold() == 'luffy egg head.cmd':
             install_tankman(directory, refs, files)
         if key in BOP_RECOVERY_KEYS and refs.get('anim'):
-            air = bop27_path(directory, refs['anim']).read_bytes().decode('latin1')
+            anim_path = bop27_path(directory, refs['anim'])
+            air = anim_path.read_bytes().decode('latin1')
+            if key == 'vegito':
+                air = bop_vegito_actions(anim_path, air)
             bop_repair_scripts(key, files, air)
         known={k:list(v) for k,v in BOP28_PROFILES.get(key,{}).items()}
         for n,kind in BOP41_OVERRIDES.get(key,{}).items():
@@ -8156,7 +8348,16 @@ sado_inseph sado_vegetto shinji shunsui tenjiro tosen toshiro ukitake ulquiorra_
 urahara_captain urahara_shikai_bankai uryu yamamoto yammy yhwach_joey yoruichi_mee4
 yoruichi_tybw_mounir yumichika zangetsu_kuro_v2
 """.split())
-BOP_RECOVERY_KEYS = BOP_NARUTO_KEYS | BOP_BLEACH_KEYS
+# All Dragon Ball releases, including later packs with their own command and form logic.
+# Leave BOP_DB_KEYS scoped to the original balance pass.
+BOP_DRAGON_KEYS = frozenset("""
+android_17 beerus broly buutenks_ismael cell champa_micheal dyspo_saxcreed frieza
+fused_zamasu_micheal gogeta gohan goku_dbs goku_gt_rafamugen goku_majin_projectex
+gotenks_mikel hit janemba_knightmare jiren jiren_full_power kefla_doly kid_buu majin_buu
+master_roshi_definitive piccolo_planeptune toppo_salah trunks vegeta vegeta_majin_doly
+vegeta_omni_god vegito
+""".split())
+BOP_RECOVERY_KEYS = BOP_NARUTO_KEYS | BOP_BLEACH_KEYS | BOP_DRAGON_KEYS
 
 # Source-reviewed Bleach form hints from the prepared v1 release.
 # (activation state, helper ID or None, root variable or None, form value or None)

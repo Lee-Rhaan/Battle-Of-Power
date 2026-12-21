@@ -2,7 +2,33 @@
 
 [The roster table](match-audit.csv) covers all 203 playable packs, including separate versions of the same fighter. It records where a controller change applies and how much combat art each pack uses. A blank measurement means that the sample had no readable pose.
 
-Version 7.6.0 updates the two atlas columns for the [Bleach roster](bleach-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
+Version 7.7.0 updates the two atlas columns for the [Dragon Ball roster](dragon-ball-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
+
+## Dragon Ball combat checks in 7.7.0
+
+The [per-fighter comparison](dragon-ball-combat.csv) covers 30 packs. The WebAssembly engine compiled all 203 roster entries. Each Dragon Ball pack was checked against a copy of its installed scripts before the repairs.
+
+- All 1,294 previously resolved direct entry states still loaded. Three reconstructed Majin Buu specials bring the total to 1,297. A direct entry is a distinct literal state number called from a negative state. Several commands may share a state, and a state can start an animation on a later tick.
+- All previously compiled state numbers, 2,577 existing hit, projectile and reversal controllers with their damage expressions, and 7,282 helper calls were retained. The three new attacks bring the hit controller count to 2,580.
+- Of 91 unresolved literal calls, 44 now have a destination or an explicit exit. The other 47 check the installed state table before running. These include optional effects, alternate endings and a CPU-only Final Flash branch for a Vegeta form the pack does not supply. A guard prevents an invalid transition. It cannot recreate a missing move.
+- Trunks’ SS1 air B input uses the shared air B controller. SS2 keeps its own sequence. Beerus, Gohan, GT Goku and Omni God Vegeta use existing attacks for missing combo links. Janemba returns to idle after the first round. Majin Vegeta’s missing landing state uses the existing bounce.
+- Vegito’s SSJ aerial A+B and kick effect had the same action numbers as his C attack and swing effect. The compiler now preserves both sequences. Gotenks’ charge aura and binding ring, Vegeta’s Prince Pride aura and Omni God Vegeta’s speed effect have independent helper states. Timeouts clear missed attacks from Full Power Jiren and Majin Vegeta. The roster also shares the recovery guards for orphaned effects, abandoned throws and prolonged offscreen launches.
+
+### Majin Buu inputs
+
+The original commands and power gates exist, but the three move scripts are absent. These are new implementations based on available animations and collision boxes. Test the timing and balance against both human and CPU opponents.
+
+| Move | Input facing right | Meter | Implementation |
+| --- | --- | ---: | --- |
+| Brutal Voice | Half circle forward + A | 500 | Existing cast with the voice ring and a short shockwave |
+| Evil Kick | Half circle back + B | 500 | Advancing kick using action 605 because the original leg sprites are absent |
+| Extermination of Humanity | Half circle back + C | 1,500 | Original casting action with three timed grenades aimed around the opponent |
+
+### Verification and limits
+
+The engine tests check 72 openings against the actual animation files and packed drawings. Separate tests exercise Buu’s costs, projectile placement and recovery, Android 17’s default and alternate colors, and the two missed-attack timeouts. A local Chromium WebGL run checked 12,375 bindings in both directions, including source offsets, texture reuse, cache limits and release after a match.
+
+The [source gaps](dragon-ball-motion-gaps.csv) and [art inventory](fighter-art.md#dragon-ball-combat-artwork-in-770) distinguish absent sprites from native effects and indexed recolors. The tests do not execute every conditional combo, prove every input is reachable or measure frame pacing on physical phones.
 
 ## Bleach combat checks in 7.6.0
 
