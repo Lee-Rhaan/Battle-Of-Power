@@ -4,6 +4,8 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 
 ## Playing v9
 
+Version 9.0.1 gives both of Ichigo TYBW’s Orihime assists a small heal and makes Gojo’s Domain deal damage on capture. It also fixes missed hits in four cinematic attacks. See the [ability checks](docs/match-audit.md#ability-effects-in-901) for damage, healing and interruption results.
+
 Version 9.0.0 changes how CPU fighters manage distance, respond to pressure and recover after missed attacks. It also fixes interrupted throws, movement bugs and disappearing fighters. [Compare Master Roshi’s poses](docs/roshi-poses.png) and [check fighter visibility](docs/visibility-9.csv). See the [combat audit](docs/match-audit.md#continuous-cpu-fights-in-900), [compare all 203 fighters](docs/combat-9.csv) or [review the longer rounds](docs/combat-9-rounds.csv).
 
 - Open **Arena** before a fight to choose a location. Competitions also let you pick an arena for the grand final. Saved Cups keep their original arena choices, with Crown Coliseum replacing Takezo’s BG.

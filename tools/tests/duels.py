@@ -91,6 +91,18 @@ def run(args):
             list(pool.map(play, schedule(args.extended)))
 
 
+def abilities(args):
+    command = [str(args.runner.resolve()), str(args.wasm.resolve()), '-test.run', '^TestLiveAbilities$', '-test.v']
+    with tempfile.TemporaryDirectory() as temp:
+        prepare(args.chars, Path(temp))
+        env = dict(os.environ, BOP_CHAR_ROOT=temp, BOP_CHECK_ABILITIES='1')
+        result = subprocess.run(command, cwd=args.engine, env=env, timeout=300,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        print(result.stdout.decode(errors='replace'))
+        if result.returncode or b'--- PASS: TestLiveAbilities' not in result.stdout:
+            raise RuntimeError('Ability checks failed or missing from engine test binary')
+
+
 class Player:
     """Count entries once across hit pause, repeated damage and animation changes."""
 
@@ -259,6 +271,10 @@ def main():
     play.add_argument('--extended', action='store_true')
     play.add_argument('--jobs', type=int, default=2)
     play.set_defaults(action=run)
+    effects = sub.add_parser('abilities')
+    for arg in ('engine', 'chars', 'runner', 'wasm'):
+        effects.add_argument(arg, type=Path)
+    effects.set_defaults(action=abilities)
     report = sub.add_parser('compare')
     for arg in ('before', 'after', 'output'):
         report.add_argument(arg, type=Path)

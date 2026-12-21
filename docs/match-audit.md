@@ -4,6 +4,27 @@
 
 Version 7.8.0 updates the two atlas columns for the [last 30 packs](remaining-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
 
+## Ability effects in 9.0.1
+
+The review screened the installed scripts for 203 fighters and checked 407 existing CPU traces for long captures with no further HP loss. A capture can set up a throw, drain meter or wait for an input. For example, Usopp’s state 1505 removes meter and Shisui’s Genjutsu accepts follow-up strikes with C. These effects retain their original behavior.
+
+The table shows the HP changes in controlled engine replays against Genos. Both players started with CPU input disabled, the attacker had full meter and the test entered each move directly. Each replay ran the character scripts, animation timing, collisions and recovery checks. The figures include Genos’s defense where applicable.
+
+| Move | Before | After |
+| --- | --- | --- |
+| Ichigo TYBW, Bankai protection | Shield only | Shield and 100 HP restored |
+| Ichigo TYBW, Shikai assist | 92 damage | 92 damage and 100 HP restored |
+| Gojo, full Domain | 230 damage, delayed first pulse | 240 damage, first pulse on capture |
+| Gojo, short Domain | 180 damage, delayed first pulse | 180 damage, first pulse on capture |
+| Boruto Sage, kunai sequence | Released before impact | 405 damage |
+| Jiren, state 3000 | Released before impact | 90 damage |
+| Tsunade, state 3000 | Released before impact | 450 damage |
+| Renji, Final Hikotsu Taiho | Knockout pose with HP remaining | Finishes an eligible target at 1,200 HP |
+
+Orihime restores 2.5% of maximum HP once per successful summon, limited to missing health. Bankai pays out when the shield activates. Shikai pays out when Orihime appears. Domain pulses deal 30 nonlethal damage every 45 ticks while the target is captured and the field is active. Recapture preserves the cooldown. Renji’s final hit is capped at one third of maximum HP, matching the command’s health threshold.
+
+The [17 replay cases](../tools/tests/engine/bop_ability_test.go) include forced interruptions, near-full healing, a low-HP Domain capture and return of control to surviving defenders. Seven additional CPU matchups ran for 3,600 ticks each. These checks cover specific effects and cannot establish that every move is reachable in every form or matchup. The local replays used the same reconstructed decision tables described in the v9 audit.
+
 ## Continuous CPU fights in 9.0.0
 
 The [per-fighter comparison](combat-9.csv) covers 305 identical matchup and seed combinations per version. The [longer round results](combat-9-rounds.csv) cover another 102 pairings on v9. Every pack played on both sides in the comparison and at least one longer round. One pack plays twice in each odd-sized pairing pass.
@@ -72,6 +93,7 @@ Compile the test binary as described under [Regression checks](#regression-check
 
 ```sh
 runner="$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
+python3 tools/tests/duels.py abilities "$BUILD/engine" "$BUILD/content/chars" "$runner" "$BUILD/engine/match-tests.wasm"
 python3 tools/tests/duels.py run "$BUILD/engine" "$BUILD/content/chars" "$runner" "$BUILD/engine/match-tests.wasm" v9-traces
 python3 tools/tests/duels.py run "$BUILD/engine" "$BUILD/content/chars" "$runner" "$BUILD/engine/match-tests.wasm" v9-long --extended
 python3 tools/tests/duels.py rounds v9-long rounds.csv

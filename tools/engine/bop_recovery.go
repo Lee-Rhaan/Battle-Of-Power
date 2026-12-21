@@ -69,13 +69,14 @@ type bopCaptureRange struct {
 var bopLongThrows = map[string][]bopCaptureRange{
 	"aizen":                   {{3001, 3001, 3606, 3606}},
 	"as_nodt":                 {{3603, 3603, 3605, 3605}, {103001, 103005, 103010, 103011}},
-	"boruto_sage":             {{3503, 3507, 3550, 3550}},
+	"boruto_sage":             {{3004, 3006, 3092, 3092}, {3503, 3507, 3550, 3550}},
 	"gaara_kimisei":           {{3001, 3007, 3080, 3081}},
 	"hashirama":               {{3010, 3010, 3006, 3009}, {3010, 3010, 3031, 3034}},
 	"ichigo_fullbring_bankai": {{3000, 3001, 3025, 3026}},
 	"itachi":                  {{1501, 1501, 1505, 1505}},
 	"itachi_salah":            {{1501, 1501, 1505, 1505}},
 	"janemba_knightmare":      {{3000, 3013, 3100, 3130}},
+	"jiren":                   {{3003, 3003, 3012, 3012}},
 	"luffy":                   {{73010, 73010, 73011, 73019}},
 	"master_roshi_definitive": {{1301, 1301, 1310, 1310}},
 	"renji":                   {{3001, 3001, 3020, 3021}, {3051, 3051, 3070, 3070}},
@@ -101,11 +102,27 @@ func bopCapturePair(key string, source, target int32) bool {
 func (c *Char) bopStagedPosition() bool {
 	// Tsunade deliberately moves below the floor before striking. Only
 	// tolerate this while her opponent is actually in the paired state.
-	if c.ss.no < 3001 || c.ss.no > 3005 || c.ss.time > 300 || bop30Key(c) != "tsunade_babydesu" {
+	if c.ss.no < 3001 || c.ss.no > 3005 || bop30Key(c) != "tsunade_babydesu" {
+		return false
+	}
+	// The falling sequence in action 3004 lasts 408 ticks.
+	if c.ss.time > 300 && (c.ss.no != 3004 || c.ss.time > 408) {
 		return false
 	}
 	e := c.p2()
 	return e != nil && e.ss.sb.playerNo == c.playerNo && e.bopCinematic()
+}
+
+// Called only for a live, matched cinematic. Both attacks park the
+// opponent outside the stage and restore their position in the script.
+func (c *Char) bopStagedTarget(pn int) bool {
+	switch c.ss.no {
+	case 3092:
+		return c.ss.time <= 200 && bop30Key(sys.chars[pn][0]) == "boruto_sage"
+	case 3012:
+		return c.ss.time <= 300 && bop30Key(sys.chars[pn][0]) == "jiren"
+	}
+	return false
 }
 
 // Kaeru remains active after Jiraiya resumes fighting. Only the live
@@ -158,6 +175,9 @@ func (c *Char) bopRecoveryTick() {
 		w.captured, w.abandoned = 0, 0
 	} else if foreign && c.bopCinematic() {
 		w.captured = 0
+		if outside && c.bopStagedTarget(pn) {
+			outside = false
+		}
 	}
 	if !w.stalled(outside, foreign, c.bindTime != 0, pn) {
 		return
