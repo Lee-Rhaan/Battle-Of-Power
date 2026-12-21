@@ -198,6 +198,88 @@ def extra_states(key, states, targets):
     return '', ''
 
 
+# A failed attack must release control. Successful transitions are
+# separate controllers with their original hit-confirm predicates.
+MISSED_EXITS = {
+    'as_nodt': (3602, 'time=15', '0'),
+    'goku_dbs': (25602, 'time=30', '50'),
+}
+
+LIVE_STATES = {
+    **{key: {route[0]} for key, route in MISSED_EXITS.items()},
+    'minato_armor_broken': {-2},
+    'gaara_kimisei': {1202},
+    'orochi_bluerose': {200, 210, *range(220, 226), 230, 300, 310, 450, 1000, 1100},
+    'shunsui': {210, 300},
+    'abyss_rugal': {36001},
+    'zoro_wano': {623, 643},
+    'ichigo_fullbring_bankai': {3001},
+}
+
+
+def repair_movement(key, state, body, api):
+    field, replace = api['_bop25_field'], api['_bop25_set']
+    action = field(body, 'type').lower()
+    condition = ''.join(field(body, 'trigger1').lower().split())
+    if key in MISSED_EXITS and action == 'changestate':
+        source, clock, recovery = MISSED_EXITS[key]
+        if condition == clock and field(body, 'value') == str(source):
+            guarded = api['_bop25_gate'](body, '!MoveHit')
+            return replace(replace(guarded, 'value', recovery), 'ctrl', '1')
+    if (key, state, action) == ('minato_armor_broken', -2, 'velset'):
+        # Roster normalization sets a non-unit scale. Two old controllers
+        # then wrote random velocities even during idle, charge and throws.
+        for axis in ('x', 'y'):
+            velocity = field(body, axis).lower().replace(' ', '')
+            if condition == f'const(size.{axis}scale)!=1' and velocity == '30-random%60' and 'triggerall = 0' not in body:
+                return api['_bop25_gate'](body, '0')
+    if (key, state, action) == ('gaara_kimisei', 1202, 'changestate'):
+        # If the sand helper was interrupted there is no second exit.
+        if condition == 'time=200&&numhelper(1211)=1' and field(body, 'value') == '1206':
+            return replace(replace(body, 'trigger1', 'Time >= 200'), 'value', 'IfElse(NumHelper(1211) > 0, 1206, 0)')
+    return body
+
+
+def live_repair(key, state, body, api):
+    """Corrections verified in continuous CPU rounds, after pack balancing."""
+    if state not in LIVE_STATES.get(key, ()):
+        return body
+    field, replace = api['_bop25_field'], api['_bop25_set']
+    action = field(body, 'type').lower()
+    if key == 'orochi_bluerose' and action in ('projectile', 'hitdef') and not field(body, 'guardflag'):
+        # The ordinary strings had block sound and chip damage but disabled guard flags.
+        return re.sub(r'(?im)^;(?=guardflag[ \t]*=[ \t]*MA[ \t]*\r?$)', '', body)
+    if key in MISSED_EXITS or key in ('minato_armor_broken', 'gaara_kimisei'):
+        return repair_movement(key, state, body, api)
+    # An unconditional AI branch preempted the ranged, randomized cancel
+    # on every contact. Keep the second branch and its full set of gates.
+    if (key == 'shunsui' and state in (210, 300) and action == 'changestate'
+            and field(body, 'value') == '200' and field(body, 'trigger1').lower() == 'ailevel'
+            and 'random' in field(body, 'trigger2').lower()):
+        return replace(body, 'trigger1', '0')
+    return repair_damage(key, state, body, api)
+
+
+def repair_damage(key, state, body, api):
+    field, replace = api['_bop25_field'], api['_bop25_set']
+    action = field(body, 'type').lower()
+    damage = field(body, 'damage').replace(' ', '')
+    if (key, state, action) == ('abyss_rugal', 36001, 'projectile'):
+        # One beam can connect 100 times. Preserve its duration and rhythm.
+        if field(body, 'projhits') == '100' and damage == '42,26':
+            return replace(body, 'damage', '11, 4')
+    if key == 'zoro_wano' and state in (623, 643) and action == 'hitdef' and damage == '85,40':
+        # 623 creates eleven triple cuts. 643 hits every seven ticks for 240 ticks.
+        return replace(body, 'damage', '26, 8')
+    if (key, state, action) == ('ichigo_fullbring_bankai', 3001, 'targetlifeadd'):
+        # The single finisher's even tick was incompatible with the old
+        # odd-tick damage loop. Do not change the preceding damage ticks.
+        gates = {(g, ''.join(v.lower().split())) for g, v in api['bop28_triggers'](body)}
+        if field(body, 'value') == '-420' and {('triggerall', 'time=280'), ('trigger1', 'time%2')} <= gates:
+            return replace(replace(body, 'trigger1', 'Time = 280'), 'persistent', '0')
+    return body
+
+
 class FighterRoutes:
     """Resolve incoming commands across files before changing any controllers."""
 
@@ -221,6 +303,10 @@ class FighterRoutes:
     def scan(self):
         for path, group in self.blocks.items():
             for start, end, owner, kind, header, body in group:
+                if kind == 'state' and owner in LIVE_STATES.get(self.key, ()):
+                    fixed = live_repair(self.key, owner, body, self.api)
+                    if fixed != body:
+                        self.updates[path, start] = fixed
                 if self.key == 'neji_gabrieldra' and owner == 5010 and kind == 'state':
                     self.repair_hit_sound((path, start), body)
                 if owner not in (-1, -2, -3):

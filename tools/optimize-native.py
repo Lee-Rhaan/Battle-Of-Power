@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "8.0.0"
+GAME_VERSION = "9.0.0"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -4159,7 +4159,7 @@ func bop44Watch(c *Char,m *bop29Memory,own bool) {
  dx:=Abs(c.pos[0]*c.localscl-e.pos[0]*e.localscl)
  y:=c.pos[1]*c.localscl
  far:=dx>float32(sys.gameWidth)*2.25 || y < -float32(sys.gameHeight)*1.6 || y>float32(sys.gameHeight)*.5
- suspect:=!own || far
+ suspect:=(!own && !c.bopCinematic()) || far
  if !suspect || c.ss.no!=m.state || c.life!=m.life || (m.bop30Enemy==e.id && m.bop30EnemyLife!=e.life) {m.bop44Stall=0;return}
  m.bop44Stall++
  limit:=int32(720);if far {limit=480}
@@ -4250,7 +4250,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  }
  m.bop30Momentum=bop30Bound(m.bop30Momentum*.985+float32(enemyLoss-ownLoss)*.006,-1,1)
  if e!=nil && c.getAILevel()>0 && !paused {
-  gap:=Abs(e.pos[0]*e.localscl-c.pos[0]*c.localscl)
+  gap:=Abs(c.distX(e,c))
   m.tactics.observe(e.id,e.ss.no,tick,e.ss.moveType==MT_A && e.ss.sb.playerNo==e.playerNo,e.ss.stateType==ST_A,gap>110)
  }
  bop31Observe(c,m,tick,enemyLoss)
@@ -4297,7 +4297,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  w[5]+=20*m.charging-16*m.guarded
  if e!=nil {
   m.tactics.adapt(tick,&w)
-  gap:=Abs(e.pos[0]*e.localscl-c.pos[0]*c.localscl)
+  gap:=Abs(c.distX(e,c))
   opening:=e.ss.stateType!=ST_L && (e.ss.moveType==MT_H || (e.ss.moveType==MT_I && !e.ctrl()))
   bopOpportunity(&w,gap,power,c.powerMax,e.ss.moveType==MT_A,opening)
  }
@@ -6738,6 +6738,22 @@ def patch_recovery_engine(src, roster):
     (src / 'bop_recovery.go').write_text(script + '\nvar bopRecoveryKeys = map[string]bool{\n' + keys + ',\n}\n')
 
 
+def patch_exchange(src):
+    # Hook only self-directed command choices, before ChangeState mutates
+    # ctrl, animations or state ownership. Leave redirects untouched.
+    hooks = [
+        ('input.go', 'buttons = sys.aiInput[idx].Buttons()', '\n\t\t\t\tbopFootwork(char, &buttons)'),
+        ('bytecode.go', 'crun.changeState(v, a, ctrl, ffx)', ''),
+        ('bytecode.go', 'crun.selfState(v, a, r, ctrl, ffx)', ''),
+    ]
+    for filename, anchor, suffix in hooks:
+        path = src / filename
+        condition = 'crun == c' + (' && r < 0' if 'selfState' in anchor else '')
+        replacement = anchor + suffix if suffix else f'if {condition} && bopDeferOpener(c, v) {{ return false }}\n\t' + anchor
+        path.write_text(once(path.read_text(), anchor, replacement, 'combat input ' + anchor))
+    shutil.copyfile(Path(__file__).parent / 'engine/bop_exchange.go', src / 'bop_exchange.go')
+
+
 def patch_bop29(upstream,profiles):
     src=upstream/'engine/src'
     # Native entry-point anchors verified against the browser port, fail closed if they drift.
@@ -6760,6 +6776,7 @@ def patch_bop29(upstream,profiles):
             for n in profile.get(kind,[]):entries[n]=kind
         table.append(json.dumps(key)+': {'+','.join(str(n)+':'+json.dumps(k) for n,k in entries.items())+'},')
     patch_recovery_engine(src, profiles)
+    patch_exchange(src)
     (src/'bop42_camera.go').write_text(BOP42_CAMERA)
     (src/'bop29_director.go').write_text(bop_standing_camera(BOP29_GO).replace('package main\n','package main\nimport ("path"; "strings")\n')+'\nvar bop29Profiles=map[string]map[int32]string{\n'+'\n'.join(table)+'\n}\nfunc bop29Profile(def string,n int32) string {key:=strings.TrimSuffix(path.Base(strings.ReplaceAll(strings.ToLower(def),"\\\\","/")),".def");return bop29Profiles[key][n]}\n')
     (src/'bop29_event_js.go').write_text('''//go:build js && wasm
