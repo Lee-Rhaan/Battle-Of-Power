@@ -122,7 +122,10 @@ func TestMatchRoster(t *testing.T) {
 			continue
 		}
 		t.Run(key, func(t *testing.T) {
-			matchScript(t, key)
+			c, _ := matchScript(t, key)
+			if _, playable := bop30Profiles[key]; playable {
+				checkMatchRoutes(t, c, key)
+			}
 		})
 		count++
 	}

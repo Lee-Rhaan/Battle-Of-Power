@@ -2,7 +2,9 @@
 
 An anime crossover fighting game built on the Ikemen GO WebAssembly browser port, with M.U.G.E.N-compatible character scripts and animations.
 
-## Playing v7
+## Playing v8
+
+Version 8.0.0 changes how CPU fighters choose attacks and transformations. They react to blocks and misses, vary their openings and stop reserving meter when a move is funded. See the [combat changes and test results](docs/match-audit.md#combat-checks-in-800) or [compare individual fighters](docs/combat-8.csv).
 
 - Open **Arena** before a fight to choose a location. Competitions also let you pick an arena for the grand final. Saved Cups keep their original arena choices, with Crown Coliseum replacing Takezo’s BG.
 - Browse 99 illustrated arenas and the training room. Filter the gallery by universe. Tap a locked arena to see its download size and save it. Automatic chooses from saved stages and offers a first download when needed.

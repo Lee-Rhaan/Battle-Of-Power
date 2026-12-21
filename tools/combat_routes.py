@@ -1,0 +1,349 @@
+"""Compile CPU openings from installed controllers after the native ranking pass."""
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+
+# Only when the old destination is missing and the pack defines the replacement.
+REDIRECT = {
+    'sagat': {255: 254, 300: 30099, 310: 31099, 320: 32099},
+    'bang': {612: 610},
+    'blackbeard_kuro': {105: 70},
+    'reverse_flash_kimisei': {62: 110, 72: 115},
+}
+ROOT = ('!IsHelper && AILevel > 0 && RoundState = 2 && Alive && NumEnemy > 0'
+        ' && Map(bop33_own) > 0 && Map(bop33_safe) = 0')
+NEUTRAL = (ROOT + ' && Ctrl && MoveType = I && StateType != L && P2StateType != L'
+           ' && Map(bop44_recover) <= 0 && GameTime % 3 = 0')
+BYPASS = ('!AILevel || IsHelper || !Ctrl || MoveType != I || RoundState != 2'
+          ' || Map(bop33_own) <= 0 || Map(bop33_safe) > 0')
+COUNTER = '''
+[Statedef 750]
+type = S
+physics = S
+movetype = I
+anim = 750
+ctrl = 0
+velset = 0,0
+poweradd = -2000
+
+[State 750, Remember the counter input]
+type = MapSet
+trigger1 = Time = 0
+map = "bop8_kick"
+value = ifelse(AILevel > 0, P2StateType = C, Command = "Counter_K")
+
+[State 750, Leave the held counter pose]
+type = ChangeState
+trigger1 = Time >= 2
+value = ifelse(Map(bop8_kick),250,220)
+'''
+COUNTER_AI = f'''
+[State -2, BOP8 Guard counter]
+type = ChangeState
+triggerall = {ROOT}
+triggerall = StateNo = 150 || StateNo = 152
+triggerall = StateType != A && !Var(20) && Power >= 2000 && Map(bop33_save) <= 0
+trigger1 = P2BodyDist X = [-5,35] && P2MoveType = A && Random < AILevel * 5
+value = 750
+'''
+JUMP = '''
+[Statedef 80]
+type = S
+physics = S
+movetype = I
+anim = 40 + Var(11)
+ctrl = 0
+velset = 0,0
+
+[State 80, Super jump]
+type = VelSet
+trigger1 = AnimTime = 0 || Time >= 4
+x = ifelse(Command = "holdfwd", Const(velocity.jump.fwd.x), ifelse(Command = "holdback", Const(velocity.jump.back.x), Const(velocity.jump.neu.x)))
+y = Const(velocity.jump.y) * 1.25
+
+[State 80, Use normal airborne controls]
+type = ChangeState
+trigger1 = AnimTime = 0 || Time >= 4
+value = 50
+ctrl = 1
+'''
+
+
+def repair(key, old, body, states, api):
+    if old in states:
+        return old, body
+    gate = api['_bop25_gate']
+    if old == 5950 and 'sysvar(4) = 7' in body and '!Life' in body:
+        return old, gate(body, 'SelfStateNoExist(5950)')
+    if key == 'sagat' and old in (195500, 190190):
+        return old, gate(body, f'SelfStateNoExist({old})')
+    target = REDIRECT.get(key, {}).get(old)
+    if target not in states:
+        return old, body
+    if key == 'blackbeard_kuro':
+        body = gate(body, 'StateType = S && StateNo != 70 && BackEdgeBodyDist > 50 && P2MoveType = A')
+    if key == 'reverse_flash_kimisei':
+        body = gate(body, 'StateNo != 110 && StateNo != 115')
+    return target, api['_bop25_set'](body, 'value', str(target))
+
+
+def meter_probe(key, number, body, profile, api):
+    """Strip only a reviewed variable price, only for deciding what to save for."""
+    if key not in ('goku_dbs', 'gotenks_mikel') or number in profile.get('objectiveCosts', {}):
+        return None
+    triggers = api['bop28_triggers'](body)
+    powers = {(name, expr) for name, expr in triggers if re.search(r'\bpower\b', expr, re.I)}
+    if len(powers) != 1:
+        return None
+    name, price = powers.pop()
+    match = re.fullmatch(r'power>=(\d+)-(?:var\(2\)\*(\d+)|\(var\(2\)\*(\d+)\))', ''.join(price.lower().split()))
+    if not match or name != 'triggerall':
+        return None
+    profile.setdefault('objectiveCosts', {})[number] = int(match[1])
+    keep = [f'{g} = {v}' for g, v in triggers
+            if v != price and 'bop33_save' not in v and 'bop33_scan' not in v]
+    probe = (f'\n[State -2, BOP8 ready form {number}]\ntype = MapSet\n'
+             'triggerall = Ctrl && MoveType = I\n' + '\n'.join(keep) +
+             f'\nmap = "bop40_ready_{number}"\nvalue = Map(bop40_clock)\n\n')
+    return int(match[2] or match[3]), probe
+
+
+def commands(body, api):
+    """Translate input predicates only. Reject ambiguous, combo and side-effect gates."""
+    groups = defaultdict(list)
+    for name, expr in api['bop28_triggers'](body):
+        # The wave packs include a generated random throttle inside a
+        # compound guard. Keep the entire guard and evaluate it just once.
+        if ':=' in expr or (re.search(r'\brandom\b', expr, re.I) and 'bop_wave_cd_' not in expr):
+            return []
+        # Exclusive directional buttons distinguish the player's standing
+        # normal from a crouch or command normal. Only a pure conjunction of
+        # negative directions may be omitted, never a mixed resource test.
+        if all(re.fullmatch(r'command\s*!=\s*"hold(?:down|fwd|back|up)"', x.strip(), re.I)
+               for x in expr.split('&&')):
+            continue
+        groups[name].append(expr)
+    common = groups.pop('triggerall', [])
+    result = []
+    for group in groups.values():
+        parts = api['bop298_gate_parts'](common + group, True)
+        if not parts or not parts[1]:
+            continue
+        gates = parts[0]
+        if not any(re.search(r'\bctrl\b', g, re.I) and 'bop' not in g.lower() for g in gates):
+            continue
+        if any(re.search(r'\b(?:movehit|movecontact|moveguarded|prevstateno)\b', g, re.I) for g in gates):
+            continue
+        result.append(gates)
+    return result
+
+
+def rest_gate(index):
+    return f'(Map(bop8_last) != {index} && Map(bop8_previous) != {index})'
+
+
+def fallback(number, index, traits, cost, groups, fields):
+    grab, ranged, _ = traits
+    distance = 24 if grab else 180 if ranged else 42
+    score = f'Map(bop8_score_{number})'
+    gates = [f'{score} > Map(bop8_best)', rest_gate(index),
+             f'P2BodyDist X = [-8,{distance}]', f'StateNo != {number}']
+    if cost:
+        gates.append(f'Power >= {cost} && Map(bop33_save) <= 0')
+    if grab:
+        gates.append('P2StateType != A && P2MoveType != H')
+    probe = f'\n[State -2, BOP8 compare {number}]\ntype = MapSet\ntriggerall = {NEUTRAL}\n'
+    probe += ''.join(f'triggerall = {g}\n' for g in gates)
+    for i, group in enumerate(groups, 1):
+        probe += ''.join(f'trigger{i} = {g}\n' for g in group)
+    probe += f'map = "bop8_best"\nvalue = {score}\n'
+    execute = (f'\n[State -2, BOP8 use {number}]\ntype = ChangeState\ntriggerall = {NEUTRAL}\n'
+               f'trigger1 = Map(bop8_best) > 0 && Map(bop8_best) = {score}\nvalue = {number}\n' + fields)
+    return probe, execute
+
+
+def hit_traits(hits):
+    attrs = {a.split(',')[-1].strip().upper() for _, a in hits}
+    grab = bool(attrs & {'NT', 'ST', 'HT'})
+    ranged = bool(attrs & {'NP', 'SP', 'HP'}) or any(t == 'projectile' for t, _ in hits)
+    return grab, ranged, any(t == 'hitdef' for t, _ in hits)
+
+
+def inspect(blocks, field):
+    states, hits, costs = set(), defaultdict(list), {}
+    for _, _, n, kind, _, body in blocks:
+        if n is None or n < 0:
+            continue
+        if kind == 'statedef':
+            states.add(n)
+            cost = field(body, 'poweradd')
+        else:
+            action = field(body, 'type').lower()
+            if action in ('hitdef', 'projectile', 'reversaldef'):
+                hits[n].append((action, field(body, 'attr')))
+            if action != 'poweradd':
+                continue
+            cost = field(body, 'value')
+        if re.fullmatch(r'-\d+', cost):
+            costs[n] = max(costs.get(n, 0), -int(cost))
+    return states, hits, costs
+
+
+def extra_states(key, states, targets):
+    if key == 'm_bison' and 750 in targets - states and {220, 250} <= states:
+        return COUNTER, COUNTER_AI
+    if key == 'sukuna_shibuya' and 80 in targets - states and {40, 50} <= states:
+        return JUMP, ''
+    return '', ''
+
+
+class FighterRoutes:
+    """Resolve incoming commands across files before changing any controllers."""
+
+    def __init__(self, key, files, profile, api):
+        self.key = key
+        self.api = api
+        self.profile = profile
+        self.raw = {p: p.read_bytes().decode('latin1') for p in files}
+        self.blocks = {p: api['_bop25_blocks'](s) for p, s in self.raw.items()}
+        all_blocks = (b for group in self.blocks.values() for b in group)
+        self.states, self.hits, self.costs = inspect(all_blocks, api['_bop25_field'])
+        self.ranked = {n: kind for kind in api['BOP30_KINDS'] for n in profile.get(kind, [])}
+        self.inputs = defaultdict(list)
+        self.updates = {}
+        self.discounts = {}
+        self.readiness = {}
+        self.probes = []
+        self.executions = []
+        self.anchor = None
+
+    def scan(self):
+        for path, group in self.blocks.items():
+            for start, end, owner, kind, header, body in group:
+                if self.key == 'neji_gabrieldra' and owner == 5010 and kind == 'state':
+                    self.repair_hit_sound((path, start), body)
+                if owner not in (-1, -2, -3):
+                    continue
+                if owner == -2 and (kind == 'statedef' and not self.anchor or 'BOP40 execute' in header):
+                    self.anchor = path, end
+                if kind == 'state':
+                    self.controller((path, start), owner, header, body)
+
+    def repair_hit_sound(self, loc, body):
+        # Two malformed predicates played both variants on the same hit.
+        if self.api['_bop25_field'](body, 'type').lower() == 'playsnd':
+            fixed = re.sub(r'(?im)^([ \t]*trigger1)[ \t]+(?=var\(0\)\s*!?=\s*55\b)', r'\1 = ', body)
+            if fixed != body:
+                self.updates[loc] = fixed
+
+    def controller(self, loc, owner, header, body):
+        field = self.api['_bop25_field']
+        # The Rikudou activation predicate had been commented out,
+        # setting the first form before either player could move.
+        if (self.key == 'obito' and owner == -3 and 'Rikudou Mode' in header
+                and field(body, 'v') == '2' and field(body, 'trigger1') == '1'
+                and {900, 950} <= self.states):
+            self.updates[loc] = self.api['_bop25_set'](body, 'trigger1', 'NumHelper(950) > 0')
+        form = re.search(r'BOP40 eligible form (\d+)', header)
+        if form:
+            n = int(form[1])
+            probe = meter_probe(self.key, n, body, self.profile, self.api)
+            if probe:
+                self.discounts[n] = probe[0]
+                # Observe before any ranked move can end this controller pass.
+                self.readiness[loc] = probe[1]
+        if 'BOP40' in header or field(body, 'type').lower() not in ('changestate', 'selfstate'):
+            return
+        value = field(body, 'value')
+        if value.isdigit():
+            n, new = repair(self.key, int(value), body, self.states, self.api)
+            if new != body:
+                self.updates[loc] = new
+            self.inputs[n].append((loc, header, new))
+
+    def options(self, n, index):
+        field = self.api['_bop25_field']
+        options = defaultdict(list)
+        for loc, header, body in self.inputs[n]:
+            if re.search(r'debug|cheat|testmode|:=', header + body, re.I):
+                continue
+            self.updates[loc] = self.api['_bop25_gate'](body, BYPASS + ' || ' + rest_gate(index))
+            if n in self.ranked or not self.anchor or 5000 <= n < 6000:
+                continue
+            if field(body, 'type').lower() != 'changestate':
+                continue
+            fields = ''.join(f'{f} = {field(body, f)}\n' for f in ('ctrl', 'anim') if field(body, f))
+            options[fields].extend(commands(body, self.api))
+        # Don't cross two commands with incompatible execution attributes.
+        if len(options) != 1 or not any(options.values()):
+            return None
+        fields, groups = next(iter(options.items()))
+        if any(action == 'reversaldef' for action, _ in self.hits[n]):
+            groups = [g + ['P2MoveType = A'] for g in groups]
+        return groups, fields
+
+    def compile(self):
+        self.scan()
+        targets = set(self.inputs)
+        attacks = {n for n in targets & self.hits.keys() if n >= 200 and n not in self.ranked}
+        attacks.update(n for n, k in self.ranked.items() if k in ('special', 'super'))
+        additions, counter = extra_states(self.key, self.states, targets)
+        moves, alternatives = {}, []
+        repairs = len(self.updates) + bool(additions)
+        for index, n in enumerate(sorted(attacks), 1):
+            traits = hit_traits(self.hits[n])
+            option = self.options(n, index)
+            if option:
+                probe, execute = fallback(n, index, traits, self.costs.get(n, 0), *option)
+                self.probes.append(probe)
+                self.executions.append(execute)
+                alternatives.append(n)
+            moves[n] = (index, *traits, f'bop8_score_{n}' if option else '')
+        if self.executions:
+            reset = f'\n[State -2, BOP8 reset]\ntype = MapSet\ntrigger1 = {NEUTRAL}\nmap = "bop8_best"\nvalue = 0\n'
+            self.probes.insert(0, reset)
+        self.write(additions, counter)
+        return dict(moves=moves, alternatives=alternatives, discounts=self.discounts, repairs=repairs)
+
+    def write(self, additions, counter):
+        for p, group in self.blocks.items():
+            parts, pos = [], 0
+            for start, end, _, _, header, body in group:
+                parts.extend((self.raw[p][pos:start], self.readiness.get((p, start), ''),
+                              header, self.updates.get((p, start), body)))
+                pos = end
+                if self.anchor == (p, end):
+                    parts.extend([counter, *self.probes, *self.executions])
+            parts.append(self.raw[p][pos:])
+            if self.anchor and p == self.anchor[0]:
+                parts.append(additions)
+            result = ''.join(parts)
+            if result != self.raw[p]:
+                p.write_bytes(result.encode('latin1'))
+
+
+def compile_roster(src, profiles, directories, api):
+    report = {}
+    for directory in directories:
+        key = directory.name
+        if key not in profiles:
+            continue
+        files = api['bop28_scripts'](directory, api['bop27_def'](directory))
+        report[key] = FighterRoutes(key, files, profiles[key], api).compile()
+    script = (Path(__file__).parent / 'engine/bop_strategy.go').read_text()
+    tables = {'bopMoves': 'map[int32]bopMove', 'bopAlternatives': '[]int32', 'bopDiscounts': 'map[int32]int32'}
+    for name, typ in tables.items():
+        script += f'\nvar {name} = map[string]{typ}{{\n'
+        for key, data in sorted(report.items()):
+            if name == 'bopMoves':
+                entries = [f'{n}:{{{",".join(map(json.dumps, row))}}}' for n, row in data['moves'].items()]
+            elif name == 'bopAlternatives':
+                entries = list(map(str, data['alternatives']))
+            else:
+                entries = [f'{n}:{v}' for n, v in data['discounts'].items()]
+            if entries:
+                script += json.dumps(key) + ':{' + ','.join(entries) + '},\n'
+        script += '}\n'
+    (src / 'bop_strategy.go').write_text(script)
+    return report

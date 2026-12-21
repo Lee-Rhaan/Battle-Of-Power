@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.8.0"
+GAME_VERSION = "8.0.0"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -4263,6 +4263,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
   }
  }
  bop41Track(c,m,tick)
+ bopStrategyTick(c,m,e,tick,own,paused)
  m.bop30Damage+=ownLoss;m.bop30Ticks++
  power:=c.getPower();gain:=Max(int32(0),power-m.bop30Power);spent:=Max(int32(0),m.bop30Power-power);m.bop30Power=power
  m.bop30Gain+=gain;m.bop30Spend+=spent
@@ -4645,18 +4646,19 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  }
  // Track actual energy progress, not just elapsed time. A stalled objective must not monopolize combat.
  if m.bop40Goal>0 && power>=m.bop42GoalPower+100 {m.bop42GoalPower=power;m.bop42GoalProgress=tick}
- stallCost:=routes[m.bop40Goal].cost;if key=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {stallCost=1000}
+ stallCost:=bopGoalCost(c,key,m.bop40Goal,routes[m.bop40Goal].cost)
  stallLimit:=int32(360);if expansion {stallLimit=720};if key=="ben_ultimate_alien" {stallLimit=240};goalStalled:=m.bop40Goal>0 && tick-m.bop42GoalProgress>stallLimit && power<stallCost
  // Release a goal when entered, interrupted by danger, or its deadline expires.
- if m.bop40Goal>0 && (m.bop31Counts[m.bop40Goal]>0 || tick>=m.bop40Deadline || goalStalled || c.life*5<c.lifeMax || c.mapArray["bop33_safe"]>0) {
+ if m.bop40Goal>0 && (m.bop31Counts[m.bop40Goal]>0 || tick>=m.bop40Deadline || goalStalled || bopGoalExpired(c,m,tick,routes[m.bop40Goal]) || c.life*5<c.lifeMax || c.mapArray["bop33_safe"]>0) {
   if m.bop31Counts[m.bop40Goal]>0 {bop29Event("objectiveReached","",c.teamside+1,m.bop40Goal)} else {bop29Event("objectiveEnd","",c.teamside+1,m.bop40Goal)};m.bop40Tried[m.bop40Goal]=tick+540;m.bop40Goal=0;m.bop40RestUntil=tick+120
  }
  if m.bop40Goal==0 && tick>=m.bop40RestUntil && maxPower>0 && c.life*5>=c.lifeMax && c.mapArray["bop33_safe"]==0 {
   var best int32=-1;var goal int32
   for n,r:=range routes {
+   r.cost=bopGoalCost(c,key,n,r.cost)
    if (r.kind!=0 && r.kind!=1 && r.kind!=5) || (r.cost<=0 && !(bleach && r.kind==0)) || r.cost>maxPower || m.bop31Counts[n]>0 || tick<m.bop40Tried[n] {continue}
    ready:=int32(c.mapArray[r.ready]);if ready<=0 || tick+1-ready>90 {continue}
-   score:=int32(100)+int32(w[r.kind])+r.unlocks*3
+   score:=int32(100)+int32(w[r.kind])+r.unlocks*3+m.plan.mix(n,tick)
    if r.kind==0 {score+=180};if r.kind==5 {score-=90};if power>=r.cost {score+=35}
    if expansion && r.kind==1 {score+=r.cost/12;if power>=r.cost {score+=120}}
    if bleach && r.kind==0 {score+=400}
@@ -4667,16 +4669,14 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
    if key=="ben_ultimate_alien" && power>=r.cost {score+=260}
    if score>best || (score==best && n<goal) {best=score;goal=n}
   }
-  if goal>0 {m.bop40Goal=goal;m.bop42GoalPower=power;m.bop42GoalProgress=tick;m.bop40Deadline=tick+660;if bop41Adapted(c) {m.bop40Deadline=tick+960};if expansion {m.bop40Deadline=tick+1500};bop29Event("objectiveStart","",c.teamside+1,goal)}
+  if goal>0 {m.bop40Goal=goal;m.bop40Started=tick;m.bop42GoalPower=power;m.bop42GoalProgress=tick;m.bop40Deadline=tick+660;if bop41Adapted(c) {m.bop40Deadline=tick+960};if expansion {m.bop40Deadline=tick+1500};bop29Event("objectiveStart","",c.teamside+1,goal)}
  }
  c.mapArray["bop40_goal"]=float32(m.bop40Goal)
  reserve:=m.bop40Goal>0 && c.life*5>=c.lifeMax
- goalCost:=routes[m.bop40Goal].cost;if key=="sanji" && m.bop40Goal==900 && c.life*2<=c.lifeMax {goalCost=1000}
+ goalCost:=bopGoalCost(c,key,m.bop40Goal,routes[m.bop40Goal].cost)
  save:=reserve && power<goalCost
- c.mapArray["bop33_save"]=0;if reserve {c.mapArray["bop33_save"]=1}
- // Do not lock a Bleach fighter into energy reservation for a funded objective
- // whose native geometry is temporarily unavailable. The rank bonus still applies.
- if bleach && !save {c.mapArray["bop33_save"]=0}
+ // A funded move keeps its rank bonus but no longer starves alternative attacks.
+ c.mapArray["bop33_save"]=0;if save {c.mapArray["bop33_save"]=1}
  counterplay:=bop297Pressure[key].counterplay
  for n,r:=range routes {
   used:=bop41Uses(c,m,n)
@@ -4705,9 +4705,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
   if r.kind==2 {score-=75;if save {score+=470};if maxPower>0 && power*4>=maxPower*3 && !save {score-=180}}
   if r.kind==1 && maxPower>0 && power*4>=maxPower*3 {score+=55}
   if tick<m.bop31FollowUntil && (r.kind==1 || r.kind==5) {score+=45}
-  v:=uint32(n)*2654435761 ^ uint32(tick/12)*2246822519 ^ uint32(c.id)*3266489917 ^ uint32(m.bop30Strategy+1)*668265263
-  v^=v>>16;v*=2246822519;v^=v>>13
-  score+=int32(v%97)
+  score+=m.plan.bias(n,r.kind,tick)
   rank:=Max(int32(1),score)*1024+r.ordinal
   c.mapArray[r.key]=float32(rank)
  }
@@ -4803,6 +4801,56 @@ func bop41Priority(c *Char,m *bop29Memory,n int32,kind int) int32 {
 
 '''
 
+# These controllers hand control to a helper or a second state before the
+# actual form changes. They cannot be discovered by looking for VarSet in
+# the entry alone. Keep the wind-up, even on packs with a separate 552.
+BOP8_FORMS = {
+    **{k: (550,) for k in (
+        'hiruzen_edo', 'kisame_frak20', 'konan_frak20', 'minato_armor_broken',
+        'sai_g6', 'sasori_inseph', 'sasuke_the_last_vegetto', 'shikamaru_g6',
+        'tobi_frak20', 'zabuza_vovan')},
+    'kabuto_cloak_g6': (900,),
+    'madara_all_forms': (800, 900, 46000),
+    'sasuke_rinnegan_vegetto': (1600,),
+    'hashirama': (15000,),
+}
+
+
+def bop8_forms(key, states, candidates, profile):
+    routes = []
+    for n in BOP8_FORMS.get(key, ()):
+        if n not in states or any(n in profile.get(k, ()) for k in BOP30_KINDS):
+            continue
+        variants = []
+        for _, _, body in candidates.get(n, ()):
+            if re.search(r'(?i)\bpower\s*=\s*-\d', body):
+                continue
+            clone = bop28_clone(key, 'form', n, body, manual=True, universal=True)
+            if clone:
+                variants.append(clone)
+        route = bop41_merge_routes(variants)
+        if not route:
+            continue
+        if n == 550:
+            route = _bop25_gate(route, 'P2BodyDist X >= 120 || P2StateType = L')
+        if key == 'hashirama':
+            # This particular activation restores life. Reserve it for an injury.
+            route = _bop25_gate(route, 'Life * 2 <= LifeMax && Map(bop30_seen_15000) = 0')
+        routes.append(bop30_tune_clone(route, 'form', n))
+        profile['form'].append(n)
+        profile['commandFallback'].append(['form', n])
+        for entry in profile['catalog']:
+            if entry['state'] == n:
+                entry.update(kind='form', candidate=True)
+    return routes
+
+
+def bop_compile_combat(src, profiles, directories):
+    import runpy
+    compiler = runpy.run_path(str(Path(__file__).with_name('combat_routes.py')))
+    return compiler['compile_roster'](src, profiles, directories, globals())
+
+
 def patch_bop33(upstream,profiles):
     for directory in bop30_playable_dirs(upstream):
         r=profiles.get(directory.name)
@@ -4816,6 +4864,7 @@ def patch_bop33(upstream,profiles):
             if out!=raw:p.write_bytes(out.encode('latin1'))
             count+=n
         r['rankedRoutes']=count
+    bop_compile_combat(upstream/'engine/src', profiles, bop30_playable_dirs(upstream))
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
     # Cache path normalization in the hot director path.
     s=re.sub(r'func bop29Profile\(def string,n int32\) string \{[^\n]*\}', 'func bop29Profile(def string,n int32) string {return bop29Profiles[bop33Key(def)][n]}',s,count=1)
@@ -4900,6 +4949,7 @@ def patch_bop30(upstream,profiles):
     s=once(s,'import ("path"; "strings")','import ("path"; "strings"; "time")','V3.0 strategy RNG')
     s=once(s,' maxCombo int32',''' maxCombo int32
  tactics bopTactics
+ plan bopStrategy
  bop30Ready,bop30Known,bopVaryBasics bool
  bop30Profile bop30ProfileData
  bop30Strategy int
@@ -4912,7 +4962,7 @@ def patch_bop30(upstream,profiles):
  bop31Settled,bop31Damaged bool
  bop31Counts map[int32]int32
  bop32FollowState,bop32StunRun,bop32StunPeak int32
- bop40Goal,bop40Deadline,bop40RestUntil int32
+ bop40Goal,bop40Started,bop40Deadline,bop40RestUntil int32
  bop41Form,bop41Since,bop41Actions int32
  bop41SeenForms map[int32]bool
  bop42LastUse map[int32]int32
@@ -6037,10 +6087,23 @@ def bop_dragon_animation(key, n, body, field):
     return body
 
 
+def bop_toshiro_adult_gate(body):
+    # !Var(2) produces 0 or 1, so comparing it to 2 can never succeed.
+    # Use the human command's Bankai prerequisite and 2,000 power price.
+    fixed = re.sub(r'(?im)^([ \t]*triggerall\s*=\s*)!var\(2\)=2[ \t]*(?=\r?$)',
+                   r'\g<1>Var(2) = 1', body)
+    if fixed != body:
+        fixed = re.sub(r'(?im)^([ \t]*triggerall\s*=\s*)power\s*>=\s*1500[ \t]*(?=\r?$)',
+                       r'\g<1>Power >= 2000', fixed)
+    return fixed
+
+
 def bop_repair_controller(key, n, body, states):
     controller = _bop25_field(body, 'type').lower()
     if controller == 'explod':
         return bop_repair_effect(key, n, body)
+    if key == 'toshiro' and n == -2 and controller == 'changestate' and _bop25_field(body, 'value') == '190000':
+        return bop_toshiro_adult_gate(body)
     if key in BOP_DRAGON_KEYS:
         body = bop_dragon_controller(key, n, controller, body, states)
     field = {'changestate': 'value', 'selfstate': 'value', 'hitoverride': 'stateno',
@@ -6486,6 +6549,7 @@ def apply_bop28(upstream):
                 elif key in BOP43_G6 and num==410 and kind=='counter':
                     r['counter'].append(num);r.setdefault('nativeOnly',[]).append(num)
                 else:r['skipped'].append([kind,num,'no safe neutral entry'])
+        new.extend(bop8_forms(key, states, candidates, r))
         bop_add_charge(directory, files, r, new)
         if key in ('mihawk','rayleigh'):new.extend(bop42_academy(key,files,r))
         # Repair actual charge-state bugs: Guy and Sanji's charge ended whenever an opponent
@@ -6641,14 +6705,14 @@ def bop_standing_camera(source):
    if float32(sp.Size[1])*Abs(c.size.yscale*c.localscl)>float32(s.gameHeight)*3 {continue}''', 'standing camera occupancy')
 
 
-def patch_recovery_engine(src):
+def patch_recovery_engine(src, roster):
     path = src / 'char.go'
     source = path.read_text()
     changes = [
         ('type Char struct {', '\n\tbopRecovery bopRecoveryClock'),
         ('func (c *Char) clearState() {', '\n\tc.bopRecovery = bopRecoveryClock{}'),
         ('func (c *Char) stateChange1(no int32, pn int) bool {', """
-    if _, exists := sys.cgi[pn].states[no]; no > 0 && !exists && bopRecoveryOwner(pn) {
+    if no > 0 && bopRecoveryOwner(pn) && !bopStateExists(pn, no) {
         if c.helperIndex > 0 {
             c.destroySelf(false, true, false)
             return false
@@ -6669,7 +6733,7 @@ def patch_recovery_engine(src):
     source = once(source, anchor, anchor.replace('e.removeonchangestate && e.statehaschanged',
                   '(e.removeonchangestate && e.statehaschanged || e.bopOrphaned(parent))'), 'orphan effects')
     path.write_text(source)
-    keys = ',\n'.join(json.dumps(k) + ': true' for k in sorted(BOP_RECOVERY_KEYS))
+    keys = ',\n'.join(json.dumps(k) + ': true' for k in sorted(roster))
     script = (Path(__file__).parent / 'engine/bop_recovery.go').read_text()
     (src / 'bop_recovery.go').write_text(script + '\nvar bopRecoveryKeys = map[string]bool{\n' + keys + ',\n}\n')
 
@@ -6695,7 +6759,7 @@ def patch_bop29(upstream,profiles):
         for kind in BOP30_KINDS:
             for n in profile.get(kind,[]):entries[n]=kind
         table.append(json.dumps(key)+': {'+','.join(str(n)+':'+json.dumps(k) for n,k in entries.items())+'},')
-    patch_recovery_engine(src)
+    patch_recovery_engine(src, profiles)
     (src/'bop42_camera.go').write_text(BOP42_CAMERA)
     (src/'bop29_director.go').write_text(bop_standing_camera(BOP29_GO).replace('package main\n','package main\nimport ("path"; "strings")\n')+'\nvar bop29Profiles=map[string]map[int32]string{\n'+'\n'.join(table)+'\n}\nfunc bop29Profile(def string,n int32) string {key:=strings.TrimSuffix(path.Base(strings.ReplaceAll(strings.ToLower(def),"\\\\","/")),".def");return bop29Profiles[key][n]}\n')
     (src/'bop29_event_js.go').write_text('''//go:build js && wasm

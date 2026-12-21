@@ -4,6 +4,39 @@
 
 Version 7.8.0 updates the two atlas columns for the [last 30 packs](remaining-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
 
+## Combat checks in 8.0.0
+
+[The combat table](combat-8.csv) gives separate results for all 203 playable packs. This release changes CPU decisions and repairs native controllers. The build still uses the existing sprite sheets, action timing, authored attacks and collision boxes.
+
+### What changed
+
+* The CPU remembers its last eight attack entries against the current opponent. A blocked strike or a close attack that missed loses priority at that distance. Throws gain priority against a standing guard, projectiles gain priority at range and counters gain priority under pressure. The history expires. Multi-hit moves occupy one slot, and a projectile that is still travelling doesn't count as a miss.
+* A short cooldown also applies to neutral attacks that the original AI starts outside the ranking system. It does not stop human inputs, helpers, borrowed states or active combo follow-ups. The additional CPU choices run after the ranked moves get a chance. They reuse the fighter's command conditions, including form flags and resource gates. Ambiguous combinations of inputs and game conditions stay with the original script.
+* CPU fighters release their energy reserve when they can pay for the objective. They reconsider a goal after a form change or when its prerequisites disappear. Four Goku DBS forms and one Gotenks form use the variable cost from their commands. The new planning probes never pay meter or set a transformation flag.
+* Sixteen additional transformation entries across 14 packs join the ranked choices. The ten Awakening routes enter through state 550 and retain the original wind-up. The others cover Hashirama, Kabuto Cloak, Madara All Forms and Sasuke Rinnegan. Cosmic Garou's template contains other form commands but its native script locks the pack to form 4. Those commands remain outside the selector.
+* Obito's Rikudou activation was unconditional. It now waits for the helper spawned by the transformation. Toshiro's native adult-form AI now tests for Bankai and the same 2,000 power as the player command. Neji Gabrieldra's two hit sounds once again have separate form conditions.
+* Sagat, Bang, Blackbeard Kuro and Reverse Flash now target the corresponding working states from their own packs. Bison's missing Zero Counter now uses his held counter pose, spends 2,000 power, then enters his existing hard punch or kick. Sukuna Shibuya's missing super jump uses his jump startup and returns control in the normal airborne state. These last two are reconstructed behaviors. The super jump launches at 1.25 times the native vertical speed.
+* The recovery checks for missing states, abandoned throws, prolonged offscreen movement and orphaned effects now cover the playable roster. The guards allow active bindings, timed effects and ordinary launches to finish.
+
+### How to read the comparison
+
+Each side ran 240 seeded decisions per fighter in the WebAssembly engine, varying distance, enemy state, health and power. Each decision starts with ground control and runs the installed state -2 controllers. After a selection the simulation records an attack entry for the next decision. This isolates selection from movement, timing and opponent damage.
+
+| Measurement across 48,720 scenarios per version | Before | After |
+| --- | ---: | ---: |
+| Attack selections | 27,255 | 31,022 |
+| Distinct fighter and attack pairs | 2,092 | 2,275 |
+| Consecutive selections of the same attack | 153 | 113 |
+| Distinct ranked choices including charge and movement | 2,078 | 2,089 |
+
+An attack here means a ranked special or super, or a state containing a HitDef, Projectile or ReversalDef. Consecutive repeats compare successive attack selections by the same fighter, skipping non-attacks. The CSV counts distinct state numbers per pack. Its first four numeric columns describe the updated build. The 1,136 alternatives are additional ways to select existing attacks, some of which already had native AI. They overlap with the 5,002 tracked attack states.
+
+The neutral sample showed more distinct attacks for 89 packs, the same number for 105 and fewer for nine. A zero can indicate an absent intro helper. Further tests exercised air, crouch, command controllers and selected helper prerequisites. All 22 attack states seen only in the baseline sample were selected again in follow-up scenarios. The last was Luffy’s standing reversal with Gear 5 active and the opponent attacking.
+
+The neutral sample selected 106 of 156 ranked form entries. The other 50 were selected in targeted tests with required conditions such as a previous transformation, sufficient watch charge or a later round. Each form's opening action also loaded. The tests do not establish that a full live match will reach every form or that every follow-up hits.
+
+The local comparison used the published 7.7 combat scripts, which the 7.8 art update preserves, with reconstructed director profiles and the same starting weights on both sides. Eight animation files came from local source packs. Exact choice counts can change in a clean release build. The [engine checks below](#regression-checks) run on the installed build, including the seeded decision sweep, form-choice fixtures and roster-wide destination checks. The local run did not include rendered tournament matches.
+
 ## Combat checks in 7.8.0
 
 The last 30 packs use the same commands, animation files, collision boxes and state controllers as before. The build keeps their input profiles unchanged when it finds new artwork. The regression suite checks an ordinary attack and a second opening for each fighter, including cases where the state number differs from the animation number. The check looks up the first drawable sprite. For example, Orochi’s action 200 starts with eight ticks of invisibility before sprite 9,10. A regression test checks both the delay and the sprite.
