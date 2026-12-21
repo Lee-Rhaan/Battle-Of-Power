@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "7.7.0"
+GAME_VERSION = "7.8.0"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -5204,7 +5204,7 @@ def bop_command_sections(text):
 
 def bop_uses_short_rolls(key):
     # Preserve existing command timing and bindings when installing motion art.
-    if key == 'luffy' or key in BOP_BLEACH_KEYS or key in BOP_DRAGON_KEYS:
+    if key in BOP_NATIVE_INPUT_KEYS:
         return False
     return (fighter_art()['MOTION'] / key / 'atlas.json').is_file()
 
@@ -8357,6 +8357,13 @@ gotenks_mikel hit janemba_knightmare jiren jiren_full_power kefla_doly kid_buu m
 master_roshi_definitive piccolo_planeptune toppo_salah trunks vegeta vegeta_majin_doly
 vegeta_omni_god vegito
 """.split())
+BOP_REMAINING_KEYS = frozenset("""
+abyss_rugal akuma baki_hanma bang ben_master_control ben_ultimate_alien deadpool edward_elric
+furnace_sonic garou garou_cosmic genos gojo gouken jay_garrick ken kratos m_bison orochi_bluerose
+reverse_flash_kimisei ryu sagat saitama sonic_2017x sukuna_heian sukuna_shibuya sun_wukong_htdd
+sung_jinwoo tanjiro tatsumaki_kuro
+""".split())
+BOP_NATIVE_INPUT_KEYS = BOP_BLEACH_KEYS | BOP_DRAGON_KEYS | BOP_REMAINING_KEYS | {'luffy'}
 BOP_RECOVERY_KEYS = BOP_NARUTO_KEYS | BOP_BLEACH_KEYS | BOP_DRAGON_KEYS
 
 # Source-reviewed Bleach form hints from the prepared v1 release.

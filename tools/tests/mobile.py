@@ -431,22 +431,32 @@ def check_living_arenas(page):
         const ctx=game.getContext('2d');
         cinema.attach(state,game,game);
         const names=[];
+        const floor=()=>{
+            ctx.clearRect(0,0,game.width,game.height);
+            cinema.paint(ctx,state,5000,2);
+            return ctx.getImageData(820,608,260,80).data;
+        };
         for(const [name] of cinema.themes){
             const frame=(round,time,center)=>cinema.update(state,[],[round,2,60,0,0,2,2],
                 name,[center,635,4,0],time,1,0);
             frame(1,1000,640);
-            if(state.scars.length||state.life.alarm)throw Error('Stale damage in '+name);
+            if(state.life.alarm)throw Error('Stale alarm in '+name);
             if(state.life.props?.length)throw Error('Unexpected roadside props in '+name);
-            const world=118;
+            const world=72;
+            const before=floor();
             const player={x:640+4*world};
             cinema.contact(state,player,'guard',1100);
-            if(state.scars.length||state.life.alarm)throw Error('Guard damaged scenery in '+name);
+            if(state.life.alarm)throw Error('Guard disturbed scenery in '+name);
             cinema.contact(state,player,'heavy',1150);
             if(state.life.alarm<=1150||state.life.direction!==-1)throw Error('Missing background reaction in '+name);
             cinema.paint(ctx,state,1250,1);
-            frame(2,2100,300);
-            cinema.paint(ctx,state,2150,1);
-            if(state.scars.length!==1||state.scars[0].world!==world)throw Error('Ground damage lost in '+name);
+            cinema.contact(state,player,'slam',1300);
+            if(state.wave?.world!==world)throw Error('Missing shockwave in '+name);
+            cinema.contact(state,player,'heavy',1400);
+            const after=floor();
+            if(after.some((channel,i)=>channel!==before[i]))throw Error('Permanent floor marks in '+name);
+            frame(2,5100,300);
+            if(state.wave)throw Error('Stale shockwave in '+name);
             names.push(name);
         }
         cinema.stop(state);

@@ -2,7 +2,19 @@
 
 [The roster table](match-audit.csv) covers all 203 playable packs, including separate versions of the same fighter. It records where a controller change applies and how much combat art each pack uses. A blank measurement means that the sample had no readable pose.
 
-Version 7.7.0 updates the two atlas columns for the [Dragon Ball roster](dragon-ball-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
+Version 7.8.0 updates the two atlas columns for the [last 30 packs](remaining-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
+
+## Combat checks in 7.8.0
+
+The last 30 packs use the same commands, animation files, collision boxes and state controllers as before. The build keeps their input profiles unchanged when it finds new artwork. The regression suite checks an ordinary attack and a second opening for each fighter, including cases where the state number differs from the animation number.
+
+The local WebAssembly comparison uses the same installed scripts on both sides of the artwork change. It compares the compiled state numbers, then enters each literal state referenced by a ChangeState controller from a negative state. These include movement and CPU routes. Different commands can use the same state. Computed destinations fall outside this check.
+
+* The comparison found the same 10,626 state numbers across these packs and the same 1,845 resolved entries. Eleven literal targets were already unresolved. They belong to Bang (612), Shibuya Sukuna (80 and 397), M. Bison (750), Sagat (255, 300, 310, 320 and 195500) and Reverse Flash (62 and 72).
+* Of the 1,748 entries that selected an animation immediately, 1,742 used packed art and 1,721 had every referenced ID in the atlas. Ben Master Control state 133251 and Sun Wukong state 3200 start without drawable IDs. Ben Ultimate Alien states 56200 through 56500 in steps of 100 use single-pixel placeholders. The other entries can choose their animation later or inherit one.
+* Local Chromium tests checked both facing directions, sprite offsets, texture reuse, cache limits and cleanup for the [new combat art](fighter-art.md#combat-artwork-in-780). A separate check compared floor pixels after repeated heavy hits and slams across all 99 arenas and verified that the brief shockwave and background reactions still fired.
+
+These tests do not play every possible sequence, verify every drawing by eye or measure frame pacing on physical phones.
 
 ## Dragon Ball combat checks in 7.7.0
 
@@ -57,7 +69,7 @@ The [per-fighter results](naruto-combat.csv) compare the installed scripts with 
 ## Reading the numbers
 
 * AIR actions include effects and helpers. The 308,226 referenced sprite IDs across the roster include linked sprites that reuse art. An action counts as using an atlas when at least one referenced frame is mapped. A complete redraw requires checking the remaining frames individually.
-* The 143 combat atlases include 44 One Piece, 56 Naruto and 43 Bleach packs. The [two sheets for Neji (Gabrieldra)](../tools/engine/motion/neji_gabrieldra) contain 137 poses mapped to 202 IDs in 91 of 106 actions. The other 60 fighters still lack combat atlases. Selection artwork is tracked separately.
+* The 203 combat atlases cover 44 One Piece, 56 Naruto, 43 Bleach, 30 Dragon Ball and 30 other packs. The [two sheets for Neji (Gabrieldra)](../tools/engine/motion/neji_gabrieldra) contain 137 poses mapped to 202 IDs in 91 of 106 actions. Selection artwork is tracked separately.
 * Heights are medians of visible source pixels in actions 0, 20, 200 and 5000. The wider sample of 4,580 pose IDs also includes actions 5, 21, 120, 130, 5001, 5010, 5020 and 5030 where available. Weapons, effects and isolated pixels affect this measure. Compare poses within a pack before applying the [standing height standard](fighter-art.md). Genos has a 69-pixel idle and a 3,280-pixel walking extent because of distant pixels.
 * The controller columns count matching instructions in the baseline scripts. The scan found 527 scale changes across 25 fighters, six repeated low-health flashes and 251 extreme shake controllers across 59 fighters. CPU charge marks the eleven added routes and Genos's repaired route. Existing means this change leaves the pack's charging routes alone.
 * The baseline was the published 7.3 content. The asset host denied six script requests. For those files the audit used the pinned source packs for Sukuna (Shibuya), Ben (Master Control and Ultimate Alien), Vegito (SSJ and SSJBlue), and Tanjiro (WaterBreathing). The compiler check used locally installed One Piece packs and the remaining roster's baseline scripts with the targeted controller changes applied.
@@ -67,11 +79,11 @@ The [per-fighter results](naruto-combat.csv) compare the installed scripts with 
 Use a disposable prepared build with the patched engine and installed roster. From the repository root, set `BUILD` to that build's absolute path and run the following.
 
 ```sh
-cp tools/tests/engine/bop_match_test.go tools/tests/engine/bop_bleach_test.go "$BUILD/engine/src/"
+cp tools/tests/engine/bop_*_test.go "$BUILD/engine/src/"
 export BOP_CHAR_ROOT="$BUILD/content/chars"
 cd "$BUILD/engine"
 GOOS=js GOARCH=wasm GOEXPERIMENT=arenas go test -vet=off -buildvcs=false -c -o match-tests.wasm ./src
-"$(go env GOROOT)/lib/wasm/go_js_wasm_exec" match-tests.wasm -test.run '^TestMatch' -test.v
+"$(go env GOROOT)/lib/wasm/go_js_wasm_exec" match-tests.wasm -test.run '^Test(Match|Naruto)' -test.v
 ```
 
 These tests compile the roster and exercise individual controllers. They check Ace's release at five offsets in both directions, Jinbei's descent with three initial velocities, mirrored drawing alignment, charge gain and interruption, and Whitebeard's full-meter choices. The CPU test presents repeated opportunities at fixed spacing. It cannot assess an entire match.

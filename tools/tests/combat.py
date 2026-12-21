@@ -419,6 +419,31 @@ stateno = 460
         self.check_motion_coverage('dragon-ball', keys,
                                    'f098832f00fb9eaecb7b213f14ef02b7033247ec76c7deabdf2012a1d3d479d9')
 
+    def test_remaining_motion_coverage(self):
+        keys = bop['BOP_REMAINING_KEYS']
+        self.assertEqual(len(keys), 30)
+        self.check_motion_coverage('remaining', keys,
+                                   '5251a49937afbbdbc748bfa97c24d10651891da3538a2c6d461ef37322d27458')
+
+    def test_genos_padded_frames(self):
+        # Isolated marks several thousand pixels below the fighter must not
+        # stretch the illustration. Keep the canvas for the engine's origin.
+        path = bop['fighter_art']()['MOTION'] / 'genos' / 'atlas.json'
+        frames = json.loads(path.read_text())['frames']
+        padded = [row for row in frames if max(row[2:4]) >= 500]
+        self.assertEqual(len(padded), 24)
+        for frame in padded:
+            self.assertLessEqual(max(frame[6:8]), 74, frame[:2])
+        walk = next(row for row in padded if row[:2] == [20, 0])
+        self.assertEqual(walk[2:8], [444, 3280, 426, 0, 18, 67])
+
+    def test_roster_has_motion_art(self):
+        docs = Path(__file__).resolve().parents[2] / 'docs'
+        with (docs / 'match-audit.csv').open(encoding='utf-8', newline='') as source:
+            roster = {row['Fighter'] for row in csv.DictReader(source)}
+        pages = bop['fighter_art']()['MOTION'].glob('*/atlas.json')
+        self.assertEqual({page.parent.name for page in pages}, roster)
+
     def test_dragon_ball_routes(self):
         repair = bop['bop_repair_controller']
         field = bop['_bop25_field']
@@ -454,7 +479,7 @@ stateno = 460
 
     def test_art_preserves_input_profiles(self):
         use = bop['bop_uses_short_rolls']
-        for key in bop['BOP_BLEACH_KEYS'] | bop['BOP_DRAGON_KEYS'] | {'luffy'}:
+        for key in bop['BOP_BLEACH_KEYS'] | bop['BOP_DRAGON_KEYS'] | bop['BOP_REMAINING_KEYS'] | {'luffy'}:
             self.assertFalse(use(key), key)
         for key in ('naruto', 'zoro'):
             self.assertTrue(use(key), key)

@@ -20,6 +20,22 @@ The compiler rescales the fighter and literal attachment points together, then c
 
 Enhanced lighting adds warm highlights and cool shadows along internal contours. Illustrated poses sample both sides of the light direction, with a sampling distance that follows zoom. Native poses reuse the existing contour samples. The compiler trims small invisible export margins from the packed texture coordinates before the match. It leaves the source rectangle, sprite ID and animation timing intact. No extra artwork downloads or rendering passes are required.
 
+## Combat artwork in 7.8.0
+
+The [final 30 packs](remaining-motion.csv) add **10,648 new illustrations** generated from the fighters’ own poses. All 203 roster entries now have in-match artwork. The engine still reads the original animation sequence, frame duration, offsets and collision data. Held poses and linked sprite IDs can share a drawing.
+
+[Compare four poses from one action per fighter](remaining-actions.webp) in playback order. The sheet samples distinct poses and fits each one to its cell. It omits the arena, lighting and independently rendered effects. The comparison below shows the original stance, its new drawing and a sample attack or form. The two numbers identify the final sample by sprite group and number.
+
+![Stances and action samples from all 30 combat packs](remaining-motion.webp)
+
+### Coverage and exceptions
+
+* Across 16,877 nonempty actions, 10,827 have all referenced IDs in the new atlases and 107 have some. The other 5,540 actions with available sprites retain native rendering. These include standalone effects, projectiles, interface art and cut-ins. Live palette remaps can also select the original indexed sprites.
+* The atlases bind 12,501 sprite IDs to 10,726 distinct poses. Of those IDs, 554 are additional reactions outside the fighters’ own action lists, such as sprites requested by an opponent’s throw. For Genos, the crop excludes isolated pixels thousands of pixels below the body on 24 IDs while preserving the full source canvas and its origin.
+* Deadpool has 64 new drawings. Two sheets could not be generated. The remaining 78 poses use the original artwork scaled during packing. They belong to group 30120, numbers 52–114, 116–123, 126, 137 and 150–154.
+* The original files reference [2,829 IDs missing from the sprite archives](remaining-motion-gaps.csv). In 403 actions, every referenced sprite is absent. The count includes unused actions and effects. It cannot tell us how many player commands are reachable. See the [engine checks](match-audit.md#combat-checks-in-780) for the startup comparison.
+* The 158 WebP pages total 133.5 MiB on disk. Individual packs range from 0.5 to 12.2 MiB. The game prepares only the selected packs. The shared GPU pose cache remains capped at 24 MiB. Decoded pages and other game assets use additional memory.
+
 ## Dragon Ball combat artwork in 7.7.0
 
 The [30 Dragon Ball packs](dragon-ball-motion.csv) contain **10,898 new drawings**. Each illustration uses a pose from the corresponding fighter’s sprite archive. The engine looks up the drawing by sprite group and number, so a held frame or a shared pose uses the same image every time. Timing, the source canvas, attachment points and collision data still come from the fighter. This includes airborne attacks, hit reactions, throws and form changes.
