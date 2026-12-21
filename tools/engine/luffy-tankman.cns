@@ -119,6 +119,8 @@ x = ifelse(command = "holdfwd", 2.6, ifelse(command = "holdback", -1.9, 0))
 type = ChangeState
 trigger1 = !AILevel && command = "y"
 trigger2 = AILevel && PrevStateNo != 13605 && P2MoveType = A && P2BodyDist X < 100 && random < 220
+trigger3 = AILevel && !Map(bop33_safe) && PrevStateNo != 13605 && time >= 3
+trigger3 = P2MoveType = A && InGuardDist && P2BodyDist X < 80
 value = 13605
 
 [State 13601, Belly check]

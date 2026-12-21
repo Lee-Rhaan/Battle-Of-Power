@@ -26,35 +26,8 @@ func TestMatchDecisionSweep(t *testing.T) {
 			c, e := matchScript(t, key)
 			c.setAILevel(8)
 			defer c.setAILevel(0)
-			c.localcoord, e.localcoord = 320, 320
-			c.mapArray, e.mapArray = make(map[string]float32), make(map[string]float32)
-			c.gi().palettedata = newPaldata()
-			sys.gameWidth, sys.gameHeight, sys.preMatchTime = 320, 240, 0
-			Srand(8328)
-			bop30Sequence = 23412
-			m := bop29Memory{state: -999, life: c.life}
-			choices := make(map[int32]int)
-			for i := int32(0); i < 240; i++ {
-				decisionScene(c, e, i)
-				sys.matchTime = 12 + i*36
-				bop30Tick(c, &m, sys.matchTime)
-				m.state = 0
-				c.minus = -2
-				sb := c.gi().states[-2]
-				if !sb.run(c) {
-					continue
-				}
-				if _, ok := c.gi().states[c.ss.no]; !ok {
-					t.Fatalf("scenario %d selected missing state %d", i, c.ss.no)
-				}
-				choices[c.ss.no]++
-				c.ss.moveType = MT_A
-				c.setCtrl(false)
-				sys.matchTime += 26
-				bop30Tick(c, &m, sys.matchTime)
-				m.state = c.ss.no
-			}
-			t.Logf("eligible %d, selected %v", len(m.bop40Eligible), choices)
+			choices, eligible := sweepChoices(t, c, e, 0)
+			t.Logf("eligible %d, selected %v", eligible, choices)
 		})
 	}
 }
@@ -181,4 +154,107 @@ func checkFormChoice(t *testing.T, key string, c, e *Char, s formScenario) {
 		m.state = c.ss.no
 	}
 	t.Errorf("never selected form %d, last eligible tick %v", s.state, c.mapArray[bop33Routes[key][s.state].eligible])
+}
+
+func sweepChoices(t *testing.T, c, e *Char, trial int32) (map[int32]int, int) {
+	seed := int32(8328) + 19*(trial%12)
+	t.Helper()
+	c.localcoord, e.localcoord = 320, 320
+	c.mapArray, e.mapArray = make(map[string]float32), make(map[string]float32)
+	c.gi().palettedata = newPaldata()
+	sys.gameWidth, sys.gameHeight, sys.preMatchTime = 320, 240, 0
+	Srand(seed)
+	bop30Sequence = 23412 + uint64(seed-8328)
+	m := bop29Memory{state: -999, life: c.life}
+	choices := make(map[int32]int)
+	for i := int32(0); i < 240; i++ {
+		decisionScene(c, e, i)
+		sys.matchTime = 12 + i*36
+		switch trial / 12 {
+		case 1:
+			decisionScene(c, e, (i+seed-8328)%240)
+			sys.matchTime += (seed - 8328) % 11
+		case 2:
+			// Separate normal attacks from fully funded specials. Sweep
+			// both sides of the close range boundary and all frame phases.
+			c.power = 0
+			e.pos[0] = float32(12 + i%40)
+			e.interPos = e.pos
+			sys.matchTime = 15 + i*31
+		}
+		bop30Tick(c, &m, sys.matchTime)
+		m.state = 0
+		c.minus = -2
+		sb := c.gi().states[-2]
+		if !sb.run(c) {
+			continue
+		}
+		if _, ok := c.gi().states[c.ss.no]; !ok {
+			t.Fatalf("scenario %d selected missing state %d", i, c.ss.no)
+		}
+		choices[c.ss.no]++
+		c.ss.moveType = MT_A
+		c.setCtrl(false)
+		sys.matchTime += 26
+		bop30Tick(c, &m, sys.matchTime)
+		m.state = c.ss.no
+	}
+
+	return choices, len(m.bop40Eligible)
+}
+
+// Routes observed in the v10 sweep but absent in v11 at that one seed.
+// Replay legal opportunities with other rolls, never force a destination.
+func TestMatchV11Reachable(t *testing.T) {
+	seed, sequence := sys.randseed, bop30Sequence
+	defer func() { sys.randseed, bop30Sequence = seed, sequence }()
+	cases := map[string][]int32{
+		"abyss_rugal":             {201, 211, 220, 230, 3500},
+		"baki_hanma":              {320},
+		"bonney_v2":               {3001},
+		"broly":                   {130},
+		"buggy":                   {400},
+		"champa_micheal":          {60, 500, 605},
+		"deadpool":                {380},
+		"deidara_ugh":             {130},
+		"dyspo_saxcreed":          {130},
+		"franky_mikel":            {350},
+		"furnace_sonic":           {60},
+		"gaara_g6":                {70, 3600},
+		"gojo":                    {503, 1006},
+		"goruto":                  {1900},
+		"itachi_salah":            {130},
+		"kimimaro_mikel":          {1400},
+		"naruto_hokage":           {350},
+		"piccolo_planeptune":      {60},
+		"robin_onigashima":        {300},
+		"rock_lee_lucas":          {620},
+		"sanji":                   {300, 400},
+		"sasuke_akatsuki_kimisei": {600},
+		"sasuke_the_last_vegetto": {2070},
+		"shiryu":                  {1200},
+		"vegeta":                  {130},
+		"whitebeard_prime":        {500},
+		"zabuza_vovan":            {70},
+	}
+	for key, states := range cases {
+		t.Run(key, func(t *testing.T) {
+			c, e := matchScript(t, key)
+			c.setAILevel(8)
+			defer c.setAILevel(0)
+			missing := make(map[int32]bool)
+			for _, n := range states {
+				missing[n] = true
+			}
+			for i := int32(0); i < 36 && len(missing) > 0; i++ {
+				choices, _ := sweepChoices(t, c, e, i)
+				for n := range choices {
+					delete(missing, n)
+				}
+			}
+			if len(missing) > 0 {
+				t.Errorf("unobserved moves %v", missing)
+			}
+		})
+	}
 }

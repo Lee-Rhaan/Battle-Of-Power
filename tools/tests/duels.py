@@ -121,6 +121,7 @@ class Player:
         self.previous = None
         self.attack = False
         self.last_start = None
+        self.escape_at = None
         self.momentum = None
         self.techniques = Counter()
         self.ticks = self.life = self.borrowed = self.longest = 0
@@ -172,6 +173,9 @@ class Player:
         life = int(row[6])
         if self.previous:
             self.counts['loss'] += max(0, self.life - life)
+            if self.escape_at is not None and tick > self.escape_at and life < self.life:
+                self.counts['damage_within_12'] += tick - self.escape_at <= 12
+                self.escape_at = None
         self.life = life
         if not own:
             if not self.previous or self.previous[1]:
@@ -211,6 +215,9 @@ def read_trace(path):
     passed = False
     with gzip.open(path, 'rt', errors='replace') as stream:
         for line in stream:
+            if line.startswith(('ESCAPE ', 'MOVE11 ')):
+                row = line.split()
+                count_exchange(players[int(row[1])], row)
             if line.startswith('DUEL10 '):
                 row = line.split()
                 players[int(row[2])].momentum = list(map(int, row[5:8]))
@@ -327,6 +334,61 @@ def visibility(args):
         raise ValueError('Review drawing gaps for ' + ', '.join(failures))
 
 
+
+OUTCOMES = ('ticks', 'starts', 'repeats', 'special', 'super', 'charge', 'form', 'sequences',
+            'hit', 'block_only', 'interrupted', 'follow_hits', 'escapes_resolved',
+            'control_first', 'damage_within_12', 'pursuits', 'push_blocks', 'damage_taken')
+
+
+def count_exchange(player, row):
+    # MOVE11 stores a completed sequence, not the individual hits.
+    if row[0] == 'ESCAPE':
+        player.escape_at = int(row[2])
+        player.counts['escapes_resolved'] += 1
+        player.counts['control_first'] += row[4] == 'true'
+        return
+    hit, guard, interrupted = map(int, row[11:14])
+    player.counts['sequences'] += 1
+    player.counts['hit'] += hit
+    player.counts['block_only'] += guard and not hit
+    player.counts['interrupted'] += interrupted
+    player.counts['follow_hits'] += hit and int(row[16]) > 0
+
+
+def outcome_values(player):
+    counts = player.counts.copy()
+    counts['ticks'] = player.ticks
+    counts['damage_taken'] = counts['loss']
+    counts['pursuits'], counts['push_blocks'], _ = player.momentum
+    return [counts[k] for k in OUTCOMES]
+
+
+def measured_pair(path):
+    pair = read_trace(path)
+    if not any(player.counts['sequences'] for player in pair):
+        raise ValueError(f'No complete MOVE11 observations for {path}')
+    for player in pair:
+        c = player.counts
+        if c['unexpected6'] or c['unresolved'] or c['borrowed'] > c['replacement']:
+            raise ValueError(f'Unresolved pose in {path}')
+    return pair
+
+
+def outcomes(args):
+    rows = []
+    for a, b, seed in schedule(False, pairs_only=True, pressure=args.pressure):
+        name = f'{a}+{b}.gz'
+        pairs = [measured_pair(root / name) for root in (args.before, args.after)]
+        for side, (key, enemy) in enumerate(((a, b), (b, a))):
+            values = [v for pair in pairs for v in outcome_values(pair[side])]
+            rows.append([key, enemy, seed] + values)
+    with args.output.open('w', newline='') as stream:
+        writer = csv.writer(stream, lineterminator='\n')
+        headers = [f'{v} {k}' for v in ('v10', 'v11') for k in OUTCOMES]
+        writer.writerow(['Fighter', 'Opponent', 'Seed'] + headers)
+        writer.writerows(sorted(rows))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True)
@@ -347,6 +409,11 @@ def main():
     for arg in ('before', 'after', 'output'):
         report.add_argument(arg, type=Path)
     report.set_defaults(action=compare)
+    measured = sub.add_parser('outcomes')
+    for arg in ('before', 'after', 'output'):
+        measured.add_argument(arg, type=Path)
+    measured.add_argument('--pressure', action='store_true')
+    measured.set_defaults(action=outcomes)
     tactics = sub.add_parser('exchanges')
     for arg in ('before', 'after', 'output'):
         tactics.add_argument(arg, type=Path)

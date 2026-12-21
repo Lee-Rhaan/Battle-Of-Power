@@ -2,7 +2,9 @@
 
 An anime crossover fighting game built on the Ikemen GO WebAssembly browser port, with M.U.G.E.N-compatible character scripts and animations.
 
-## Playing v10
+## Playing v11
+
+Version 11.0.0 changes how CPU fighters spend meter, escape combos and follow up after a hit. Watch for a defender breaking out of a grounded flurry or a fighter waiting for the last swing before closing in. The [v11 match audit](docs/match-audit.md#cpu-duels-in-1100) includes the rules and per-fighter comparisons.
 
 Version 10.0.0 gives CPU fighters new ways to defend and take the initiative. Watch for a short dash after a miss, a **Push block** that costs 250 meter and a **Breakaway** that costs 500. These three movement mechanics apply to grounded one-on-one spectator fights. Fighters also react to range, charge attempts and repeated openings. See the [combat audit and matchup results](docs/match-audit.md#cpu-duels-in-1000).
 

@@ -5,7 +5,7 @@ import shutil, argparse, gzip, hashlib, io, json, re, struct, wave, zipfile
 from pathlib import Path, PurePosixPath
 
 BOP_CONTENT_DATA = "content/data"
-GAME_VERSION = "10.0.0"
+GAME_VERSION = "11.0.0"
 SYSTEM_GO = 'system.go'
 AI_SCRIPT_NAME = 'ia.cns'
 SECTION_START = re.compile(r'(?m)^[ \t]*\[')
@@ -4279,7 +4279,7 @@ func bop30Tick(c *Char,m *bop29Memory,tick int32) {
  }
  // Cheap bounded biases updated at 10Hz; native command predicates remain final.
  if c.getAILevel()<=0 {return}
- if tick%6!=0 && m.state!=-999 {return}
+ if tick%6!=0 && m.state!=-999 && m.plan.reading.recheck!=tick {return}
  w:=profile.weights
  switch m.bop30Strategy {
  case 0:w[0]+=24;w[2]+=12 // escalation
@@ -4634,7 +4634,7 @@ func bopBleachTuned(c *Char) bool {
 }
 func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  if m.state==-999 {c.mapArray["bop33_safe"]=0;if bop33Safe(){c.mapArray["bop33_safe"]=1}}
- if tick%12!=0 && m.state!=-999{return}
+ if tick%12!=0 && m.state!=-999 && m.plan.reading.recheck!=tick {return}
  key:=bop30Key(c)
  routes:=bop33Routes[key];if len(routes)==0{return}
  expansion:=bop44Expansion(c)
@@ -4665,7 +4665,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
    if r.kind==0 && (key=="hit" || key=="jiraiya" || key=="orochimaru" || key=="kabuto") {score+=200}
    if bleach && r.kind==1 {score+=r.cost/8+100}
    if bleach && r.kind==5 {score-=120}
-   score+=bop41Priority(c,m,n,r.kind)
+   score+=bop41Priority(c,m,n,r.kind)+m.plan.evaluate(n,r.kind)/2
    if key=="ben_ultimate_alien" && power>=r.cost {score+=260}
    if score>best || (score==best && n<goal) {best=score;goal=n}
   }
@@ -4674,7 +4674,7 @@ func bop33Rank(c *Char,m *bop29Memory,tick int32,w [6]float32) {
  c.mapArray["bop40_goal"]=float32(m.bop40Goal)
  reserve:=m.bop40Goal>0 && c.life*5>=c.lifeMax
  goalCost:=bopGoalCost(c,key,m.bop40Goal,routes[m.bop40Goal].cost)
- save:=reserve && power<goalCost
+ save:=reserve && power<goalCost && !m.plan.reading.confirmed && m.plan.reading.deadline<=0 && !m.plan.reading.unsafeCharge
  // A funded move keeps its rank bonus but no longer starves alternative attacks.
  c.mapArray["bop33_save"]=0;if save {c.mapArray["bop33_save"]=1}
  counterplay:=bop297Pressure[key].counterplay
@@ -4867,7 +4867,7 @@ def patch_bop33(upstream,profiles):
     bop_compile_combat(upstream/'engine/src', profiles, bop30_playable_dirs(upstream))
     p=upstream/'engine/src/bop29_director.go';s=p.read_text()
     # Cache path normalization in the hot director path.
-    s=re.sub(r'func bop29Profile\(def string,n int32\) string \{[^\n]*\}', 'func bop29Profile(def string,n int32) string {return bop29Profiles[bop33Key(def)][n]}',s,count=1)
+    s=re.sub(r'func bop29Profile\(def string,n int32\) string \{[^\n]*\}', 'func bop29Profile(def string,n int32) string {return bopCombatKind(bop33Key(def),n)}',s,count=1)
     s=re.sub(r'func bop30Key\(c \*Char\) string \{[^\n]*\}', 'func bop30Key(c *Char) string {return bop33Key(c.gi().def)}',s,count=1)
     s=once(s,' bop31Preferences(c,m,e,tick,&w)',' bop31Preferences(c,m,e,tick,&w)\n bop33Rank(c,m,tick,w)','V3.3 rank tick')
     s=once(s,'if bop296Frames%45==0 {bop29Event("heartbeat","",int(state),s.matchTime)}','if bop296Frames%45==0 {bop29Event("heartbeat","",int(state),s.matchTime)}\n if bop296Frames%90==0 {bop33Frame(s)}','V3.3 flight snapshot')
@@ -6777,7 +6777,7 @@ def patch_exchange(src):
         condition = 'crun == c' + (' && r < 0' if 'selfState' in anchor else '')
         replacement = anchor + suffix if suffix else f'if {condition} && bopDeferOpener(c, v) {{ return false }}\n\t' + anchor
         path.write_text(once(path.read_text(), anchor, replacement, 'combat input ' + anchor))
-    for name in ('bop_exchange.go', 'bop_duel.go', 'bop_momentum.go'):
+    for name in ('bop_exchange.go', 'bop_duel.go', 'bop_momentum.go', 'bop_profile.go', 'bop_decisions.go', 'bop_learning.go'):
         shutil.copyfile(Path(__file__).parent / 'engine' / name, src / name)
 
 

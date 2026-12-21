@@ -1,6 +1,7 @@
 """Compile CPU openings from installed controllers after the native ranking pass."""
 import json
 import mmap
+import runpy
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -314,6 +315,44 @@ def repair_damage(key, state, body, api):
     return body
 
 
+
+# Only optional CPU branches with a separate, unconditional animation exit.
+# A forced transition may own target binds, helper cleanup or cinematic audio.
+CONTACT_GATE = ('!AILevel || IsHelper || Map(bop33_safe) > 0 || Map(bop33_own) <= 0'
+                ' || MoveHit || !MoveGuarded || Map(bop11_reset) <= 0')
+
+
+def is_release(body, target):
+    # Additional trigger1 lines are AND conditions, so this exit isn't guaranteed.
+    return target in (0, 11, 50, 22201, 33000, 40000, 39001, 35001, 2001) and len(
+        re.findall(r'(?im)^\s*trigger1\s*=', body)) == 1
+
+
+def optional_links(blocks, hits, field):
+    exits = set()
+    changes = []
+    for start, _, n, kind, _, body in reversed(blocks):
+        if kind == 'statedef':
+            exits.discard(n)
+            continue
+        if n not in hits or field(body, 'type').lower() != 'changestate':
+            continue
+        target = field(body, 'value')
+        if not target.isdigit():
+            continue
+        if re.fullmatch(r'(?i)animtime\s*=\s*0', field(body, 'trigger1')) and not field(body, 'triggerall'):
+            if is_release(body, int(target)):
+                exits.add(n)
+            continue
+        if n not in exits or int(target) not in hits or 'bop11_reset' in body:
+            continue
+        if not re.fullmatch(r'(?i)movecontact(?:\s*&&\s*[^|]+)?', field(body, 'triggerall')):
+            continue
+        if re.search(r'(?im)^\s*trigger\d+\s*=.*\bailevel\s*>\s*0', body):
+            changes.append((start, body))
+    return changes
+
+
 class FighterRoutes:
     """Resolve incoming commands across files before changing any controllers."""
 
@@ -336,6 +375,8 @@ class FighterRoutes:
 
     def scan(self):
         for path, group in self.blocks.items():
+            for start, body in optional_links(group, self.hits, self.api['_bop25_field']):
+                self.updates[path, start] = self.api['_bop25_gate'](body, CONTACT_GATE)
             for start, end, owner, kind, header, body in group:
                 if kind == 'state' and owner in LIVE_STATES.get(self.key, ()):
                     fixed = live_repair(self.key, owner, body, self.api)
@@ -497,6 +538,8 @@ def install_poses(directory, refs, api):
 
 def compile_roster(src, profiles, directories, api):
     report = {}
+    model = runpy.run_path(str(Path(__file__).with_name('combat_profiles.py')))
+    tables = {}
     for directory in directories:
         key = directory.name
         if key not in profiles:
@@ -504,7 +547,10 @@ def compile_roster(src, profiles, directories, api):
         refs = api['bop27_def'](directory)
         install_poses(directory, refs, api)
         files = api['bop28_scripts'](directory, refs)
-        report[key] = FighterRoutes(key, files, profiles[key], api).compile()
+        fighter = FighterRoutes(key, files, profiles[key], api)
+        report[key] = fighter.compile()
+        tables[key] = list(model['specifications'](fighter, report[key]['moves']))
+    (src / 'bop_data.go').write_text(model['profile_source'](tables))
     script = (Path(__file__).parent / 'engine/bop_strategy.go').read_text()
     tables = {'bopMoves': 'map[int32]bopMove', 'bopAlternatives': '[]int32', 'bopDiscounts': 'map[int32]int32'}
     for name, typ in tables.items():

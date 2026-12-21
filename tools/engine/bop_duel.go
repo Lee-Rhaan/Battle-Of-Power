@@ -16,6 +16,7 @@ const (
 )
 
 type bopDuel struct {
+	recovery                                                     bool
 	intent                                                       bopIntent
 	until, punishUntil, baitUntil, baitRest                      int32
 	attackAge, threatAge, blockUntil, projectileUntil            int32

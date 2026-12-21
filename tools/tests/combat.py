@@ -205,6 +205,65 @@ triggerall = Time = 280
         normal = script.replace('-420', '-6')
         self.assertEqual(self.compile_routes('ichigo_fullbring_bankai', normal)[1], normal)
 
+    def test_guarded_branch_requires_independent_exit(self):
+        script = """[Statedef 200]
+[State 200, Hit]
+type = HitDef
+attr = S,NA
+[State 200, Continue]
+type = ChangeState
+triggerall = movecontact
+trigger1 = !AILevel && command = "b"
+trigger2 = AILevel > 0 && random < 900
+value = 210
+[State 200, End]
+type = ChangeState
+trigger1 = animtime = 0
+value = 0
+[Statedef 210]
+[State 210, Hit]
+type = HitDef
+attr = S,NA
+"""
+        _, fixed = self.compile_routes('example', script)
+        self.assertIn('MoveHit || !MoveGuarded || Map(bop11_reset) <= 0', fixed)
+        self.assertEqual(fixed.count('bop11_reset'), 1)
+        self.assertEqual(self.compile_routes('example', fixed)[1], fixed)
+        for unsafe in ('time = 3', 'animtime = 0\ntrigger1 = numtarget', 'animtime = 0\ntriggerall = life < 200'):
+            changed = script.replace('animtime = 0', unsafe)
+            self.assertEqual(self.compile_routes('example', changed)[1], changed)
+        forced = script.replace('AILevel > 0', 'NumTarget > 0')
+        self.assertEqual(self.compile_routes('example', forced)[1], forced)
+
+    def test_v11_generated_tables_and_calibration(self):
+        compiler = runpy.run_path(str(Path(bop['__file__']).with_name('combat_profiles.py')))
+        with compiler['CALIBRATION'].open() as stream:
+            rows = list(csv.DictReader(stream))
+        with (Path(__file__).resolve().parents[2] / 'docs/match-audit.csv').open() as stream:
+            roster = {r['Fighter'] for r in csv.DictReader(stream)}
+        self.assertEqual(roster, {r['fighter'] for r in rows})
+        unique = {(r['fighter'], r['form'], r['state']) for r in rows}
+        self.assertEqual(len(unique), len(rows))
+        self.assertTrue(all(int(r['attempts']) >= int(r['hits']) + int(r['blocks']) for r in rows))
+        folder = self.root / 'genos'
+        folder.mkdir()
+        (folder / 'genos.def').write_text('[Files]\ncns = fighter.cns\n')
+        (folder / 'fighter.cns').write_text('[Statedef 1200]\nanim = 1201\npoweradd = -500\n'
+                                            '[State 0]\ntype = HitDef\nattr = S, SA\ndamage = 55, 2\n')
+        bop['bop_compile_combat'](self.root, {'genos': {'super': [1200]}}, [folder])
+        generated = (self.root / 'bop_data.go').read_text()
+        self.assertIn('1200:{1201,500,55,0}', generated)
+        self.assertIn('{0,1200}:', generated)
+        self.assertNotIn('"kaido":', generated)
+
+    def test_v11_sequence_aggregation(self):
+        model = runpy.run_path(str(Path(bop['__file__']).with_name('combat_profiles.py')))
+        # The third attempt was interrupted before any active box.
+        rows = [[42, -3, 0, 4, 12, 4, 20, 1, 0, 0, 170, 300, 250],
+                [33, 40, 1, 6, 15, 8, 26, 0, 1, 0, 5, 300, 0],
+                [125, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 300, 0]]
+        self.assertEqual(model['summarize'](rows), (3, 1, 1, 1, 1, 0, 33, 42, 40, 5, 13, 23, 170, 300, 250))
+
     def test_command_hook_anchors(self):
         commands = self.root / 'bytecode.go'
         commands.write_text('crun.changeState(v, a, ctrl, ffx)\ncrun.selfState(v, a, r, ctrl, ffx)')
@@ -214,7 +273,8 @@ triggerall = Time = 280
         self.assertIn('crun == c && r < 0 && bopDeferOpener', commands.read_text())
         self.assertIn('crun == c && bopDeferOpener', commands.read_text())
         self.assertIn('bopFootwork(char, &buttons)', inputs.read_text())
-        for script in ('bop_exchange.go', 'bop_duel.go', 'bop_momentum.go'):
+        for script in ('bop_exchange.go', 'bop_duel.go', 'bop_momentum.go', 'bop_profile.go',
+                       'bop_learning.go', 'bop_decisions.go'):
             self.assertTrue((self.root / script).is_file())
         self.assertEqual(bop['BOP29_GO'].count('bopResolveDuels(s)'), 1)
 

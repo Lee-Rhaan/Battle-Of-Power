@@ -14,6 +14,9 @@ type bopAttempt struct {
 }
 
 type bopStrategy struct {
+	windup                              bopWindup
+	book                                bopBook
+	reading                             bopOpportunityRead
 	duel                                bopDuel
 	finisher                            bopFinisher
 	exchange                            bopExchange
@@ -152,7 +155,7 @@ func (p *bopStrategy) bias(n int32, kind int, tick int32) int32 {
 			score += 85
 		}
 	}
-	return score + p.duel.adjustment(p.moves[n], kind)
+	return score + p.duel.adjustment(p.moves[n], kind) + p.evaluate(n, kind)
 }
 
 func bopStrategyTick(c *Char, m *bop29Memory, e *Char, tick int32, own, paused bool) {
@@ -163,15 +166,23 @@ func bopStrategyTick(c *Char, m *bop29Memory, e *Char, tick int32, own, paused b
 	key := bop30Key(c)
 	if p.moves == nil || p.enemy != e.id || tick < p.lastTick {
 		*p = bopStrategy{enemy: e.id, moves: bopMoves[key], seed: uint32(bop30Sequence) ^ uint32(c.id)*3266489917}
+		p.book.init(c, key)
 	}
 	p.lastTick = tick
-	p.form = m.bop41Form
+	p.form = bopStance(c, key, m.bop41Form)
 	p.exchange.sample(c, e)
 	if own && c.mapArray["bop33_safe"] == 0 {
 		p.finisher.observe(c.ss.no, bop29Kind(c), p.exchange.clock)
 		p.duel.read(c, e, p, int(m.bop30Strategy))
+		p.windup.observe(c)
+		p.book.watch(c, e, p)
+		p.assess(c, e)
 	} else {
 		p.duel = bopDuel{stagger: p.duel.stagger}
+		p.reading = bopOpportunityRead{}
+		p.book.episode = bopEpisode{}
+		p.windup = bopWindup{}
+		c.mapArray["bop11_reset"] = 0
 	}
 	p.band = bopDistance(p.exchange.distance)
 	p.airborne = e.ss.stateType == ST_A
@@ -186,7 +197,7 @@ func bopStrategyTick(c *Char, m *bop29Memory, e *Char, tick int32, own, paused b
 	}
 	for _, n := range bopAlternatives[key] {
 		move := p.moves[n]
-		score := Max(int32(1), 220+p.score(n, tick)+p.mix(n, tick)+p.duel.adjustment(move, 5))
+		score := Max(int32(1), 220+p.score(n, tick)+p.mix(n, tick)+p.duel.adjustment(move, 5)+p.evaluate(n, 5))
 		c.mapArray[move.scoreKey] = float32(score*1024 + move.id)
 	}
 }

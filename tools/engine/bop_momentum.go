@@ -34,7 +34,7 @@ func (d *bopDuel) relief(c *Char, t int32) (string, int32) {
 
 func (d *bopDuel) canPursue(c, e *Char, charging bool, t int32) bool {
 	return d.stagger.rushRest <= t && d.intent == bopPunish && !d.incoming && d.gap >= 53 && d.gap <= 168 &&
-		e.ss.moveType == MT_I && c.ctrl() && c.ss.stateType == ST_S && !c.inGuardState() && c.ss.moveType == MT_I &&
+		(e.ss.moveType == MT_I || d.recovery) && c.ctrl() && c.ss.stateType == ST_S && !c.inGuardState() && c.ss.moveType == MT_I &&
 		(charging || t <= d.punishUntil) && c.distX(e, c)*c.facing > 0
 }
 
@@ -47,10 +47,16 @@ func (d *bopDuel) start(c, e *Char, p *bopStrategy, t int32) {
 	switch kind {
 	case "pushBlock":
 		v.repels++
+		p.reading.counterUntil = t + 24
 	case "breakAway":
+		if !bopEscape(c, e) {
+			return
+		}
+		p.reading.counterUntil = t + 18
+		p.reading.recheck = sys.matchTime + 1
 		v.breaks++
 	default:
-		if !d.canPursue(c, e, p.exchange.charging, t) {
+		if !d.canPursue(c, e, p.exchange.charging, t) || !p.canReach() {
 			return
 		}
 		kind = "pursuit"
@@ -87,7 +93,7 @@ func (v *bopImpulse) step(c, e *Char) {
 	}
 	if v.kind == "pursuit" {
 		room := offset - c.sizeWidth[0]*c.localscl - e.sizeWidth[0]*e.localscl - 12*c.localscl
-		if room <= 0 || !c.ctrl() || c.ss.moveType != MT_I || c.inGuardState() || e.ss.moveType != MT_I {
+		if room <= 0 || !c.ctrl() || c.ss.moveType != MT_I || c.inGuardState() || !bopOpenTarget(c, e) {
 			v.left = 0
 			return
 		}
@@ -137,4 +143,55 @@ func bopResolveDuels(s *System) {
 		}
 		d.stagger.step(c, e)
 	}
+}
+
+// The caller has already checked both roots for pause, ownership, bindings,
+// normal/special strike attributes and a grounded, non-falling reaction.
+func bopEscape(c, e *Char) bool {
+	if c.scf(SCF_dizzy|SCF_guardbreak|SCF_standby) || c.ghv.guarded || !c.hitShakeOver() || c.hittmp < 0 ||
+		c.ghv.p2getp1state || c.ss.sb.playerNo != c.playerNo || e.ss.sb.playerNo != e.playerNo {
+		return false
+	}
+	switch c.ss.no {
+	case 5000, 5001, 5010, 5011:
+	default:
+		return false
+	}
+	if _, ok := c.gi().states[0]; !ok || sys.changeStateNest != 0 {
+		return false
+	}
+	c.exitTarget()
+	c.ghv.hittime = -1
+	c.vel[0], c.vel[1] = 0, 0
+	c.unhittableTime = max(c.unhittableTime, 6)
+	c.selfState(0, -1, -1, 1, "")
+	return true
+}
+
+// During a measured punish window only pursue if closing the distance
+// leaves at least a quick normal's worth of time. Charging remains open.
+func (p *bopStrategy) canReach() bool {
+	if p.exchange.charging {
+		return true
+	}
+	left := p.reading.deadline
+	if left <= 0 {
+		return false
+	}
+	for n, m := range p.moves {
+		v := p.book.timings[n]
+		if m.direct && !m.throw && v.start > 0 && v.start < left && v.reach > 0 &&
+			p.duel.gap <= float32(v.reach+min(42, 8*(left-v.start))) {
+			return true
+		}
+	}
+	return false
+}
+
+func bopOpenTarget(c, e *Char) bool {
+	if e.ss.moveType == MT_I {
+		return true
+	}
+	p := bopCPUPlan(c)
+	return p != nil && p.duel.recovery && !p.duel.incoming
 }

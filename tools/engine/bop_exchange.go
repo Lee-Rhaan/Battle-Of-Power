@@ -138,6 +138,9 @@ func bopDeferOpener(c *Char, n int32) bool {
 		return false
 	}
 	kind := bop29Profile(c.gi().def, n)
+	if kind == "" && p.repeatedWindup(c, n) {
+		return true
+	}
 	attack := p.moves[n].id != 0 || (n >= 200 && kind == "" && c.gi().states[n].moveType == MT_A)
 	if !attack && kind == "" {
 		return false
@@ -156,7 +159,7 @@ func (p *bopStrategy) deferChoice(c *Char, kind string, n int32, attack bool) bo
 		dash := c.ss.no >= 100 && c.ss.no <= 110 || c.ss.no == 60 || c.ss.no == 21
 		return attack && (dash || bopShukakuNeutral(c)) && (p.exchange.response > 0 || p.duel.opening.recovering(n, p.exchange.clock))
 	}
-	if p.duel.hold(p, kind, n, attack) {
+	if p.duel.hold(p, kind, n, attack) || p.reconsider(n, kind) {
 		return true
 	}
 	if kind == "charge" && (p.exchange.threat > 0 || p.exchange.distance < 65) {

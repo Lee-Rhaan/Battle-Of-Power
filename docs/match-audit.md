@@ -4,6 +4,77 @@
 
 Version 7.8.0 updates the two atlas columns for the [last 30 packs](remaining-motion.csv). The measurements and controller counts in the main roster table retain the 7.4.0 baseline.
 
+## CPU duels in 11.0.0
+
+### How to read a fight
+
+* **On hit**, the CPU compares the defender's remaining stun with startup and travel time. A connecting launcher can raise the priority of an aerial follow-up. A blocked attack doesn't open that window. Optional CPU chains can stop at the existing recovery after repeated blocks or pushback. The compiler requires a separate animation exit and keeps the original inputs, costs and hit conditions.
+* **On a miss**, the opponent checks whether the current animation still has an attack box ahead. For finite recovery, a short pursuit needs a reachable direct strike before the window closes. A fighter can still pursue a charging opponent. None of these decisions read buffered opponent commands.
+* **Under pressure**, two blocks can trigger a 250-meter push block. Four recent eligible grounded impacts can trigger a 500-meter Breakaway. It releases the defender from ordinary standing or crouching hit reactions into their own state 0, uses the engine's six-tick hit protection and separates the pair. The two moves share a 210-tick cooldown. Throw and fall flags, scripted control, binds, dizzy, guard break, airborne states, partners, human control and safe mode prevent a combo escape.
+* **With meter**, a CPU under repeated pressure can reserve 500 for defense. A confirmed opening or affordable finishing attack can take priority. The CPU can prefer a native counter during the recovery window, avoid charging into a threat and release a savings goal when a punish is available. Deferrals expire so the original commands remain available.
+* **After a transformation**, the engine keeps separate observations for recognized forms, including positive-state avatar controls. Kaido can weigh Boro Breath at range and Tornado against an approach. Gear 5 can favor grabs and extended attacks, while Tankman can brace in guard range. Goku DBS, Vegeta and Ichigo weigh fast close attacks and ranged pressure in transformed states. Other forms use the shared timing and outcome rules.
+
+### Where move data comes from
+
+The build reads the installed commands and state definitions and generates a typed move table. At match initialization the CPU reads the installed AIR animation durations, active boxes, vertical reach and fighter scale. A dynamic animation or delayed helper can leave timing unknown. Missing evidence never proves that an ability missed or that it should be removed.
+
+[Calibration data](../tools/engine/combat-samples.csv) contains 4,862 completed v10 attack sequences across 1,993 fighter, form and opening-state combinations. The engine starts each duel with a private copy of the relevant measurements. It updates reach, hit and block rates, interruptions, aerial performance and follow-ups during play. These are sequence-level observations. They can include later stages of a move or unrelated damage during the sequence. They are ranking inputs, never a source of damage or a substitute for the native collision system. A fighter that starts a strike via a different hold or dash state can defer the next repeated entry without suppressing the release.
+
+### Results
+
+| Measure | 102 pairings v10 | v11 | 12 long bouts v10 | v11 |
+| --- | ---: | ---: | ---: | ---: |
+| Attack starts | 3617 | 3507 | 1439 | 1402 |
+| Repeated openers | 229 | 208 | 111 | 96 |
+| Completed sequences with a recorded hit | 1092 | 1048 | 510 | 484 |
+| Follow-up hits | 97 | 108 | 59 | 54 |
+| Interrupted sequences | 858 | 904 | 411 | 402 |
+| Special entries | 1433 | 1489 | 553 | 527 |
+| Super entries | 367 | 364 | 174 | 162 |
+| Transformation entries | 80 | 83 | 19 | 18 |
+| Charge entries | 1017 | 1034 | 298 | 294 |
+| Breakaways with control before further HP loss | 19 / 77 | 74 / 74 | 10 / 33 | 20 / 20 |
+| Breakaways with HP loss within 12 ticks | 41 / 77 | 31 / 74 | 18 / 33 | 13 / 20 |
+
+Every fighter started an attack in the roster run. The comparison also found trade-offs. The roster run had more interrupted sequences. In the longer bouts, fighters used fewer supers and connected fewer follow-ups. HP loss soon after an escape was still common, especially in longer bouts. The defender can respond but can still be hit again.
+
+### Genos and move availability
+
+[Eight focused comparisons](combat-11-genos.csv) put Genos on the left against Master Roshi, Whitebeard, Sanji and Vegeta with seeds 74 and 319. The Roshi pairing at seed 74 is also part of the pressure set. Repeated openings include normals. A sequence can begin with a normal and transition into the barrage.
+
+| Build | Barrage entries / specials and supers | Repeated openers | KO wins | KO losses | Tick limit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v10 | 103 / 181 | 43 | 4 | 2 | 2 |
+| v11 | 104 / 187 | 51 | 2 | 4 | 2 |
+
+Genos still favors the barrage. Requiring contact before cancelling into any of six techniques resulted in five losses in eight matches. A separate experiment limiting only the barrage to confirmed cancels increased repeated openings to 61. Neither rule shipped. Two narrower guard and range checks also increased repeated openings in these trials and were excluded.
+
+The 240-scene neutral sweep selected 2,897 distinct fighter and destination pairs for v11 and 2,905 for v10. All 36 v10 choices absent at the initial seed were selected in follow-up checks covering 27 packs. Those checks vary rolls, phase, distance and meter without forcing states. They establish that the CPU could select those routes. They don't establish that every move will execute successfully in every matchup.
+
+[All roster pairings](combat-11.csv) use seed 0 and a limit of 3,600 ticks. [Longer matchups](combat-11-pressure.csv) use seed 74 and up to 14,400 ticks. Both stop at KO. There are 204 player rows across 203 packs because the roster is odd. The calibration and replay sets overlap. Use these as regression checks. Independent win rates would require new matchups and seeds.
+
+A repeated opener is a second consecutive attack sequence beginning in the same state. A follow-up hit requires an earlier successful sequence, an opponent still in a hit reaction within 12 active ticks and a hit from the next sequence. Escapes count when control returns or HP drops. Since v11 returns control directly, the additional HP-loss column checks the next 12 simulation ticks, including damage from other sources. An escape doesn't guarantee safety against a new attack. The hit and block counters use root contact flags. They don't count every delayed projectile or helper hit.
+
+The local headless WASM runs used reconstructed decision tables, installed character scripts, simplified intros, AIR timings and collision data, and sprite indices in place of full textures and audio. They check missing pose references, ownership and combat transitions. They cannot establish final rendering quality or frame rate on a phone.
+
+### Reproduce
+
+Use the v11 trace tests with both engines and separate installed character directories. Follow [Regression checks](#regression-checks) to compile the test binaries. Run the live ability checks in their own process because they install common engine states.
+
+```sh
+runner="$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
+for build in "$V10" "$V11"; do
+  for kind in pairs-only pressure; do
+    python3 tools/tests/duels.py run "$build/engine" "$build/content/chars" "$runner" "$build/engine/match-tests.wasm" "$build/$kind" --"$kind"
+  done
+done
+python3 tools/tests/duels.py outcomes "$V10/pairs-only" "$V11/pairs-only" comparison.csv
+python3 tools/tests/duels.py outcomes "$V10/pressure" "$V11/pressure" pressure.csv --pressure
+python3 tools/combat_profiles.py "$V10/pairs-only" "$V10/pressure" --out calibration.csv
+```
+
+The v10 checkout needs just the v11 versions of `bop_duel_test.go` and `bop_sample_test.go` to emit these measurements. Keep the calibration output separate until it has been reviewed.
+
 ## CPU duels in 10.0.0
 
 ### What to watch for
