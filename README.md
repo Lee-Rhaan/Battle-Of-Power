@@ -4,7 +4,7 @@ An anime crossover fighting game built on the Ikemen GO WebAssembly browser port
 
 ## Playing v9
 
-Version 9.0.0 changes how CPU fighters manage distance, respond to pressure and recover after missed attacks. It also fixes interrupted throws and movement bugs. See the [combat audit](docs/match-audit.md#continuous-cpu-fights-in-900), [compare all 203 fighters](docs/combat-9.csv) or [review the longer rounds](docs/combat-9-rounds.csv).
+Version 9.0.0 changes how CPU fighters manage distance, respond to pressure and recover after missed attacks. It also fixes interrupted throws, movement bugs and disappearing fighters. [Compare Master Roshi’s poses](docs/roshi-poses.png) and [check fighter visibility](docs/visibility-9.csv). See the [combat audit](docs/match-audit.md#continuous-cpu-fights-in-900), [compare all 203 fighters](docs/combat-9.csv) or [review the longer rounds](docs/combat-9-rounds.csv).
 
 - Open **Arena** before a fight to choose a location. Competitions also let you pick an arena for the grand final. Saved Cups keep their original arena choices, with Crown Coliseum replacing Takezo’s BG.
 - Browse 99 illustrated arenas and the training room. Filter the gallery by universe. Tap a locked arena to see its download size and save it. Automatic chooses from saved stages and offers a first download when needed.

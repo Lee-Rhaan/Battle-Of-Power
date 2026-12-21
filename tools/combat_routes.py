@@ -1,5 +1,6 @@
 """Compile CPU openings from installed controllers after the native ranking pass."""
 import json
+import mmap
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -207,6 +208,8 @@ MISSED_EXITS = {
 
 LIVE_STATES = {
     **{key: {route[0]} for key, route in MISSED_EXITS.items()},
+    'genos': {-3},
+    'neji_babydesu': {-3},
     'minato_armor_broken': {-2},
     'gaara_kimisei': {1202},
     'orochi_bluerose': {200, 210, *range(220, 226), 230, 300, 310, 450, 1000, 1100},
@@ -240,12 +243,30 @@ def repair_movement(key, state, body, api):
     return body
 
 
+def scaled_life_check(body, field, life):
+    # The pack compares its unscaled base life (1000) with the installed
+    # life (4000), then selects empty action 6 in the middle of any pose.
+    # Only change that comparison. Other groups, including element timing,
+    # must retain their original semantics. Helpers use action 6 deliberately.
+    if field(body, 'triggerall').lower() != '!ishelper':
+        return body
+    if field(body, 'value').replace(' ', '').lower() != 'floor(floor(pi)*(floor(e)))':
+        return body
+    expected = '(floor((floor(pi)+248.5*floor(e))/0.5))!=const(data.life)'
+    if field(body, 'trigger2').replace(' ', '').lower() != expected:
+        return body
+    return re.sub(r'(?im)^([ \t]*trigger2[ \t]*=[ \t]*)[^;\r\n]*',
+                  rf'\g<1>{life} != Const(Data.Life)', body, count=1)
+
+
 def live_repair(key, state, body, api):
     """Corrections verified in continuous CPU rounds, after pack balancing."""
     if state not in LIVE_STATES.get(key, ()):
         return body
     field, replace = api['_bop25_field'], api['_bop25_set']
     action = field(body, 'type').lower()
+    if key in ('genos', 'neji_babydesu') and action == 'changeanim':
+        return scaled_life_check(body, field, api['BOP_ROSTER_HP'])
     if key == 'orochi_bluerose' and action in ('projectile', 'hitdef') and not field(body, 'guardflag'):
         # The ordinary strings had block sound and chip damage but disabled guard flags.
         return re.sub(r'(?im)^;(?=guardflag[ \t]*=[ \t]*MA[ \t]*\r?$)', '', body)
@@ -409,13 +430,67 @@ class FighterRoutes:
                 p.write_bytes(result.encode('latin1'))
 
 
+# (action, absent sprite group, number) -> compatible existing pose.
+# The combat frame itself must survive, including its boxes, timing and flips.
+# Do not infer a fallback for arbitrary effects or deliberate -1 elements.
+POSE_REPAIRS = {
+    'aizen': {(170, 1, 10): (2, 10), (1904, 0, 71): (2, 71), (3001, 1, 82): (2, 82)},
+    'beerus': {(310, 2, 0): (200, 63)},
+    'byakuya': {(1103, 200, 4): (5, 20)},
+    'crocodile': {(231, 800, 11): (200, 18)},
+    'ikkaku': {(5040, 40, 2): (40, 0)},
+    'itachi': {(150, 120, 1): (120, 0)},
+    'jiren_full_power': {(5040, 0, 40): (40, 1), (5040, 0, 50): (40, 2)},
+    'majin_buu': {(220, 200, 19): (200, 23)},
+    'rayleigh': {(231, 1, 0): (0, 0), (302, 3, 3): (7, 16), (302, 3, 4): (7, 18),
+                 (1806, 3, 3): (7, 16), (1806, 3, 4): (7, 18)},
+    'tenjiro': {(5011, 1, 201): (1, 18), (5012, 1, 201): (1, 18)},
+}
+ACTION = re.compile(r'\s*\[begin\s+action\s+(-?\d+)\s*\]', re.I)
+ELEMENT = re.compile(r'(\s*)(\d+)(\s*,\s*)(\d+)(?=\s*,)')
+
+
+def repair_poses(key, text, sizes):
+    rules = POSE_REPAIRS.get(key, {})
+    action = None
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        header = ACTION.match(line)
+        if header:
+            action = int(header[1])
+            continue
+        element = ELEMENT.match(line)
+        if not element:
+            continue
+        sprite = int(element[2]), int(element[4])
+        target = rules.get((action, *sprite))
+        if target and not sizes.get(sprite) and sizes.get(target):
+            lines[i] = f'{element[1]}{target[0]}{element[3]}{target[1]}' + line[element.end():]
+    return ''.join(lines)
+
+
+def install_poses(directory, refs, api):
+    if directory.name not in POSE_REPAIRS:
+        return
+    path = api['bop27_path'](directory, refs['anim'])
+    sprite = api['bop27_path'](directory, refs['sprite'])
+    with sprite.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        sizes = api['bop50_sprite_sizes'](data)
+    text = path.read_bytes().decode('latin1')
+    fixed = repair_poses(directory.name, text, sizes)
+    if fixed != text:
+        path.write_bytes(fixed.encode('latin1'))
+
+
 def compile_roster(src, profiles, directories, api):
     report = {}
     for directory in directories:
         key = directory.name
         if key not in profiles:
             continue
-        files = api['bop28_scripts'](directory, api['bop27_def'](directory))
+        refs = api['bop27_def'](directory)
+        install_poses(directory, refs, api)
+        files = api['bop28_scripts'](directory, refs)
         report[key] = FighterRoutes(key, files, profiles[key], api).compile()
     script = (Path(__file__).parent / 'engine/bop_strategy.go').read_text()
     tables = {'bopMoves': 'map[int32]bopMove', 'bopAlternatives': '[]int32', 'bopDiscounts': 'map[int32]int32'}

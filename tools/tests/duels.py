@@ -2,9 +2,12 @@
 import argparse
 import csv
 import gzip
+import mmap
 import os
 import random
 import re
+import runpy
+import struct
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
@@ -34,12 +37,27 @@ def schedule(extended):
             yield key, keys[(i+1) % len(keys)], 74
 
 
+def sprite_index(folder, dest, api):
+    # Keep the actual archive directory while omitting texture and audio data.
+    refs = api['bop27_def'](folder)
+    source = api['bop27_path'](folder, refs['sprite'])
+    with source.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        sizes = api['bop50_sprite_sizes'](data)
+    dest.mkdir(parents=True, exist_ok=True)
+    records = (struct.pack('<4H', *sprite, *size) for sprite, size in sizes.items() if size)
+    (dest / '.bop-sprites').write_bytes(b''.join(records))
+
+
 def prepare(installed, root):
+    api = runpy.run_path(str(ROSTER.parents[1] / 'tools/optimize-native.py'))
     for key in roster():
         folder = installed / key
         if not (folder / (key + '.def')).is_file():
             raise FileNotFoundError(folder)
+        sprite_index(folder, root / key, api)
         for source in folder.rglob('*'):
+            if source.name == '.bop-sprites':
+                continue
             if not source.is_file() or source.suffix.lower() in {'.sff', '.snd', '.act'}:
                 continue
             dest = root / source.relative_to(installed)
@@ -81,6 +99,45 @@ class Player:
         self.ticks = self.life = self.borrowed = self.longest = 0
         self.attacks = {}
         self.counts = Counter()
+        self.drawing = None
+        self.replacement = False
+        self.poses = set()
+
+    def finish_drawing(self, end):
+        if self.drawing is None:
+            return
+        tick, own, state, anim, group, number, hidden = self.drawing
+        ticks = end - tick
+        if ticks < 0:
+            raise ValueError('Invalid drawing chronology')
+        if hidden:
+            self.counts['hidden'] += ticks
+        elif group == -1:
+            self.counts['blank'] += ticks
+            if own and anim == 6 and state != 6:
+                self.counts['unexpected6'] += ticks
+        elif group == -2:
+            self.counts['unresolved' if own else 'borrowed'] += ticks
+            if not own and self.replacement:
+                self.counts['replacement'] += ticks
+        else:
+            self.poses.add((group, number))
+
+    def draw(self, row):
+        tick, side, state, anim, group, number, owner = map(int, row[1:8])
+        self.finish_drawing(tick)
+        self.drawing = tick, side == owner, state, anim, group, number, row[8] == 'true'
+        self.replacement = False
+
+    def layer(self, row, attacker):
+        # Only accept the matching live transformation helper on this draw
+        # transition. Unrelated projectile/effect helpers prove nothing.
+        tick, _, helper, action, group = map(int, row[1:6])
+        start, own, state, anim, sprite, _, _ = self.drawing
+        if (attacker == 'jiraiya' and tick == start and not own and sprite == -2
+                and 1682 <= state <= 1686 and helper == 1610 and action == anim - 72
+                and 16310 <= action <= 16313 and 16310 <= group <= 16313):
+            self.replacement = True
 
     def record(self, row):
         tick, side, state = map(int, row[1:4])
@@ -115,10 +172,19 @@ def read_trace(path):
                 # Keep an empty profile column for unclassified attacks.
                 row = line.split(' ')
                 players[int(row[2])].record(row)
+            if line.startswith('DRAW '):
+                row = line.split()
+                players[int(row[2])].draw(row)
+            if line.startswith('LAYER '):
+                row = line.split()
+                side = int(row[2])
+                players[side].layer(row, path.stem.split('+')[1-side])
             if line.startswith('--- PASS: TestLiveDuel'):
                 passed = True
     if not passed or any(p.previous is None for p in players):
         raise ValueError(f'Incomplete duel in {path}')
+    for player in players:
+        player.finish_drawing(player.ticks)
     return players
 
 
@@ -161,6 +227,29 @@ def rounds(args):
                 rows.writerow([key, enemy, p.ticks, p.life, other.life, p.longest] + summary([p]))
 
 
+def visibility(args):
+    data = stats(args.traces)
+    failures = []
+    fields = ['unexpected6', 'unresolved', 'borrowed', 'replacement', 'blank', 'hidden']
+    with args.output.open('w', newline='') as stream:
+        rows = csv.writer(stream, lineterminator='\n')
+        rows.writerow(['Fighter', 'Samples', 'Ticks', 'Distinct sprites', 'Unexpected blank action 6',
+                       'Unresolved own', 'Unresolved borrowed', 'Matching replacement helper',
+                       'Blank elements', 'Explicitly hidden'])
+        for key in roster():
+            games = data[key]
+            if any(p.drawing is None for p in games):
+                raise ValueError('Missing DRAW records for ' + key)
+            counts = sum((p.counts for p in games), Counter())
+            if counts['unexpected6'] or counts['unresolved'] or counts['borrowed'] > counts['replacement']:
+                failures.append(key)
+            poses = set().union(*(p.poses for p in games))
+            rows.writerow([key, len(games), sum(p.ticks for p in games), len(poses)] +
+                          [counts[name] for name in fields])
+    if args.check and failures:
+        raise ValueError('Review drawing gaps for ' + ', '.join(failures))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True)
@@ -174,6 +263,11 @@ def main():
     for arg in ('before', 'after', 'output'):
         report.add_argument(arg, type=Path)
     report.set_defaults(action=compare)
+    drawings = sub.add_parser('visibility')
+    drawings.add_argument('traces', type=Path)
+    drawings.add_argument('output', type=Path)
+    drawings.add_argument('--check', action='store_true', help='fail on unexpected blanks or unresolved poses')
+    drawings.set_defaults(action=visibility)
     extended = sub.add_parser('rounds')
     extended.add_argument('traces', type=Path)
     extended.add_argument('output', type=Path)

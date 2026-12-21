@@ -6705,7 +6705,33 @@ def bop_standing_camera(source):
    if float32(sp.Size[1])*Abs(c.size.yscale*c.localscl)>float32(s.gameHeight)*3 {continue}''', 'standing camera occupancy')
 
 
+def patch_combat_poses(src):
+    # AnimationTable.get returns a per-playback copy. Register the sprite
+    # owner only after the per-character remapping table has been installed.
+    path = src / 'char.go'
+    anchor = 'c.anim.remap = c.remapSpr'
+    body = '''
+    if c.helperIndex == 0 && spritePlayerNo == c.playerNo && (ffx == "" || ffx == "s") {
+        if animPlayerNo != c.playerNo && bopRecoveryOwner(c.playerNo) {
+            a.bopReactions = &c.gi().animTable
+        } else if animPlayerNo == c.playerNo && animNo == 1205 && bop33Key(c.gi().def) == "akuma" {
+            a.bopSpinStart()
+        }
+    }'''
+    path.write_text(once(path.read_text(), anchor, anchor + body, 'fighter pose source'))
+    path = src / 'anim.go'
+    anchor = 'type Animation struct {'
+    text = once(path.read_text(), anchor, anchor + '\n\tbopReactions *AnimationTable', 'reaction context')
+    anchor = 'a.spr = a.sff.GetSprite(uint16(group), uint16(number))'
+    body = '''
+            if a.spr == nil && a.bopReactions != nil {
+                a.spr = a.bopReactionSprite(group, number)
+            }'''
+    path.write_text(once(text, anchor, anchor + body, 'borrowed hit drawing'))
+
+
 def patch_recovery_engine(src, roster):
+    patch_combat_poses(src)
     path = src / 'char.go'
     source = path.read_text()
     changes = [

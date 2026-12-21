@@ -24,6 +24,65 @@ class CombatTests(unittest.TestCase):
         result = compiler['FighterRoutes'](key, [self.script], profile or {}, bop).compile()
         return result, self.script.read_bytes().decode('latin1')
 
+    def test_scaled_life_preserves_pose_timing(self):
+        script = """[Statedef -3]
+[State -3, change]
+type = changeanim
+triggerall = !ishelper
+trigger1 = sysfvar(4) = 0
+trigger2 = (floor((floor(pi) + 248.5 * floor(e))/0.5)) != const(data.life)
+trigger2 = animelemtime(animelemno(0) +1) < 0
+trigger3 = const(data.power) != 3000
+value = floor(floor(pi) * (floor(e)))
+"""
+        expected = script.splitlines(keepends=True)
+        expected[5] = 'trigger2 = 4000 != Const(Data.Life)\n'
+        for key in ('genos', 'neji_babydesu'):
+            _, fixed = self.compile_routes(key, script)
+            self.assertEqual(fixed, ''.join(expected))
+            self.assertEqual(self.compile_routes(key, fixed)[1], fixed)
+            helper = script.replace('!ishelper', 'ishelper')
+            self.assertEqual(self.compile_routes(key, helper)[1], helper)
+            different = script.replace('floor(floor(pi) * (floor(e)))', '6')
+            self.assertEqual(self.compile_routes(key, different)[1], different)
+        self.assertEqual(self.compile_routes('neji_gabrieldra', script)[1], script)
+
+    def test_missing_pose_preserves_frame(self):
+        compiler = runpy.run_path(str(Path(bop['__file__']).with_name('combat_routes.py')))
+        repair = compiler['repair_poses']
+        frame = '  1, 82, -7, 13, 175, H, A ; hold\r\n'
+        script = '[Begin Action 3001]\r\nClsn1: 0\r\n-1,82,0,0,40\r\n' + frame + '[Begin Action 10]\r\n' + frame
+        sizes = {(2, 82): (45, 98)}
+        fixed = repair('aizen', script, sizes)
+        self.assertEqual(fixed, script.replace('1, 82', '2, 82', 1))
+        self.assertEqual(repair('aizen', fixed, sizes), fixed)
+        self.assertEqual(repair('aizen', script, {}), script)
+        self.assertEqual(repair('aizen', script, {**sizes, (1, 82): (40, 90)}), script)
+        self.assertEqual(repair('aizen_mounir', script, sizes), script)
+        for key, entries in compiler['POSE_REPAIRS'].items():
+            atlas = Path(bop['__file__']).parent / 'engine/motion' / key / 'atlas.json'
+            poses = {tuple(row[:2]) for row in json.loads(atlas.read_text())['frames']}
+            self.assertTrue(set(entries.values()) <= poses, key)
+
+    def test_draw_trace_counts_ticks_by_cause(self):
+        player = runpy.run_path(str(Path(__file__).with_name('duels.py')))['Player']()
+        for row in ('DRAW 0 0 0 0 0 0 0 false', 'DRAW 10 0 1000 6 -1 -1 0 false',
+                    'DRAW 24 0 1000 1000 -2 -2 0 false', 'DRAW 25 0 5000 1205 -2 -2 1 false',
+                    'DRAW 30 0 5000 1205 -1 -1 1 true'):
+            player.draw(row.split())
+        player.finish_drawing(38)
+        self.assertEqual(player.poses, {(0, 0)})
+        self.assertEqual(player.counts, dict(unexpected6=14, blank=14, unresolved=1, borrowed=5, hidden=8))
+
+    def test_only_matching_frog_helper_covers_borrowed_image(self):
+        player = runpy.run_path(str(Path(__file__).with_name('duels.py')))['Player']()
+        for i, opponent in enumerate(('jiraiya', 'guy', 'jiraiya')):
+            player.draw(f'DRAW {i} 1 1685 16384 -2 -2 0 false'.split())
+            helper = 1610 if i < 2 else 16001
+            player.layer(f'LAYER {i} 1 {helper} 16312 16312 0'.split(), opponent)
+        player.finish_drawing(3)
+        self.assertEqual(player.counts, dict(borrowed=3, replacement=1))
+
     def test_live_damage_repairs(self):
         cases = [('zoro_wano', 623, 'HitDef', '85, 40', '26, 8'),
                  ('zoro_wano', 643, 'HitDef', '85, 40', '26, 8'),

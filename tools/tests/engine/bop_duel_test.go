@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
@@ -12,8 +13,75 @@ import (
 	"testing"
 )
 
+// The sprite directory contains group, number, width and height
+// from the installed archive. A missing id must behave like a missing sprite.
+func duelSprites(t *testing.T, def string, c *Char) {
+	gi := c.gi()
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(def), ".bop-sprites"))
+	if err != nil || len(data) == 0 || len(data)%8 != 0 {
+		t.Fatal("invalid sprite directory", def, err)
+	}
+	for len(data) > 0 {
+		g, n := binary.LittleEndian.Uint16(data), binary.LittleEndian.Uint16(data[2:])
+		size := [2]uint16{binary.LittleEndian.Uint16(data[4:]), binary.LittleEndian.Uint16(data[6:])}
+		gi.sff.sprites[[2]uint16{g, n}] = &Sprite{Group: g, Number: n, Size: size}
+		data = data[8:]
+	}
+}
+
+type duelDraw struct {
+	state, anim, group, number int32
+	owner                      int
+	hidden                     bool
+}
+
+// Use the same hit-pause backup as Char.cueDraw. Deliberately distinguish
+// missing frames, AIR's -1 sentinel and explicit AssertSpecial invisibility.
+// Helpers, flashes and alternate layers can legitimately cover the root.
+func duelDrawing(c *Char) duelDraw {
+	d := duelDraw{c.ss.no, c.animNo, -2, -2, c.ss.sb.playerNo, c.asf(ASF_invisible)}
+	a := c.anim
+	if a == nil {
+		return d
+	}
+	if c.animNo >= 0 && a.spr == nil && c.animBackup != nil {
+		a = c.animBackup
+	}
+	if a.spr != nil {
+		d.group, d.number = int32(a.spr.Group), int32(a.spr.Number)
+	} else if a.drawidx >= 0 && int(a.drawidx) < len(a.frames) {
+		f := a.frames[a.drawidx]
+		if f.Group == -1 || f.Number == -1 {
+			d.group, d.number = -1, -1
+		}
+	}
+	return d
+}
+
+func (d *duelDraw) observe(c *Char, tick, side int) {
+	now := duelDrawing(c)
+	// Sample missing images every tick. A replacement helper could itself
+	// disappear even without a change in the captured character's state.
+	if tick != 0 && now == *d && now.group != -2 {
+		return
+	}
+	fmt.Println("DRAW", tick, side, now.state, now.anim, now.group, now.number, now.owner, now.hidden)
+	*d = now
+	if now.group != -2 || now.owner == side || now.owner < 0 || now.owner >= len(sys.chars) {
+		return
+	}
+	for _, h := range sys.chars[now.owner] {
+		if h == nil || h.helperIndex <= 0 || h.csf(CSF_destroy) || h.asf(ASF_invisible) {
+			continue
+		}
+		if h.anim != nil && h.anim.spr != nil {
+			fmt.Println("LAYER", tick, side, h.ss.no, h.animNo, h.anim.spr.Group, h.anim.spr.Number)
+		}
+	}
+}
+
 // Each duel runs in a new WASM instance. Retain the real AIR timings,
-// collision boxes, scripts and commands. Empty sprites let animation,
+// collision boxes, scripts and commands. Textureless sprites let animation,
 // projectile and effect clocks run without a graphics or audio device.
 func duelLoad(t *testing.T, key string, i int) *Char {
 	c := newChar(i, 0)
@@ -28,12 +96,7 @@ func duelLoad(t *testing.T, key string, i int) *Char {
 	}
 	gi := c.gi()
 	gi.palno = 1
-	for _, a := range gi.animTable.anims {
-		for _, f := range a.frames {
-			g, n := uint16(f.Group), uint16(f.Number)
-			gi.sff.sprites[[2]uint16{g, n}] = &Sprite{Group: g, Number: n}
-		}
-	}
+	duelSprites(t, def, c)
 	sys.fightScreen.actions[i] = newFightScreenAction()
 	sys.fightScreen.combos[i] = newFightScreenCombo()
 	sys.fightScreen.scores[i] = newFightScreenScore()
@@ -142,6 +205,8 @@ func duelInit() {
 	duelStage(s)
 	s.preMatchTime = 0
 	s.round = 1
+	// Mirror the live round reset. Zero makes P1 win before the first hit.
+	s.winTeam = -1
 	s.intro = 31
 	s.matchTime = 0
 	s.maxRoundTime = 14400
@@ -228,6 +293,9 @@ func startDuel(t *testing.T, pair [2]*Char) {
 			c.selfState(0, -1, -1, 1, "")
 		}
 	}
+	if pair[0].win() || pair[0].lose() {
+		t.Fatal("round has a winner before combat")
+	}
 	if pair[0].inputWait() || pair[1].inputWait() {
 		t.Fatal("CPU input blocked")
 	}
@@ -280,6 +348,7 @@ func TestLiveDuel(t *testing.T) {
 func playDuel(t *testing.T, pair [2]*Char, limit int) {
 	var engaged bool
 	var prev [2]duelSample
+	var drawings [2]duelDraw
 	for i := 0; i < limit; i++ {
 		if !sys.gsf(GSF_timerfreeze) {
 			sys.curRoundTime--
@@ -287,6 +356,7 @@ func playDuel(t *testing.T, pair [2]*Char, limit int) {
 		}
 		duelFrame(&sys)
 		for j, c := range pair {
+			drawings[j].observe(c, i, j)
 			d := recordDuel(c, j)
 			pos := float64(d.X) + float64(d.Y)
 			if math.IsNaN(pos) || math.IsInf(pos, 0) {
