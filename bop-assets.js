@@ -1,5 +1,5 @@
 // Shared by the loader, Cup saves, diagnostic exports and analysis UI.
-const COMBAT_REV='7.7.0';
+const COMBAT_REV='7.8.0';
 /* Arena dialogs and accessible option picker. */
 (()=>{'use strict';let active=null;const theme=document.createElement('link');
 theme.rel='stylesheet';theme.href='bop-ui/glacier/arena.css';document.head.append(theme);
@@ -72,6 +72,16 @@ const url=e=>new URL('asset-blobs/'+e.sha+'.bin',base).href;
 // Preserve same-origin content keys so pre-migration offline assets stay reusable.
 const assetHost='https://battle-of-power-assets.rhaanking.workers.dev';
 let remoteBlobs=new Map();
+const motionName=/^[a-z0-9_-]+-motion-[0-9]+-([a-f0-9]{16})\.webp$/;
+function configureMotion(map,pages,valid){
+ for(const [file,page] of Object.entries(pages||{})){
+  const match=motionName.exec(file);
+  if(!match||!valid(page?.sha)||!page.sha.startsWith(match[1])||
+     !Number.isSafeInteger(page.bytes)||page.bytes<=0||page.bytes>16*1024*1024||
+     (map.has(page.sha)&&map.get(page.sha).bytes!==page.bytes))throw new Error('Invalid motion sheet '+file);
+  map.set(page.sha,{bytes:page.bytes,parts:[page]});
+ }
+}
 function configureRemote(m){
  const map=new Map(),r=m.remoteAssets;if(r===undefined){remoteBlobs=map;return;}
  if(r.schema!==1||r.base!==assetHost||!r.blobs||typeof r.blobs!=='object'||Array.isArray(r.blobs))throw new Error('Invalid remote asset manifest');
@@ -81,7 +91,9 @@ function configureRemote(m){
   if(!valid(h)||!e||!Number.isSafeInteger(e.bytes)||e.bytes<=0||sizes.get(h)!==e.bytes||!Array.isArray(e.parts)||!e.parts.length)throw new Error('Invalid remote asset '+h);
   let total=0;for(const p of e.parts){if(!valid(p.sha)||!Number.isSafeInteger(p.bytes)||p.bytes<=0||p.bytes>16*1024*1024){throw new Error('Invalid remote asset chunk');}total+=p.bytes;}
   if(total!==e.bytes){throw new Error('Remote chunk sizes do not match');}map.set(h,e);
- }remoteBlobs=map;
+ }
+ configureMotion(map,r.motion,valid);
+ remoteBlobs=map;
 }
 function remoteFor(u){const name=new URL(u).pathname.split('/').pop();return remoteBlobs.get(name?.replace(/\.bin$/,''));}
 // Loopback CI keeps the established local corruption/retry smoke tests unchanged.
@@ -145,7 +157,7 @@ async function save(u,bytes,mime){const c=await cache();if(c){try{await c.put(u,
  const ok=await idbPut(u,new Blob([bytes],{type:mime}));if(ok!==null){persisted.add(u);return true;}cacheWarning='Device could not save this asset; future visits may need it again.';return false;}
 async function checkDigest(bytes,expected){if(!expected){return;} if(!globalThis.crypto?.subtle){throw new Error('Secure asset verification unavailable');}const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(hash!==expected){throw new Error('Asset SHA-256 mismatch');}}
 async function removeSaved(u){persisted.delete(u);discardWarm(u);const c=await cache();if(c){await c.delete(u).catch(()=>{});}await idbDelete(u);}
-async function download(u,size,path,mime='application/octet-stream',existing=true,expected=null,signal){
+async function download(u,size,path,mime='application/octet-stream',existing=true,expected=null,{signal,requireSave=false}={}){
  const remote=remoteFor(u);if(remote){if(remote.bytes!==size){throw new Error('Remote asset size mismatch');}expected=new URL(u).pathname.split('/').pop().replace(/\.bin$/,'');}
  if(existing){const b=await stored(u,size,path,expected);if(b)return b;}
  if(size===0){return new Uint8Array();}let last;const completed=remote&&!localAssetTest&&remote.parts.length>1?{buffer:new Uint8Array(size),offset:0}:null;
@@ -158,7 +170,7 @@ async function download(u,size,path,mime='application/octet-stream',existing=tru
    signal?.throwIfAborted();
    phase(path,'Saving resources');
    const saved=await storageWait(save(u,bytes,mime),signal);
-   if(signal&&!saved)throw new DOMException('Device storage write failed verification','StorageError');
+   if(requireSave&&!saved)throw new DOMException('Device storage write failed verification','StorageError');
    return bytes;
   }catch(e){
    if(controller.signal.aborted&&signal&&!signal.aborted)throw new Error('Connection timed out');
@@ -167,6 +179,18 @@ async function download(u,size,path,mime='application/octet-stream',existing=tru
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
  }
  throw last;
+}
+// Motion pages are optional. Keep verified bytes playable if persistence is
+// unavailable. Loopback builds restore the original WebPs for browser tests.
+async function motionSheet(file,signal){
+ if(localAssetTest||!motionName.test(file))return null;
+ const page=(await manifest()).remoteAssets?.motion?.[file];
+ if(!page)return null;
+ const path='bop-ui/cels/'+file;
+ try{
+  const bytes=await download(url(page),page.bytes,path,'image/webp',true,page.sha,{signal});
+  return new Blob([bytes],{type:'image/webp'});
+ }finally{done(path);}
 }
 // Immutable content names prevent a stale engine build from matching a new manifest.
 function shared(u,size,path,mime,priority=1,expected=null){if(downloads.has(u)){if(priority){promote(u);}return downloads.get(u);}if(priority&&!expected){const b=takeWarm(u);if(b){counters.hits++;counters.warm+=b.byteLength;return Promise.resolve(b);}}const p=slot(()=>download(u,size,path,mime,true,expected),priority,u).finally(()=>downloads.delete(u));downloads.set(u,p);return p;}
@@ -495,7 +519,7 @@ function installFile(e,label,priority,signal){
  // The plan already checked local storage. Do not read every missing file twice.
  return interruptible(slot(()=>{
   signal.throwIfAborted();
-  return interruptible(download(u,e.bytes,label,undefined,false,e.sha,signal),signal);
+  return interruptible(download(u,e.bytes,label,undefined,false,e.sha,{signal,requireSave:true}),signal);
  },priority,u),signal);
 }
 async function saveOffline(plan,onProgress,cancelled=()=>false,controller=new AbortController()){
@@ -643,7 +667,7 @@ function ready(instance){started=true;wasmMemory=instance?.exports?.mem||instanc
 function diagnostics(){return {release:COMBAT_REV,started,display:{...display,stats:lastDisplayStats},blocksAhead:ahead.size,gpuState:{...gpuStats},bufferBudget:bufferBudget(),counters:{...counters},frameStats,nativeLoads:[...nativeLoads.keys()],canvas:document.getElementById('ikemen-canvas')?{width:document.getElementById('ikemen-canvas').width,height:document.getElementById('ikemen-canvas').height}:null,engineFps:Number.isFinite(globalThis.__ikemenFPS)?Math.round(globalThis.__ikemenFPS):null,wasmAllocatedBytes:wasmMemory?.buffer?.byteLength||null,fs:globalThis.__fsLazyStats||null,vfs:globalThis.__bopVfsStats?.()||null,cacheWarning,lastError,errors:[...errors],active:[...active.entries()],engineLog:(window.__ikemenBootLog||[]).slice(-60),userAgent:navigator.userAgent};}
 window.addEventListener('pointerdown',()=>{navigator.storage?.persist?.().catch(()=>{});},{once:true});
 function releaseBattleTransient(){ahead.clear();recentSelections.clear();clearLegacy();warm.clear();warmBytes=0;clearTimeout(warmTimer);scriptResident.clear();try{globalThis.__bopTrimVfs?.(Math.min(bufferBudget(),12*1024**2));}catch{}}
-window.BOPAssets={displayProfile,displayStats,display,releaseBattleTransient,manifest,read,decode,readDecoded,canReuse,engine,warmEngine,instantiate,selected,nativePhase,phase,done,report,evict,ready,diagnostics,active,mib,bufferBudget,installGpuStateCache,installedFighters,fighterPlan,installedArenas,arenaPlan,arenaArt,offlinePlan,saveOffline,cancelOffline};
+window.BOPAssets={motionSheet,displayProfile,displayStats,display,releaseBattleTransient,manifest,read,decode,readDecoded,canReuse,engine,warmEngine,instantiate,selected,nativePhase,phase,done,report,evict,ready,diagnostics,active,mib,bufferBudget,installGpuStateCache,installedFighters,fighterPlan,installedArenas,arenaPlan,arenaArt,offlinePlan,saveOffline,cancelOffline};
 window.addEventListener('error',e=>{if(e.message)report('Browser',e.message);});window.addEventListener('unhandledrejection',e=>report('Runtime',e.reason));
 if(document.documentElement.dataset.bopLauncher!==undefined)return;
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearLegacy();recentSelections.clear();warm.clear();warmBytes=0;clearTimeout(warmTimer);scriptResident.clear();globalThis.__bopTrimVfs?.();}});
@@ -740,7 +764,7 @@ window.BOP33SafeMode=false;
 try{checkpoint=JSON.parse(localStorage.getItem(CUP_SAVE)||'null');const d=JSON.parse(localStorage.getItem(FLIGHT_SAVE)||'null');if(Array.isArray(d?.attempts)){flightLog=d.attempts.slice(-24);}const previous=JSON.parse(localStorage.getItem(FLIGHT_ACTIVE)||'null')||d?.active;if(previous){flightLog.push({...previous,status:'unclosed-after-restart',ended:Date.now()});flightLog=flightLog.slice(-24);flightArchiveDirty=true;}}catch{}
 function persistCheckpoint(){try{if(checkpoint)localStorage.setItem(CUP_SAVE,JSON.stringify(checkpoint));else localStorage.removeItem(CUP_SAVE);}catch{flightStorageWarning='Device storage unavailable. Recovery may not survive a reload.';}}
 function clearCheckpoint(){checkpoint=null;resumePending=null;persistCheckpoint();}
-function validCheckpoint(cp){return !!cp&&['4.2.0','4.2.1','4.2.2','4.2.3','5.0.0','6.0.0','6.1.0','7.0.0','7.1.0','7.2.0','7.3.0','7.4.0','7.4.1','7.5.0','7.5.1','7.6.0',COMBAT_REV].includes(cp.version)&&Array.isArray(cp.seeds)&&cp.seeds.length>=2&&cp.seeds.length<=roster.size&&new Set(cp.seeds).size===cp.seeds.length&&cp.seeds.every(id=>Number.isInteger(id)&&roster.has(id)&&cp.keys?.[id]===(portraitKeys.get(id)||name(id)))&&[1,2,3].includes(cp.wins)&&Number.isInteger(cp.seconds)&&cp.seconds>=30&&cp.seconds<=240&&Array.isArray(cp.results)&&cp.results.length<cp.seeds.length&&cp.results.every(r=>Array.isArray(r)&&r.length===6&&r.every(Number.isInteger));}
+function validCheckpoint(cp){return !!cp&&['4.2.0','4.2.1','4.2.2','4.2.3','5.0.0','6.0.0','6.1.0','7.0.0','7.1.0','7.2.0','7.3.0','7.4.0','7.4.1','7.5.0','7.5.1','7.6.0','7.7.0',COMBAT_REV].includes(cp.version)&&Array.isArray(cp.seeds)&&cp.seeds.length>=2&&cp.seeds.length<=roster.size&&new Set(cp.seeds).size===cp.seeds.length&&cp.seeds.every(id=>Number.isInteger(id)&&roster.has(id)&&cp.keys?.[id]===(portraitKeys.get(id)||name(id)))&&[1,2,3].includes(cp.wins)&&Number.isInteger(cp.seconds)&&cp.seconds>=30&&cp.seconds<=240&&Array.isArray(cp.results)&&cp.results.length<cp.seeds.length&&cp.results.every(r=>Array.isArray(r)&&r.length===6&&r.every(Number.isInteger));}
 // A retired fighter shifts the numeric indices that follow it. Replay
 // results only when every participant still has a unique stable key.
 function remapCup(cp){

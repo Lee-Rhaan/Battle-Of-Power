@@ -187,7 +187,7 @@ test('Cup replay follows stable keys when a fighter retires',async()=>{
  const remap=runInNewContext(functions+'\nremapCup',{COMBAT_REV,roster:ids,portraitKeys:ids});
  const old={version:'6.0.0',keys:{3:'ace',5:'tanjiro',6:'kratos'},seeds:[3,5,6],
   wins:1,seconds:240,results:[[1,5,6,6,1,2]],current:{round:2,a:3,b:6,attempt:1}};
- for(const version of ['7.0.0','7.4.0','7.4.1','7.5.0','7.5.1','7.6.0',COMBAT_REV])assert.ok(remap({...old,version}));
+ for(const version of ['7.0.0','7.4.0','7.4.1','7.5.0','7.5.1','7.6.0','7.7.0',COMBAT_REV])assert.ok(remap({...old,version}));
  const updated=remap(old);
  assert.deepEqual([...updated.seeds],[3,4,5]);
  assert.deepEqual([...updated.results[0]],[1,4,5,5,1,2]);
@@ -358,4 +358,26 @@ test('arena picks recover portrait eviction and never install unrelated maps',as
  assert.equal((await api.installedArenas()).size,0);
  assert.equal((await api.arenaPlan(['bop-1'])).total,6);
  assert.deepEqual(new Set(requests),new Set([url(asset),url('clouds')]));
+});
+
+test('motion sheets load verified Cloudflare bytes and survive an offline replay',async()=>{
+ const host='https://battle-of-power-assets.rhaanking.workers.dev';
+ const data='original WebP',digest=sha(data),file='hero-motion-0-'+digest.slice(0,16)+'.webp';
+ const remote=host+'/assets/'+digest+'.bin';
+ const index={...manifest,remoteAssets:{schema:1,base:host,blobs:{},motion:{[file]:{sha:digest,bytes:data.length}}}};
+ const blobs=new Map([[remote,data]]);
+ const {api,disk,requests}=await launcher(index,blobs);
+ const sheet=await api.motionSheet(file);
+ assert.equal(sheet.type,'image/webp');
+ assert.equal(await sheet.text(),data);
+ assert.deepEqual(requests,[remote]);
+ blobs.clear();
+ assert.equal(await (await api.motionSheet(file)).text(),data);
+ assert.equal(requests.length,1);
+ disk.set(url(data),'X'+data.slice(1));
+ blobs.set(remote,'Y'+data.slice(1));
+ await assert.rejects(api.motionSheet(file),/SHA-256 mismatch/);
+ assert.equal(disk.has(url(data)),false);
+ assert.equal(await api.motionSheet('local.webp'),null);
+ assert.equal(api.active.size,0);
 });

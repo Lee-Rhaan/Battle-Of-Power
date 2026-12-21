@@ -205,7 +205,6 @@ function scenery(s,arena){
  if(changed){
   s.arena=arena;s.scene=themes.findIndex(row=>row[0]===arena);
   s.life=populate(s.scene);
-  s.scars=[];
  }
  if(!portrait.matches){
   if(s.backdrop.isConnected)clearScenery(s);
@@ -538,8 +537,7 @@ function paintSky(ctx,s,now,detail){
  if(s.pressure)glow(ctx,640,800,680,'#ff5729',.18);
  if(s.lastRound)glow(ctx,640,-270,620,'#ffc53b',.21);
 }
-function scar(s,x,now,strong){
- if(s.scars.length>=14)s.scars.shift();
+function reactToImpact(s,x,now,strong){
  const world=(x-s.center)/s.unit;
  if(s.life){
   s.life.alarm=now+1850;
@@ -548,42 +546,6 @@ function scar(s,x,now,strong){
  if(strong){
   s.wave={start:now,world};
   s.backdrop.classList.add('strike');
- }
- s.scars.push({world,at:now,size:strong?35:19});
-}
-function drawScar(ctx,s,mark,now){
- const x=s.center+mark.world*s.unit, r=mark.size*s.unit;
- if(x< -r||x>1280+r)return;
- ctx.save();ctx.translate(x,s.ground);
- ctx.save();ctx.scale(1,.23);
- ctx.fillStyle='#100d2180';ctx.beginPath();ctx.arc(0,0,r*.32,0,tau);ctx.fill();
- for(let i=0;i<10;i++){
-  ctx.rotate(2.4);
-  const length=r*(.6+(i%4)*.18);
-  ctx.fillStyle='#151227ca';ctx.beginPath();ctx.moveTo(0,-7);ctx.lineTo(length*.55,4);
-  ctx.lineTo(length*.63,-3);ctx.lineTo(length,8);ctx.lineTo(length*.6,2);
-  ctx.lineTo(length*.55,10);ctx.lineTo(0,6);ctx.fill();
- }
- ctx.restore();
- const age=(now-mark.at)/1000;
- if(age<2.5){
-  ctx.globalAlpha=clamp(1-age/2.5)*.27;ctx.fillStyle='#c8b7a8';
-  for(let i=-2;i<=2;i++){ctx.beginPath();ctx.arc(i*age*25,-age*(24+i*6),14+age*10,0,tau);ctx.fill();}
- }
- ctx.restore();
-}
-function wreckage(ctx,s,now,detail){
- if(!s.scars.length)return;
- for(const mark of s.scars)drawScar(ctx,s,mark,now);
- if(s.scars.length<3||detail!==2)return;
- // Debris piles and rising smoke grow at the edges, outside the center of play.
- for(let i=0;i<Math.min(10,s.scars.length);i++){
-  const x=i%2?1280-i*19:i*19,y=s.ground-74;
-  const size=12+(i*19)%24;
-  ctx.fillStyle='#1e1b2c9c';
-  ctx.beginPath();ctx.moveTo(x-size,y);ctx.lineTo(x-7,y-size);ctx.lineTo(x+size,y-4);ctx.fill();
-  glow(ctx,x,y-size,43,'#ff8632',.25+.1*Math.sin(i+now*.005));
-  glow(ctx,x+17*Math.sin(i+now*.001),y-(now*.025+i*43)%225,88,'#34293f',.25);
  }
 }
 function energyStroke(ctx,p,style,color,r,a,i,t){
@@ -687,7 +649,6 @@ function paint(ctx,s,now,detail){
  if(!detail)return;
  sceneryLife(ctx,s,now);
  rush(ctx,s,now,detail);
- wreckage(ctx,s,now,detail);
  impactFront(ctx,s,now);
  for(const p of s.players){
   dust(ctx,p,now);energy(ctx,p,now);
@@ -701,7 +662,7 @@ function landed(s,p,now){
 function contact(s,p,kind,now){
  if(kind!=='guard')p.impact=now+200;
  if(kind==='heavy'||kind==='slam'){
-  scar(s,p.x,now,kind==='slam');
+  reactToImpact(s,p.x,now,kind==='slam');
   s.burstUntil=Math.max(s.burstUntil,now+(kind==='slam'?330:150));
  }
  if(kind==='heavy'&&s.stadium)crowd(s,.038);
@@ -736,12 +697,12 @@ function event(s,p,kind,now){
  if(kind==='clash'||kind==='dualSuper'){
   s.clash=now+380;
   const opponent=s.players.find(f=>f.side!==p.side);
-  if(opponent)scar(s,(p.x+opponent.x)/2,now,true);
+  if(opponent)reactToImpact(s,(p.x+opponent.x)/2,now,true);
   if(s.detail===2)slowClash(s);
  }
  if(kind!=='super'&&kind!=='form')return;
  p.pulseUntil=now+800;
- if(kind==='super')scar(s,p.x,now,true);
+ if(kind==='super')reactToImpact(s,p.x,now,true);
  if(s.state!==2||now<s.cutAt)return;
  s.cutAt=now+3500;
  const image=p.card.querySelector('img');
@@ -863,7 +824,7 @@ function finishRound(s,flags,now){
  const ko=!!(flags&4),perfect=!!(flags&8);
  const winner=s.players.find(p=>p.side===(flags&3)-1);
  const fallen=s.players.find(p=>p.side!==(flags&3)-1&&p.fraction===0);
- if(ko&&fallen&&s.detail)scar(s,fallen.x,now,true);
+ if(ko&&fallen&&s.detail)reactToImpact(s,fallen.x,now,true);
  let title=ko?'K.O.':'Time up';
  if(perfect)title='Perfect';
  if(s.detail)card(s,title,winner?.label||'',null,1150,'finish');
@@ -879,7 +840,7 @@ function finishRound(s,flags,now){
 }
 function setup(options){
  const s={
-  options,backdrop:node('div',''),scars:[],cutAt:0,roarUntil:0,nextBeat:0,beat:0,recordAt:0,
+  options,backdrop:node('div',''),cutAt:0,roarUntil:0,nextBeat:0,beat:0,recordAt:0,
   music:options.music,scene:-1,round:0,center:640,unit:4,ground:635,
   ring:[],layer:node('div','cinema-layer'),replay:node('div','instant-replay'),
   monitor:screen(448,''),caption:node('b','')

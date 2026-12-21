@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -157,6 +158,61 @@ class IncrementalBuild(unittest.TestCase):
         out=Path('exclude')
         build_cache.navigation_assets(web.parent,out)
         self.assertEqual(out.read_text(),'_site/native/asset-blobs/'+'3'*64+'.bin\n')
+
+    def test_animation_pages_survive_staging_and_pages_pruning(self):
+        site, stage, cache = Path('site'), Path('stage'), Path('cache')
+        native_root = site/'native'
+        folder = native_root/cloud.CELS
+        folder.mkdir(parents=True)
+        (native_root/'asset-blobs').mkdir()
+        sheet = b'motion page from the native cache'
+        sha = cloud.digest(sheet)
+        name = f'hero-motion-0-{sha[:16]}.webp'
+        (folder/name).write_bytes(sheet)
+        (folder/'portrait.webp').write_bytes(b'portrait')
+        cloud.writejson(folder/'motion.json', {'hero':[name]})
+        payload = bytes(cloud.THRESHOLD)
+        asset = cloud.digest(payload)
+        (native_root/'asset-blobs'/(asset+'.bin')).write_bytes(payload)
+        entry = dict(path='chars/hero/hero.sff',sha=asset,bytes=len(payload))
+        cloud.writejson(cloud.manifest(site), dict(version=2,entries=[entry],engine=dict(gzipSha='a'*64)))
+        shutil.copytree(native_root, cache)
+        old = cloud.digest(b'prior')
+        old_name = f'hero-motion-0-{old[:16]}.webp'
+        remote = dict(schema=1,base=cloud.HOST,blobs={},motion={old_name:dict(sha=old,bytes=5)})
+        previous = dict(version=2,buildId='previous',remoteAssets=remote)
+        cloud.prepare(site,stage,previous)
+        self.assertEqual((stage/'deploy-required').read_text(),'true')
+        dest = stage/'public/assets'
+        self.assertEqual(cloud.readjson(dest.parent/'manifest.json')['parts'],
+                         {old:5,sha:len(sheet),asset:len(payload)})
+        cloud.prune(site)
+        self.assertFalse((folder/name).exists())
+        self.assertTrue((folder/'motion.json').is_file())
+        self.assertEqual((folder/'portrait.webp').read_bytes(),b'portrait')
+        self.assertEqual((dest/(sha+'.bin')).read_bytes(),sheet)
+        with patch.object(cloud,'fetch',return_value=b'prior'):
+            cloud.retain(site,stage)
+        self.assertEqual((dest/(old+'.bin')).read_bytes(),b'prior')
+        cloud.restore(site,cache)
+        self.assertEqual((folder/name).read_bytes(),sheet)
+        cloud.prune(site)
+        self.assertEqual((cache/cloud.CELS/name).read_bytes(),sheet)
+
+    def test_motion_routing_rejects_bad_names_and_corruption(self):
+        folder, dest = Path('cels'), Path('dest')
+        folder.mkdir()
+        dest.mkdir()
+        name = 'hero-motion-0-'+'0'*16+'.webp'
+        (folder/name).write_bytes(b'corrupt')
+        for bad in (name, '../'+name):
+            cloud.writejson(folder/'motion.json', {'hero':[bad]})
+            with self.assertRaises(ValueError):
+                cloud.stage_motion(folder,dest)
+        self.assertFalse(list(dest.iterdir()))
+        remote = dict(schema=1,base=cloud.HOST,blobs={},motion={'../'+name:dict(sha='0'*64,bytes=7)})
+        with self.assertRaises(ValueError):
+            cloud.remote_parts(remote)
 
     def test_retention_runs_only_on_publish_and_verifies_old_payloads(self):
         web=Path('site/native')
