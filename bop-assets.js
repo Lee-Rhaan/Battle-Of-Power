@@ -1170,6 +1170,10 @@ function mount(){if(panel){return;}const css=node('style');css.textContent=`
 @media(max-width:650px){#bop-cup-ui .home-grid .home-tile[data-mode=options]:last-child{grid-column:1/-1;min-height:90px}}
 @media(min-width:651px){#bop-cup-ui .home-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-height:480px){#bop-cup-ui .home-grid .home-tile{min-height:88px;padding:10px}#bop-cup-ui .home-grid .home-tile strong{font-size:20px}}
+#bop-cup-ui .bop-test-banner{display:flex;align-items:center;justify-content:center;gap:clamp(8px,3vw,32px);padding:0 8px;flex:0 0 clamp(42px,7vh,66px);color:white;font:700 clamp(11px,2.8vw,16px)/1.2 system-ui;background:radial-gradient(circle at 85% 180%,#fad58f 0 34px,#ec7851 35px 41px,transparent 42px),linear-gradient(100deg,#09162d,#342471 70%,#6c3482);pointer-events:none}
+#bop-cup-ui .bop-test-banner[data-theme=sea]{background:repeating-radial-gradient(ellipse at 91% 140%,transparent 0 14px,#70eeee30 15px 16px),linear-gradient(100deg,#062333,#086866)}
+#bop-cup-ui .bop-test-banner small{font:700 9px system-ui;letter-spacing:1px;border:1px solid #ffffff85;border-radius:4px;padding:3px 5px;white-space:nowrap}
+#bop-cup-ui .bop-test-banner span{border-radius:6px;padding:4px;background:#07142680}
 /* Launcher and quick picker layout. */
 #bop-cup-ui:is(.glacier-home,.arena-select){
  --display:BopDisplay,Impact,sans-serif;
@@ -1982,6 +1986,14 @@ function homeDashboard(){
  const info=node('div',undefined,'home-meta');
  info.append(node('span',homeRoster.length+' fighters · Legendary AI'),node('span',window.BOPVersion?.snapshot?.().label||'V'+COMBAT_REV));
  content.replaceChildren(header,hero,grid,info);
+ // Opt-in visual checks only. No third-party requests, clicks or tracking.
+ const previewAd=new URLSearchParams(location.search).get('testAd');
+ if(previewAd==='space'||previewAd==='sea'){
+  const banner=node('aside',undefined,'bop-test-banner');
+  banner.dataset.theme=previewAd;
+  banner.append(node('small','TEST AD'),node('span',previewAd==='sea'?'Fishing Buddy · Plan your next catch':'Solar Drift · Explore the planets'));
+  info.replaceWith(banner);
+ }
  updateFullButton();
 }
 function homeSettings(){homeShow('Settings','Make the arena yours.');const grid=node('div',undefined,'home-grid');for(const [icon,label,sub,act] of [['screen','Display & storage','Rendering quality · offline assets · refresh version',()=>{const tools=document.getElementById('bop-tools');if(tools){tools.classList.add('bop-full-tools');tools.hidden=false;tools.scrollTop=0;}}],['gear','Native game settings','Controls · audio · gameplay options',()=>homeSend('options')],['film','Cinematic director','Battle detail · lighting · sound',directorSettings]]){const b=button('',act,'home-tile');b.dataset.mode='options';b.setAttribute('aria-label',label);b.append(modeSymbol(icon),node('strong',label),node('small',sub));grid.append(b);}content.append(grid,button('Back to home',homeDashboard));}
