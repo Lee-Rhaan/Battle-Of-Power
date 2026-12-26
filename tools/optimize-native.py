@@ -5403,6 +5403,13 @@ def bop_stable_scale(key, state, body):
     # Preserve rotation, transformation scales and intentional giant attacks.
     scale = re.sub(r'\s+', '', _bop25_field(body, 'scale')).lower()
     scale = scale.replace('time/50)', 'time/50.0)')
+    # Kurama's dark underlay inherits Naruto's normalized fighter size, but
+    # armor helper 40005 draws at an absolute 65%. Match that original size
+    # without changing the helper, idle breathing, or shield collision boxes.
+    if (key, state, scale) == ('naruto', -3, '.65,.65'):
+        triggers = {re.sub(r'\s+', '', value.lower()) for _, value in bop28_triggers(body)}
+        if 'stateno=[40000,41000]' in triggers:
+            return _bop25_set(body, 'scale', '.65/Const(size.xscale), .65/Const(size.yscale)')
     # The engine already multiplies the hit pose by the CNS size.
     double_hit = (state == -1 and scale.startswith('((const(size.xscale)*')
                   and re.sub(r'\s+', '', _bop25_field(body, 'triggerall')).lower() == 'stateno=5000')
@@ -8967,35 +8974,16 @@ def bop_beerus_collision(n,body,report):
             +''.join(f'{g} = {v}\n' for g,v in triggers)+'scale = '+scale+'\n\n')
 
 
-def bop_kurama_armor(n, body, report):
-    # Naruto's dark base uses AngleDraw at 65% of his normalized CNS size.
-    # The additive armor has absolute helper dimensions. Read both axes from
-    # the spawning fighter so the two layers share the same drawing scale.
-    if n != -3 or _bop25_field(body, 'type').lower() != 'helper':
-        return body
-    if _bop25_field(body, 'stateno') != '40005' or _bop25_field(body, 'id') != '40005':
-        return body
-    for field in ('size.xscale', 'size.yscale'):
-        if _bop25_field(body, field).lower() != '.65*helper(999999),fvar(16)':
-            raise ValueError('naruto: unexpected Kurama armor scale')
-        body = _bop25_set(body, field, f'.65*Const({field})')
-    report['helperScales'] += 1
-    return body
-
-
 def bop_attack_scales(files,ratio,key):
     report={'projectiles':0,'helperScales':0,'helperTransforms':0}
-    if key not in ('ben_ultimate_alien','beerus','naruto'):return report
+    if key not in ('ben_ultimate_alien','beerus'):return report
     seen=set()
     def adjust(n,k,h,b):
         if k!='state':return b
-        if key=='naruto':return bop_kurama_armor(n,b,report)
         if key=='ben_ultimate_alien':return bop_ben_projectile(n,b,ratio,seen)
         return bop_beerus_collision(n,b,report)
     for p in files:_bop25_modify(p,adjust)
     report['projectiles']=len(seen)
-    if key=='naruto' and report['helperScales']!=1:
-        raise ValueError('naruto: expected a single Kurama armor helper')
     if key=='ben_ultimate_alien' and seen!=BOP_BEN_PROJECTILES.keys():
         raise ValueError(key+': missing reviewed projectile states')
     if key=='beerus' and (report['helperScales'],report['helperTransforms'])!=(1,2):
