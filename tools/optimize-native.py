@@ -3091,8 +3091,24 @@ def _bop25_field(body,key):
     m=re.search(r'(?im)^[ \t]*'+re.escape(key)+r'[ \t]*=[ \t]*([^;\r\n]+)',body)
     return m[1].strip() if m else ''
 
+FIELD_PREFIX = r'(?im)^([ \t]*'
+RANDOM_CONDITION = re.compile(r'(?im)^([ \t]*trigger\w*[ \t]*=[ \t]*random[ \t]*<[ \t]*)([^;\r\n]*)')
+AI_THRESHOLD = re.compile(r'(?i)\(ailevel[ \t]*\*[ \t]*\d+\)(?:[ \t]*/[ \t]*[1-9]\d*)?')
+
+
+def raise_neutral_threshold(body):
+    # Keep all original spacing, comments and non-literal conditions intact.
+    for hit in RANDOM_CONDITION.finditer(body):
+        value = hit[2].rstrip(' \t')
+        if AI_THRESHOLD.fullmatch(value):
+            start = hit.start(2)
+            replacement = 'ifelse(P2MoveType = I && !(enemynear,Ctrl) && ('+value+') < 850,('+value+') + 100,('+value+'))'
+            return body[:start]+replacement+body[start+len(value):]
+    return body
+
+
 def _bop25_set(body,key,value):
-    rx=re.compile(r'(?im)^([ \t]*'+re.escape(key)+r'[ \t]*=[ \t]*)([^;\r\n]*)(?![^;\r\n])')
+    rx=re.compile(FIELD_PREFIX+re.escape(key)+r'[ \t]*=[ \t]*)([^;\r\n]*)(?![^;\r\n])')
     if rx.search(body):return rx.sub(lambda m:m[1]+value,body)
     return body.rstrip('\r\n')+'\n'+key+' = '+value+'\n\n'
 
@@ -3342,7 +3358,7 @@ def bop27_data(path,changes):
     n=re.search(r'(?m)^\s*\[',raw[m.end():]);end=m.end()+n.start() if n else len(raw)
     sec=raw[m.end():end];report={}
     for field,fn in changes.items():
-        rx=re.compile(r'(?im)^([ \t]*'+re.escape(field)+r'[ \t]*=[ \t]*)(\d+)(?=[ \t]*(?:;|\r?$))')
+        rx=re.compile(FIELD_PREFIX+re.escape(field)+r'[ \t]*=[ \t]*)(\d+)(?=[ \t]*(?:;|\r?$))')
         hit=rx.search(sec)
         if not hit:raise ValueError('No numeric '+field+' in '+str(path))
         old=int(hit[2]);new=fn(old) if callable(fn) else fn
@@ -3380,10 +3396,10 @@ def apply_bop27(upstream):
                 # Existing AI-only neutral normal attacks: prefer a safe punish window,
                 # never force a state or alter human controls or special combos.
                 if key not in ('sanji','guy','madara') and neg and t in ('changestate','selfstate') and v.isdigit() and 200<=int(v)<500 and re.search(r'(?im)^\s*triggerall\s*=.*\bctrl\b',b) and re.search(r'(?im)^\s*triggerall\s*=.*\bailevel\b',b):
-                    rx=re.compile(r'(?im)^([ \t]*trigger\w*[ \t]*=[ \t]*random[ \t]*<[ \t]*)(\(ailevel[ \t]*\*[ \t]*\d+\)(?:[ \t]*/[ \t]*[1-9]\d*)?)([ \t]*)(?![^;\r\n])')
-                    hit=rx.search(b)
-                    if hit:
-                        b=rx.sub(lambda m:m[1]+'ifelse(P2MoveType = I && !(enemynear,Ctrl) && ('+m[2]+') < 850,('+m[2]+') + 100,('+m[2]+'))'+m[3],b,count=1);r['punish']+=1
+                    updated=raise_neutral_threshold(b)
+                    if updated!=b:
+                        b=updated
+                        r['punish']+=1
                 if key not in ('sanji','guy','madara'):return b
                 if t=='hitdef':
                     d=_bop25_field(b,'damage');m=re.fullmatch(r'(\d+)\s*(?:,\s*(\d+))?',d)
@@ -11217,7 +11233,7 @@ def bopben_wall_run(n,b):
     t=_bop25_field(b,'type').lower();v=_bop25_field(b,'value')
     def replace_trigger(key,old,new):
         nonlocal b
-        rx=re.compile(r'(?im)^([ \t]*'+key+r'[ \t]*=[ \t]*)'+old+r'(?=[ \t]*(?:;|\r?$))')
+        rx=re.compile(FIELD_PREFIX+key+r'[ \t]*=[ \t]*)'+old+r'(?=[ \t]*(?:;|\r?$))')
         b,count=rx.subn(lambda m:m[1]+new,b)
         if count!=1:raise ValueError('Master Control wall run trigger changed: '+str(n)+' '+key)
     if n==2200:

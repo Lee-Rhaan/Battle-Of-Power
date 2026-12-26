@@ -26,6 +26,18 @@ class RosterSafety(unittest.TestCase):
             self.assertTrue(pattern.search(first+suffix))
         self.assertFalse(pattern.search(first+' && ctrl'))
 
+    def test_threshold(self):
+        adjust = compiler['raise_neutral_threshold']
+        prefix = 'trigger1 = random < '
+        condition = '(AILevel * 11) / 2'
+        script = prefix + 'var(4)\n' + prefix + condition + '  ;comment\r\n'
+        changed = adjust(script)
+        self.assertTrue(changed.startswith(prefix + 'var(4)\n' + prefix + 'ifelse('))
+        self.assertTrue(changed.endswith('  ;comment\r\n'))
+        self.assertEqual(changed.count(condition), 3)
+        for expr in ['var(1)', condition + ' && ctrl', '(AILevel * 2)/0']:
+            self.assertEqual(adjust(prefix + expr), prefix + expr)
+
     def test_workspace(self):
         with tempfile.TemporaryDirectory() as folder:
             previous = Path.cwd()
