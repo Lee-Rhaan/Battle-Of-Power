@@ -1,0 +1,31 @@
+name: Report existing SonarCloud findings
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/sonar-report.yml', 'tools/arcadia/**']
+permissions: {}
+jobs:
+  report:
+    name: Locate open main branch bugs and vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Annotate affected lines from the public SonarCloud analysis
+        run: |
+          python3 - <<'PY'
+          import json, re, urllib.request
+          base = 'https://sonarcloud.io/api/issues/search?componentKeys=Lee-Rhaan_Battle-Of-Power&branch=main&resolved=false&types=BUG,VULNERABILITY&ps=100'
+          count = 0
+          with urllib.request.urlopen(base, timeout=30) as response:
+              result = json.load(response)
+          for issue in result['issues']:
+              path = issue['component'].partition(':')[2]
+              line = int(issue.get('line', 1))
+              rule = issue['rule']
+              if not re.fullmatch(r'[a-zA-Z0-9_./-]+', path) or not re.fullmatch(r'[a-zA-Z0-9:_-]+', rule):
+                  continue
+              text = issue['message'].replace('%','%25').replace('\r',' ').replace('\n',' ')[:220]
+              print(f"::warning file={path},line={line}::{rule} {text}")
+              count += 1
+          print('Main branch findings annotated:', count)
+          PY

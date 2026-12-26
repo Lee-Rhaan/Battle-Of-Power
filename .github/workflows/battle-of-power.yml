@@ -809,6 +809,14 @@ jobs:
           python3 tools/cloudflare-assets.py prune _site
           python3 tools/cloudflare-assets.py verify _site _cloudflare-assets
           python3 tools/cloudflare-assets.py report _site _cloudflare-assets
+      - name: Check out the approved release packaging files
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/arcadia
+          path: _packager
+          persist-credentials: false
+      - name: Separate the verified release from the public game entry
+        run: python3 _packager/tools/arcadia/publish.py
       - name: Qualification and deployment summary
         run: |
           echo 'Browser checks passed on this release or on the exact promoted PR release.' >> "$GITHUB_STEP_SUMMARY"
