@@ -7699,7 +7699,7 @@ BOP50_REVIEWED=set(BOP28_PROFILES)|set(BOP41_OVERRIDES)|set(BOP43_ROUTES)|{'miha
 
 def bop50_sprite_sizes(data):
     if len(data)<64 or data[:12]!=b'ElecbyteSpr\0':raise ValueError('SFF signature')
-    sizes={}; ordered=[]
+    sizes={}; ordered={}
     if data[15]==1:
         count,off=struct.unpack_from('<II',data,20)
         if not 0<count<=100000:raise ValueError('SFF1 count')
@@ -7711,8 +7711,8 @@ def bop50_sprite_sizes(data):
                 hdr=data[off+32:off+160]
                 if hdr[0]!=10: raise ValueError('Unsupported SFF1 image')
                 x1,y1,x2,y2=struct.unpack_from('<4H',hdr,4);dim=(x2-x1+1,y2-y1+1)
-            else:dim=ordered[link] if link<len(ordered) else None
-            ordered.append(dim);sizes.setdefault((g,n),dim) # first sprite ID wins; do not measure later duplicate payloads
+            else:dim=ordered.get(link)
+            ordered[i]=dim;sizes.setdefault((g,n),dim) # first sprite ID wins; do not measure later duplicate payloads
             if i+1<count and nxt<=off:raise ValueError('SFF1 chain')
             off=nxt
     elif data[15]==2:
@@ -7720,8 +7720,8 @@ def bop50_sprite_sizes(data):
         if not 0<count<=100000 or off+28*count>len(data):raise ValueError('SFF2 directory')
         for i in range(count):
             g,n,w,h,x,y,link,fmt,depth,offset,size,pal,flags=struct.unpack_from('<7HBBIIHH',data,off+i*28)
-            dim=(w,h) if size and w and h else (ordered[link] if link<len(ordered) else None)
-            ordered.append(dim);sizes.setdefault((g,n),dim) # first sprite ID wins; do not measure later duplicate payloads
+            dim=(w,h) if size and w and h else (ordered.get(link))
+            ordered[i]=dim;sizes.setdefault((g,n),dim) # first sprite ID wins; do not measure later duplicate payloads
     else:raise ValueError('Unsupported SFF version')
     return sizes
 
@@ -8026,15 +8026,33 @@ def bop50_scale(d,refs,target,exact=False):
     return {**details,'idleHeight320':round(h,2),'target':round(target,2),'after':round(after,2),'factor':round(ratio,5),'idleFrames':frames,'originalScale':[sx,sy],'newScale':[round(sx*ratio,5),round(sy*ratio,5)]}
 
 
+BOP50_TEST = re.compile(
+    r'(?:pos [xy]|vel [xy]|statetype|movetype|stateno|power|life|f?var\(\d+\)|ctrl)'
+    r'(?:\s*[!<>=]+\s*(?:-?\d+(?:\.\d+)?|[SCAHIL]))?', re.IGNORECASE
+)
+
+
+def bop50_predicate(term):
+    # Grouping may span terms. Leave the native expression unchanged.
+    term = term.strip().removeprefix('(').lstrip()
+    return bool(BOP50_TEST.fullmatch(term) or BOP50_TEST.fullmatch(term.removesuffix(')').rstrip()))
+
+
 def bop50_split(b,states):
-    # Recognise only a side-effect-free, two-literal conditional dispatcher.
-    # No expression is reinterpreted as a state number.
-    v=_bop25_field(b,'value');m=re.fullmatch(r'(?is)(?:ifelse|cond)\((.*),\s*(\d+)\s*,\s*(\d+)\s*\)',v)
-    if not m:return None
-    expr=m[1].strip();a,z=int(m[2]),int(m[3])
-    if a==z or a not in states or z not in states or re.search(r'(?i):=|\brandom\b|\bcommand\b|\b(?:playerid|helper|target|enemy|partner)\b',expr):return None
-    # Keep both branches' full native predicates. Only simple root-local comparisons.
-    if not re.fullmatch(r'(?i)(?:\(?\s*(?:pos [xy]|vel [xy]|statetype|movetype|stateno|power|life|var\(\d+\)|fvar\(\d+\)|ctrl)\s*(?:[!<>=]+\s*(?:-?\d+(?:\.\d+)?|[SCAHIL]))?\s*\)?\s*)(?:(?:&&|\|\|)\s*\(?\s*(?:pos [xy]|vel [xy]|statetype|movetype|stateno|power|life|var\(\d+\)|fvar\(\d+\)|ctrl)\s*(?:[!<>=]+\s*(?:-?\d+(?:\.\d+)?|[SCAHIL]))?\s*\)?\s*)*',expr):return None
+    # Split only the two literal branch targets, without backtracking across predicates.
+    value = _bop25_field(b, 'value')
+    call = re.fullmatch(r'(?is)(?:ifelse|cond)\((.*)\)', value)
+    if not call:
+        return None
+    fields = [field.strip() for field in call[1].rsplit(',', 2)]
+    if len(fields) != 3 or not all(x.isdecimal() and len(x) <= 10 for x in fields[1:]):
+        return None
+    expr = fields[0]
+    a, z = map(int, fields[1:])
+    if a == z or a not in states or z not in states:
+        return None
+    if not all(bop50_predicate(term) for term in re.split(r'&&|\|\|', expr)):
+        return None
     return [_bop25_gate(_bop25_set(b,'value',str(a)),'('+expr+')'),_bop25_gate(_bop25_set(b,'value',str(z)),'!('+expr+')')]
 
 
@@ -10980,6 +10998,17 @@ def bop50_selftest():
     a=bop50_split(b,{1200,1280});assert a and 'value = 1280' in a[0] and '!(Pos Y < 0)' in a[1]
     assert bop50_split(b.replace('Pos Y < 0','Random < 500'),{1200,1280}) is None
     assert bop50_split(b,{1280}) is None
+    for term in ['var(0)', '(Pos X < 0 && fvar(3) >= -2.5)', 'ctrl || StateType = S']:
+        assert bop50_split(b.replace('Pos Y < 0',term),{1200,1280})
+    for term in ['var(1) := 2', 'command = "a"', 'ctrl && ', 'helper(2)', 'ctrl ' * 5000]:
+        assert bop50_split(b.replace('Pos Y < 0',term),{1200,1280}) is None
+    directory = bytearray(64 + 3*28)
+    directory[:12] = b'ElecbyteSpr\0'
+    directory[15] = 2
+    struct.pack_into('<II',directory,36,64,3)
+    for index, link, size in [(0,0,0), (1,0,10), (2,1,0)]:
+        struct.pack_into('<7HBBIIHH',directory,64+index*28,1,index,35,60,0,0,link,0,0,0,size,0,0)
+    assert bop50_sprite_sizes(directory) == {(1,0):None, (1,1):(35,60), (1,2):(35,60)}
     assert bop50_literals('type=VarSet\nvar(9) = 1\n')==[(9,1)]
     events=[['attackTicks','',1,10],['attackTicks','',2,5],['special','',1,1234],
             ['opponentDamage','',1,200],['opponentDamage','',2,20]]
