@@ -1817,6 +1817,27 @@ Clsn2: 0
         self.assertEqual(text.count("projclsnscale = 0.35, 0.35"), 4)
         self.assertEqual(text.count("offset=11.5, -11.5"), 4)
 
+    def test_kurama_underlay_matches_absolute_armor_size(self):
+        body = '''type = AngleDraw
+trigger1 = stateno != [40001,40002]
+trigger1 = stateno = [40000,41000]
+trigger2 = stateno = 40001 && time >= 180
+value = 0
+scale = .65,.65
+ignorehitpause = 1
+'''
+        def draw(key, state, script):
+            return bop['bop_match_controller'](key, state, '', script, 'angledraw', [])
+
+        fixed = draw('naruto', -3, body)
+        expected = '.65/Const(size.xscale), .65/Const(size.yscale)'
+        self.assertEqual(fixed, body.replace('.65,.65', expected))
+        self.assertEqual(draw('naruto', -3, fixed), fixed)
+        self.assertEqual(draw('naruto_hokage', -3, body), body)
+        self.assertEqual(draw('naruto', 40005, body), body)
+        other = body.replace('[40000,41000]', '[33000,34200]')
+        self.assertEqual(draw('naruto', -3, other), other)
+
     def test_beerus_collision_tracks_draw_windows(self):
         self.script.write_text("""[Statedef 1000]
 [State 0]

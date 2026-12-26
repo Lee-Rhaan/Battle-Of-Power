@@ -5403,6 +5403,13 @@ def bop_stable_scale(key, state, body):
     # Preserve rotation, transformation scales and intentional giant attacks.
     scale = re.sub(r'\s+', '', _bop25_field(body, 'scale')).lower()
     scale = scale.replace('time/50)', 'time/50.0)')
+    # Kurama's dark underlay inherits Naruto's normalized fighter size, but
+    # armor helper 40005 draws at an absolute 65%. Match that original size
+    # without changing the helper, idle breathing, or shield collision boxes.
+    if (key, state, scale) == ('naruto', -3, '.65,.65'):
+        triggers = {re.sub(r'\s+', '', value.lower()) for _, value in bop28_triggers(body)}
+        if 'stateno=[40000,41000]' in triggers:
+            return _bop25_set(body, 'scale', '.65/Const(size.xscale), .65/Const(size.yscale)')
     # The engine already multiplies the hit pose by the CNS size.
     double_hit = (state == -1 and scale.startswith('((const(size.xscale)*')
                   and re.sub(r'\s+', '', _bop25_field(body, 'triggerall')).lower() == 'stateno=5000')
