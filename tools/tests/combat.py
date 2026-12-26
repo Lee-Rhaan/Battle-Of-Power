@@ -1817,6 +1817,30 @@ Clsn2: 0
         self.assertEqual(text.count("projclsnscale = 0.35, 0.35"), 4)
         self.assertEqual(text.count("offset=11.5, -11.5"), 4)
 
+    def test_kurama_armor_tracks_fighter_scale(self):
+        helper = """[State 0, FX]
+type = Helper
+trigger1 = stateno = 40001 && time >= 180
+ID = 40005
+stateno = 40005
+Size.Xscale = .65*Helper(999999),Fvar(16)
+Size.Yscale = .65*Helper(999999),Fvar(16)
+"""
+        prefix = "[Statedef -3]\n" + helper.replace("40005", "40010")
+        script = prefix + helper
+        self.script.write_text(script)
+        geometry = bop["bopscale_geometry"]
+        geometry([self.script], 1.52, "naruto_hokage")
+        self.assertEqual(self.script.read_text(), script)
+        report = geometry([self.script], 1.52, "naruto")
+        self.assertEqual(report["helperScales"], 1)
+        expected = helper.replace("Helper(999999),Fvar(16)", "Const(size.xscale)", 1)
+        self.assertEqual(self.script.read_text(), prefix + expected.replace(
+            "Helper(999999),Fvar(16)", "Const(size.yscale)"))
+        self.script.write_text(script.replace(".65*", ".8*"))
+        with self.assertRaisesRegex(ValueError, "Kurama"):
+            geometry([self.script], 1.52, "naruto")
+
     def test_beerus_collision_tracks_draw_windows(self):
         self.script.write_text("""[Statedef 1000]
 [State 0]
