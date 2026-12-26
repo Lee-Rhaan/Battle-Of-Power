@@ -660,7 +660,20 @@ def pack_command():
             name=f'{key}-{i:03d}.part';(a.output/name).write_bytes(b);row['parts'].append({'file':name,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()})
     manifest.write_text(json.dumps({'version':1,'fighters':[row]},indent=2)+'\n');print(manifest)
 
+def prepare_workspace(arguments):
+    # Both build and audit use fixed checkout locations. Never pass arbitrary
+    # command-line paths through to the roster installer.
+    workspace = Path.cwd().resolve()
+    upstream = workspace / '_fiiight'
+    packs = workspace / 'mugen-packs'
+    if len(arguments) != 2 or Path(arguments[0]) != Path('_fiiight') or Path(arguments[1]) != Path('mugen-packs'):
+        raise ValueError('Expected _fiiight and mugen-packs in the current workspace')
+    if any(p.is_symlink() or not p.is_dir() for p in (upstream, packs)):
+        raise ValueError('Expected local checkout directories')
+    main(upstream, packs)
+
+
 if __name__=='__main__':
     if len(sys.argv)>1 and sys.argv[1]=='pack':pack_command()
-    else:main(Path(sys.argv[1]),Path(sys.argv[2]))
+    else:prepare_workspace(sys.argv[1:])
 

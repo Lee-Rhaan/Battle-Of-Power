@@ -2918,7 +2918,7 @@ def apply_cup_balance(upstream):
             nxt=re.search(rb'(?m)^\[',data[m.end():]);end=m.end()+nxt.start() if nxt else len(data)
             chunk=data[m.end():end]
             for field,value in fields.items():
-                rx=re.compile(rb'(?im)^([ \t]*'+re.escape(field.encode())+rb'[ \t]*=[ \t]*)([^;\r\n]*?)([ \t]*)(?=;|\r?$)')
+                rx=re.compile(rb'(?im)^([ \t]*'+re.escape(field.encode())+rb'[ \t]*=[ \t]*)([^;\r\n]*?)([ \t]*)(?![^;\r\n])')
                 found=list(rx.finditer(chunk))
                 if len(found)!=1:raise ValueError('Ambiguous '+key+' '+section+' '+field)
                 old=found[0].group(2).decode('latin-1')
@@ -2966,6 +2966,13 @@ func bopCupBrowser(action,payload string) string {return "cancel"}
     print('Installed native Cup menu and browser bridge')
 
 # V2.4: native roster-aware select screen. No combat asset changes.
+GUARD_EXIT_TRIGGER = re.compile(r'(?im)^([ \t]*trigger1[ \t]*=[ \t]*)(command[ \t]*!=[ \t]*"holdback")([ \t]*)(?![^;\r\n])')
+
+
+def excluded_from_roster(line):
+    return any(re.fullmatch(r'exclude\s*=\s*1', field.strip(), re.IGNORECASE) for field in line.split(','))
+
+
 def selection_layout(roster):
     section=''; slots=0
     for raw in roster.read_text(encoding='latin-1').splitlines():
@@ -2973,7 +2980,7 @@ def selection_layout(roster):
         if not line:continue
         if line.startswith('['): section=line.lower();continue
         if section!='[characters]':continue
-        if re.search(r'(?i)(?:^|,)\s*exclude\s*=\s*1(?:\s*,|\s*$)',line):continue
+        if excluded_from_roster(line):continue
         # BOP's generated select.def contains one character or randomselect per line.
         if re.match(r'(?i)^slot\s*=',line):raise ValueError('Grouped slots require a select layout update')
         slots+=1
@@ -3085,7 +3092,7 @@ def _bop25_field(body,key):
     return m[1].strip() if m else ''
 
 def _bop25_set(body,key,value):
-    rx=re.compile(r'(?im)^([ \t]*'+re.escape(key)+r'[ \t]*=[ \t]*)([^;\r\n]*)(?=;|\r?$)')
+    rx=re.compile(r'(?im)^([ \t]*'+re.escape(key)+r'[ \t]*=[ \t]*)([^;\r\n]*)(?![^;\r\n])')
     if rx.search(body):return rx.sub(lambda m:m[1]+value,body)
     return body.rstrip('\r\n')+'\n'+key+' = '+value+'\n\n'
 
@@ -3286,7 +3293,7 @@ value = '''+str(retreat)+'\nctrl = 0\n\n'
             def guard_exit(n,kind,h,body):
                 nonlocal guard_exits
                 if kind!='state' or n not in (130,131,132) or _bop25_field(body,'type').lower()!='changestate' or _bop25_field(body,'value')!='140':return body
-                rx=re.compile(r'(?im)^([ \t]*trigger1[ \t]*=[ \t]*)(command[ \t]*!=[ \t]*"holdback")([ \t]*)(?=;|\r?$)')
+                rx=GUARD_EXIT_TRIGGER
                 if rx.search(body) and not re.search(r'(?im)^[ \t]*trigger1[ \t]*=.*\bailevel\b',body) and re.search(r'(?im)^[ \t]*trigger2[ \t]*=[ \t]*!inguarddist',body):
                     guard_exits+=1
                     return rx.sub(lambda m:m[1]+'AILevel = 0 && '+m[2]+m[3],body,count=1)
@@ -3367,13 +3374,13 @@ def apply_bop27(upstream):
                     # Guard low attacks by crouching when already crouched; preserve native guard state.
                     b=_bop25_set(b,'value','ifelse(StateType = C,131,130)');r['guard']+=1
                 if t=='changestate' and n in (130,131,132) and v=='140':
-                    rx=re.compile(r'(?im)^([ \t]*trigger1[ \t]*=[ \t]*)(command[ \t]*!=[ \t]*"holdback")([ \t]*)(?=;|\r?$)')
+                    rx=GUARD_EXIT_TRIGGER
                     if rx.search(b) and re.search(r'(?im)^\s*trigger2\s*=\s*!inguarddist',b):
                         b=rx.sub(lambda m:m[1]+'AILevel = 0 && '+m[2]+m[3],b,count=1);r['guardRelease']+=1
                 # Existing AI-only neutral normal attacks: prefer a safe punish window,
                 # never force a state or alter human controls or special combos.
                 if key not in ('sanji','guy','madara') and neg and t in ('changestate','selfstate') and v.isdigit() and 200<=int(v)<500 and re.search(r'(?im)^\s*triggerall\s*=.*\bctrl\b',b) and re.search(r'(?im)^\s*triggerall\s*=.*\bailevel\b',b):
-                    rx=re.compile(r'(?im)^([ \t]*trigger\w*[ \t]*=[ \t]*random[ \t]*<[ \t]*)(\(ailevel[ \t]*\*[ \t]*\d+\)(?:[ \t]*/[ \t]*[1-9]\d*)?)([ \t]*)(?=;|\r?$)')
+                    rx=re.compile(r'(?im)^([ \t]*trigger\w*[ \t]*=[ \t]*random[ \t]*<[ \t]*)(\(ailevel[ \t]*\*[ \t]*\d+\)(?:[ \t]*/[ \t]*[1-9]\d*)?)([ \t]*)(?![^;\r\n])')
                     hit=rx.search(b)
                     if hit:
                         b=rx.sub(lambda m:m[1]+'ifelse(P2MoveType = I && !(enemynear,Ctrl) && ('+m[2]+') < 850,('+m[2]+') + 100,('+m[2]+'))'+m[3],b,count=1);r['punish']+=1
@@ -3444,7 +3451,7 @@ def bop27_roster(roster):
         line=line.split(';',1)[0].strip()
         if not line:continue
         if line.startswith('['):section=line.lower();continue
-        if section!='[characters]' or re.search(r'(?i)(?:^|,)\s*exclude\s*=\s*1(?:\s*,|\s*$)',line):continue
+        if section!='[characters]' or excluded_from_roster(line):continue
         ref=line.split(',',1)[0].strip().replace('\\','/').removeprefix('chars/');key=ref.split('/')[0].lower();result.append(key)
     return result
 
