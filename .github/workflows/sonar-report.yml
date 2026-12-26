@@ -24,13 +24,14 @@ jobs:
               rule = issue['rule']
               if not re.fullmatch(r'[a-zA-Z0-9_./-]+', path) or not re.fullmatch(r'[a-zA-Z0-9:_-]+', rule):
                   continue
-              findings.append((path, line, rule))
+              message = issue['message'].replace('%','%25').replace('\r',' ').replace('\n',' ')
+              findings.append((path, line, rule, message[:180]))
           # The runner limits warning annotations per step. Group the locations
           # so the full list stays visible when many files share one rule.
           for index in range(0, len(findings), 10):
               group = findings[index:index+10]
-              path, line, _ = group[0]
-              detail = ' | '.join(f'{name}:{number} {rule}' for name, number, rule in group)
+              path, line, _, _ = group[0]
+              detail = ' | '.join(f'{name}:{number} {rule} {message}' for name, number, rule, message in group)
               print(f"::warning file={path},line={line}::{detail}")
           print('Main branch bugs and vulnerabilities:', result['total'])
           PY

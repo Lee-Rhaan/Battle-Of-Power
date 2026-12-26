@@ -925,10 +925,14 @@ jobs:
           with urllib.request.urlopen(req, timeout=15) as response:
               token = json.load(response)['value']
           req = urllib.request.Request(origin + '/internal/battle-release', data=build.encode(),
-                                       headers={'Authorization': 'Bearer ' + token})
-          with urllib.request.urlopen(req, timeout=30) as response:
-              if response.status not in (202, 204):
-                  raise SystemExit('Arcadia did not accept the verified release')
+                                       headers={'Authorization': 'Bearer ' + token, 'User-Agent': 'Battle-of-Power-release-verification/1.0'})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  if response.status not in (202, 204):
+                      raise SystemExit('Arcadia did not accept the verified release')
+          except urllib.error.HTTPError as failure:
+              print(f'::error::Arcadia release notification failed with HTTP {failure.code}')
+              raise SystemExit(1) from None
           PY
       - name: Verify the exact release on Arcadia
         env:
@@ -943,7 +947,7 @@ jobs:
           while time.monotonic() < deadline:
               try:
                   req = urllib.request.Request(endpoint + '?verify=' + str(time.time_ns()),
-                                               headers={'Cache-Control': 'no-cache'})
+                                               headers={'Cache-Control': 'no-cache', 'User-Agent':'Battle-of-Power-release-verification/1.0'})
                   with urllib.request.urlopen(req, timeout=10) as response:
                       version = json.loads(response.read(8192))
                   if version['id'] == expected:
