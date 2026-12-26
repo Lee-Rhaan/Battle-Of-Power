@@ -9,6 +9,7 @@ from zipfile import ZipFile, ZIP_STORED
 
 HERE = Path(__file__).resolve().parent
 META = 'deployment.json'
+SAVES = 'saves.html'
 INDEX = 'index.html'
 MANIFEST = 'native/bop-manifest.json'
 BUILD = 'build.json'
@@ -37,19 +38,19 @@ def pack(site):
     if receipt['size'] > 250 * 1024**2:
         raise ValueError('Release exceeds the delivery budget')
     (folder / 'release.json').write_text(json.dumps(receipt))
-    shutil.copyfile(HERE / 'saves.html', site / 'saves.html')
+    shutil.copyfile(HERE / SAVES, site / SAVES)
     return receipt
 
 
 def retire(site):
     # Keep the production receipt and manifest for the existing asset retention checks.
-    keep = {MANIFEST, BUILD, META, 'saves.html', '.nojekyll', 'native/bop-hosting-report.json'}
+    keep = {MANIFEST, BUILD, META, SAVES, '.nojekyll', 'native/bop-hosting-report.json'}
     for path in site.rglob('*'):
         name = path.relative_to(site).as_posix()
         if path.is_file() and name not in keep and not name.startswith('arcadia/'):
             path.unlink()
     for name in (INDEX, 'native/index.html', 'recover.html', '404.html'):
-        shutil.copyfile(HERE / 'saves.html', site / name)
+        shutil.copyfile(HERE / SAVES, site / name)
     shutil.copyfile(HERE / 'retire.js', site / 'sw.js')
 
 

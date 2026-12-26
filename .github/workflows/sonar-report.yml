@@ -15,7 +15,7 @@ jobs:
           python3 - <<'PY'
           import json, re, urllib.request
           base = 'https://sonarcloud.io/api/issues/search?componentKeys=Lee-Rhaan_Battle-Of-Power&branch=main&resolved=false&types=BUG,VULNERABILITY&ps=100'
-          count = 0
+          findings = []
           with urllib.request.urlopen(base, timeout=30) as response:
               result = json.load(response)
           for issue in result['issues']:
@@ -24,8 +24,14 @@ jobs:
               rule = issue['rule']
               if not re.fullmatch(r'[a-zA-Z0-9_./-]+', path) or not re.fullmatch(r'[a-zA-Z0-9:_-]+', rule):
                   continue
-              text = issue['message'].replace('%','%25').replace('\r',' ').replace('\n',' ')[:220]
-              print(f"::warning file={path},line={line}::{rule} {text}")
-              count += 1
-          print('Main branch findings annotated:', count)
+              message = issue['message'].replace('%','%25').replace('\r',' ').replace('\n',' ')
+              findings.append((path, line, rule, message[:180]))
+          # The runner limits warning annotations per step. Group the locations
+          # so the full list stays visible when many files share one rule.
+          for index in range(0, len(findings), 10):
+              group = findings[index:index+10]
+              path, line, _, _ = group[0]
+              detail = ' | '.join(f'{name}:{number} {rule} {message}' for name, number, rule, message in group)
+              print(f"::warning file={path},line={line}::{detail}")
+          print('Main branch bugs and vulnerabilities:', result['total'])
           PY
