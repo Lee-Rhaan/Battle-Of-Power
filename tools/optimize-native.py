@@ -10996,12 +10996,13 @@ def bop50_selftest():
     # Deterministic safety tests are part of every native cache miss.
     b='type = ChangeState\ntrigger1 = AILevel > 0 && Ctrl\nvalue = ifelse(Pos Y < 0,1280,1200)\n'
     a=bop50_split(b,{1200,1280});assert a and 'value = 1280' in a[0] and '!(Pos Y < 0)' in a[1]
-    assert bop50_split(b.replace('Pos Y < 0','Random < 500'),{1200,1280}) is None
+    predicate = 'Pos Y < 0'
+    assert bop50_split(b.replace(predicate,'Random < 500'),{1200,1280}) is None
     assert bop50_split(b,{1280}) is None
     for term in ['var(0)', '(Pos X < 0 && fvar(3) >= -2.5)', 'ctrl || StateType = S']:
-        assert bop50_split(b.replace('Pos Y < 0',term),{1200,1280})
+        assert bop50_split(b.replace(predicate,term),{1200,1280})
     for term in ['var(1) := 2', 'command = "a"', 'ctrl && ', 'helper(2)', 'ctrl ' * 5000]:
-        assert bop50_split(b.replace('Pos Y < 0',term),{1200,1280}) is None
+        assert bop50_split(b.replace(predicate,term),{1200,1280}) is None
     directory = bytearray(64 + 3*28)
     directory[:12] = b'ElecbyteSpr\0'
     directory[15] = 2
