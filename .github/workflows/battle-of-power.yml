@@ -789,12 +789,19 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Check out the approved release packaging files
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/arcadia
+          path: _packager
+          persist-credentials: false
       - name: Install static asset deployment CLI
         if: env.BOP_ASSET_DEPLOY == 'true'
         working-directory: _cloudflare-assets
         run: |
-          npm init -y >/dev/null
-          npm install --no-save --package-lock=false wrangler@4
+          cp ../_packager/tools/arcadia/cli/package*.json .
+          npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Deploy production Cloudflare static assets
         if: env.BOP_ASSET_DEPLOY == 'true'
         working-directory: _cloudflare-assets
@@ -803,12 +810,14 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
-          npx wrangler deploy --config wrangler.jsonc
+          ./node_modules/.bin/wrangler deploy --config wrangler.jsonc
       - name: Verify remote assets and real game loader before publishing Pages
         run: |
           python3 tools/cloudflare-assets.py prune _site
           python3 tools/cloudflare-assets.py verify _site _cloudflare-assets
           python3 tools/cloudflare-assets.py report _site _cloudflare-assets
+      - name: Separate the verified release from the public game entry
+        run: python3 _packager/tools/arcadia/publish.py
       - name: Qualification and deployment summary
         run: |
           echo 'Browser checks passed on this release or on the exact promoted PR release.' >> "$GITHUB_STEP_SUMMARY"
@@ -890,4 +899,34 @@ jobs:
                   time.sleep(8)
           else:
               raise SystemExit('Production deployment could not be verified')
+          PY
+  notify_arcadia:
+    name: Notify Arcadia after verified publication
+    needs: [publish, production_complete]
+    if: always() && needs.production_complete.result == 'success' && needs.publish.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Request release import with a short-lived GitHub identity
+        env:
+          BUILD_ID: ${{ needs.publish.outputs.build_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          build = os.environ['BUILD_ID']
+          if not re.fullmatch('[0-9a-f]{24}', build):
+              raise SystemExit('Missing verified release')
+          origin = 'https://arcadia-4o4.pages.dev'
+          url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=arcadia-bop-release'
+          req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(req, timeout=15) as response:
+              token = json.load(response)['value']
+          req = urllib.request.Request(origin + '/internal/battle-release', data=build.encode(),
+                                       headers={'Authorization': 'Bearer ' + token})
+          with urllib.request.urlopen(req, timeout=30) as response:
+              if response.status not in (202, 204):
+                  raise SystemExit('Arcadia did not accept the verified release')
           PY

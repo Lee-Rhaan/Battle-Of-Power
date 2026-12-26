@@ -79,12 +79,19 @@ jobs:
           files=list(p for p in root.rglob('*') if p.is_file());assert len(files)<=20000 and max(p.stat().st_size for p in files)<=25*1024**2
           print(f"Prepared {len(blobs)} original blobs, {len(files)} files, {result['bytes']/1048576:.2f} MiB")
           PYCODE
+      - name: Check out the approved release packaging files
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/arcadia
+          path: _packager
+          persist-credentials: false
       - name: Install deployment and browser tools
         working-directory: pilot
         run: |
-          npm init -y >/dev/null
-          npm install --no-save --package-lock=false wrangler@4 playwright@1
-          npx playwright install --with-deps chromium
+          cp ../_packager/tools/arcadia/cli/package*.json .
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/playwright install --with-deps chromium
+
       - name: Deploy isolated real roster static assets
         working-directory: pilot
         env:
@@ -92,7 +99,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
-          npx wrangler deploy --config wrangler.jsonc
+          ./node_modules/.bin/wrangler deploy --config wrangler.jsonc
       - name: Verify all real fighter assets across origins in Chromium
         working-directory: pilot
         shell: bash

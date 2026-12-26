@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Battle of Power · Arcadia</title>
+<style>
+body{background:#110e22;color:#fff4df;font:18px/1.5 system-ui;margin:12vh auto;padding:20px;max-width:32rem}h1{line-height:1.1}
+button,a{display:block;box-sizing:border-box;width:100%;padding:14px;margin:16px 0;text-align:center;font:inherit;font-weight:bold;border-radius:12px;text-decoration:none;color:#181431;background:#75ebdd;border:0}button{background:#ffcc74} [hidden]{display:none}
+</style>
+<main>
+<h1>Battle of Power</h1>
+<p id="status">Play on Arcadia. Your original progress stays on this device.</p>
+<button id="save" hidden>Download my save</button>
+<a id="import" href="https://arcadia-4o4.pages.dev/import-battle.html" hidden>Import on Arcadia</a>
+<a href="https://arcadia-4o4.pages.dev/">Open Arcadia</a>
+</main>
+<script>
+'use strict';
+const statusText=document.getElementById('status');
+const saveButton=document.getElementById('save');
+const keys=['cup-checkpoint-v420','cup-stats-v28','render','director-audio','director-fx','detail','light','fighter-art','score','replay'];
+try{
+  const values={};
+  for(const key of keys){
+    const value=localStorage.getItem('bop-'+key);
+    if(value!==null)values[key]=value;
+  }
+  if(Object.keys(values).length){
+    statusText.textContent='Finish playing in other tabs first. Download your Cup progress, statistics and settings, then select Import on Arcadia and choose that file. Your originals stay here.';
+    saveButton.hidden=false;
+    document.getElementById('import').hidden=false;
+    saveButton.onclick=()=>{
+      const data=JSON.stringify({format:'battle-save-1',values});
+      const link=document.createElement('a');
+      link.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));
+      link.download='battle-of-power-save.json';
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    };
+  }else if(!location.pathname.endsWith('/saves.html')){
+    location.replace('https://arcadia-4o4.pages.dev/');
+  }else statusText.textContent='No saves found. Use the browser and device you played on.';
+}catch{
+  statusText.textContent='Your browser blocked local saves. Allow site storage and reopen this page in the original browser.';
+}
+</script></html>
